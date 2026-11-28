@@ -407,7 +407,13 @@ class TeamDesignSpace(spaces.Dict):
                 if param == "species":
                     continue
                 if species is not None and param in self.DEPENDENT_PARAMETERS:
-                    values[param] = self.dependent_space(pokemon, param, species).sample()
+                    dep = self.dependent_space(pokemon, param, species)
+                    if isinstance(dep, ChoiceSet):
+                        size = min(dep.max_size, len(dep.values))
+                        indices = self.np_random.choice(len(dep.values), size=size, replace=False)
+                        values[param] = [dep.values[int(index)] for index in indices]
+                    else:
+                        values[param] = dep.values[int(self.np_random.integers(len(dep.values)))]
                 else:
                     values[param] = self.spaces[pokemon][param].sample()
             embodiment[pokemon] = values

@@ -57,9 +57,12 @@ def _reset_environment(arguments):
                 raise
 
 
-def _sharded_worker(remote, parent_remote, env_fn_wrappers, reset_retries: int) -> None:
+def _sharded_worker(remote, parent_remote, env_fn_wrappers, reset_retries: int, initial_catalogs: dict | None = None) -> None:
     parent_remote.close()
     try:
+        if initial_catalogs:
+            from pokemon_codesign_env.showdown import seed_parameter_catalogs
+            seed_parameter_catalogs(initial_catalogs)
         envs = [wrapper() for wrapper in env_fn_wrappers]
         remote.send((True, (envs[0].observation_space, envs[0].action_space)))
     except BaseException:
@@ -84,6 +87,10 @@ def _sharded_worker(remote, parent_remote, env_fn_wrappers, reset_retries: int) 
                 elif command == "reset":
                     reset_arguments = [(env, seed, options, reset_retries) for env, (seed, options) in zip(envs, data, strict=True)]
                     respond(list(executor.map(_reset_environment, reset_arguments)))
+                elif command == "set_embodiments":
+                    for env, values in zip(envs, data, strict=True):
+                        env.get_wrapper_attr("set_embodiment")(values)
+                    respond(None)
                 elif command == "close":
                     list(executor.map(lambda env: env.close(), envs))
                     respond(None)
@@ -133,6 +140,7 @@ class ShardedVecEnv(VectorEnv):
     def __init__(
         self, env_fns: list[Callable[[], gym.Env]], envs_per_worker: int = 32, reset_retries: int = 3, start_method: str = "spawn",
         step_timeout: float = 60.0, step_timeout_reward: float = 0.0, reset_timeout: float = 300.0, worker_startup_timeout: float = 300.0,
+        initial_catalogs: dict | None = None,
     ):
         if not env_fns:
             raise ValueError("ShardedVecEnv requires at least one environment")
@@ -154,6 +162,7 @@ class ShardedVecEnv(VectorEnv):
         self.step_timeout_reward = step_timeout_reward
         self.reset_timeout = reset_timeout
         self.worker_startup_timeout = worker_startup_timeout
+        self._initial_catalogs = initial_catalogs
         self.context = mp.get_context(start_method)
         self.worker_sizes = tuple(min(envs_per_worker, len(env_fns) - offset) for offset in range(0, len(env_fns), envs_per_worker))
         self.worker_starts = tuple(sum(self.worker_sizes[:index]) for index in range(len(self.worker_sizes)))
@@ -186,7 +195,9 @@ class ShardedVecEnv(VectorEnv):
     def _start_worker(self, worker_index: int) -> None:
         remote, work_remote = self.context.Pipe()
         process = self.context.Process(
-            target=_sharded_worker, args=(work_remote, remote, self.env_fn_batches[worker_index], self.reset_retries), daemon=True
+            target=_sharded_worker,
+            args=(work_remote, remote, self.env_fn_batches[worker_index], self.reset_retries, self._initial_catalogs),
+            daemon=True,
         )
         process.start()
         work_remote.close()
@@ -442,6 +453,68 @@ class ShardedVecEnv(VectorEnv):
             self.remotes[worker_index].send(("set_attr", (attr_name, value, local_indices)))
         for worker_index in grouped:
             self._receive(self.remotes[worker_index])
+
+    def set_embodiments(self, embodiments: Sequence[Any]) -> None:
+        """Install one embodiment per environment across all workers in parallel.
+
+        Every submitted worker's reply is always drained (with ``reset_timeout``) so a failure in
+        one worker never leaves unread replies in sibling pipes. Dead or hung workers are
+        restarted cleanly before raising.
+        """
+        embodiments = list(embodiments)
+        if len(embodiments) != self.num_envs:
+            raise ValueError(f"Expected {self.num_envs} embodiments, got {len(embodiments)}")
+        batches = self._split(embodiments)
+        submitted: list[int] = []
+        pipe_failures: dict[int, Exception] = {}
+        worker_errors: dict[int, Exception] = {}
+        for worker_index, (remote, batch) in enumerate(zip(self.remotes, batches, strict=True)):
+            try:
+                remote.send(("set_embodiments", batch))
+                submitted.append(worker_index)
+            except (BrokenPipeError, EOFError, OSError) as error:
+                pipe_failures[worker_index] = error
+
+        deadline = time.monotonic() + self.reset_timeout
+        pending = set(submitted)
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            remote_indices = {self.remotes[index]: index for index in pending}
+            ready = wait(list(remote_indices), timeout=remaining)
+            if not ready:
+                break
+            for remote in ready:
+                worker_index = remote_indices[remote]
+                pending.remove(worker_index)
+                try:
+                    self._receive(remote)
+                except (BrokenPipeError, EOFError, OSError, TimeoutError) as error:
+                    pipe_failures[worker_index] = error
+                except RuntimeError as error:
+                    worker_errors[worker_index] = error
+
+        for worker_index in sorted(pending):
+            pipe_failures[worker_index] = TimeoutError(
+                f"Timed out waiting for worker {worker_index} during set_embodiments after {self.reset_timeout:g}s"
+            )
+
+        if pipe_failures:
+            for worker_index, error in pipe_failures.items():
+                self._restart_worker_for_reset(
+                    worker_index,
+                    [(None, {}) for _ in range(self.worker_sizes[worker_index])],
+                    f"set_embodiments failure: {error}",
+                )
+            first_idx = min(pipe_failures)
+            raise RuntimeError(
+                f"set_embodiments failed on worker {first_idx} (worker was restarted): {pipe_failures[first_idx]}"
+            ) from pipe_failures[first_idx]
+
+        if worker_errors:
+            first_idx = min(worker_errors)
+            raise worker_errors[first_idx]
 
     def env_method(self, method_name: str, *method_args, indices: EnvIndices = None, **method_kwargs) -> list[Any]:
         locations, grouped = self._group_locations(indices)

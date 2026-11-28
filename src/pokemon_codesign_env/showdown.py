@@ -54,11 +54,36 @@ def get_format_rules(format_id: str, showdown_path: Path) -> dict[str, object]:
     return json.loads(result.stdout)
 
 
-@lru_cache(maxsize=None)
+_CATALOG_CACHE: dict[tuple[str, str, tuple[int, ...], tuple[str, ...]], dict] = {}
+
+
+def seed_parameter_catalogs(catalogs: dict[tuple[str, str, tuple[int, ...], tuple[str, ...]], dict]) -> None:
+    """Populate the per-process parameter catalog cache with pre-resolved entries."""
+    _CATALOG_CACHE.update(catalogs)
+
+
+def get_parameter_catalog(
+    format_id: str,
+    showdown_path: Path,
+    generations_allowed: tuple[int, ...] | None = None,
+    types_allowed: tuple[str, ...] | None = None,
+) -> tuple[tuple[str, str, tuple[int, ...], tuple[str, ...]], dict]:
+    """Return ``(cache_key, catalog)`` for a format and filter pair, resolving once per process."""
+    resolved = str(Path(showdown_path).resolve())
+    gens = tuple(sorted(set(generations_allowed or ())))
+    types = tuple(sorted({pokemon_type.lower() for pokemon_type in types_allowed or ()}))
+    key = (format_id, resolved, gens, types)
+    return key, _get_parameter_catalog(*key)
+
+
 def _get_parameter_catalog(
     format_id: str, showdown_path: str, generations_allowed: tuple[int, ...], types_allowed: tuple[str, ...]
 ) -> dict:
     """Load every configurable value for a format in one Showdown process."""
+    key = (format_id, showdown_path, generations_allowed, types_allowed)
+    cached = _CATALOG_CACHE.get(key)
+    if cached is not None:
+        return cached
     script = """
         const { Dex } = require('./dist/sim/dex');
         const { TeamValidator } = require('./dist/sim/team-validator');
@@ -210,7 +235,9 @@ def _get_parameter_catalog(
         message = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(f"Could not resolve Pokemon Showdown parameter catalog: {message}")
 
-    return _drop_unrepresentable_species(json.loads(result.stdout))
+    catalog = _drop_unrepresentable_species(json.loads(result.stdout))
+    _CATALOG_CACHE[key] = catalog
+    return catalog
 
 
 @lru_cache(maxsize=None)

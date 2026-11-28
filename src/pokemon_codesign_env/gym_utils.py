@@ -279,8 +279,13 @@ class ServerOwningVecEnv(VectorWrapper):
         `reset` is the forgiving path: it reports a rejected design instead of raising. This is
         the strict one, for a caller that wants to know at once.
         """
-        for index, values in enumerate(self._embodiments_for_each_environment(embodiment)):
-            self.env.env_method("set_embodiment", values, indices=index)
+        embodiments = self._embodiments_for_each_environment(embodiment)
+        unwrapped = self.env.unwrapped
+        if hasattr(unwrapped, "set_embodiments"):
+            unwrapped.set_embodiments(embodiments)
+        else:
+            for index, values in enumerate(embodiments):
+                self.env.env_method("set_embodiment", values, indices=index)
 
     def reset(self, *, seed=None, options=None, embodiment=None):
         """Reset every environment, optionally with a new embodiment for each.
@@ -391,6 +396,23 @@ def make_vec(
             PokEnv.default_battle_format(opponent, env_kwargs), showdown_path or default_showdown_path()
         )
 
+    # Pre-resolve the Showdown parameter catalog(s) once in the parent so spawned workers do not
+    # each repeat the Node dex query + poke-env species probing at startup.
+    from pokemon_codesign_env.showdown import get_parameter_catalog
+    fmt = env_kwargs["format_config"]
+    initial_catalogs = {}
+    key, catalog = get_parameter_catalog(fmt.format_id, fmt.showdown_path)
+    initial_catalogs[key] = catalog
+    emb_cfg = env_kwargs.get("embodiment_config")
+    if emb_cfg is not None and (emb_cfg.generations_allowed or emb_cfg.types_allowed):
+        f_key, f_catalog = get_parameter_catalog(
+            emb_cfg.format.format_id,
+            emb_cfg.format.showdown_path,
+            emb_cfg.generations_allowed,
+            emb_cfg.types_allowed,
+        )
+        initial_catalogs[f_key] = f_catalog
+
     stack = ExitStack()
     try:
         cluster = _launch_cluster(stack, shards, host, base_port, showdown_path, verbose, startup_timeout)
@@ -406,7 +428,7 @@ def make_vec(
         vector_env = ShardedVecEnv(
             factories, envs_per_worker=envs_per_worker, reset_retries=reset_retries, start_method=start_method,
             step_timeout=step_timeout, step_timeout_reward=step_timeout_reward, reset_timeout=reset_timeout,
-            worker_startup_timeout=worker_startup_timeout,
+            worker_startup_timeout=worker_startup_timeout, initial_catalogs=initial_catalogs,
         )
         if monitor:
             vector_env = SameStepEpisodeStatistics(vector_env)

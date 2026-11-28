@@ -265,6 +265,8 @@ class TeamDesigner(Teambuilder):
 
     def sample_observations(self) -> dict:
         """Sample species-independent default and random attributes for the next team."""
+        from pokemon_codesign_env.spaces import species_are_trackable
+
         observable_parameters = {
             "species": "species",
             "evs": "evs",
@@ -274,6 +276,8 @@ class TeamDesigner(Teambuilder):
             "happiness": "happiness",
         }
         observations = {}
+        chosen_species: list[str] = []
+        generation = getattr(self.search_config.format, "generation", None)
 
         for idx in range(self.search_config.team_size):
             pokemon_name = f"pokemon_{idx}"
@@ -282,7 +286,22 @@ class TeamDesigner(Teambuilder):
             for param, config_name in observable_parameters.items():
                 mode = getattr(self.search_config, config_name)
                 if mode.value in {"default", "random"}:
-                    pokemon_observations[param] = self.get_parameter_value(pokemon_name, param)
+                    if param == "species" and mode.value == "random":
+                        species = None
+                        for _ in range(100):
+                            candidate = self.get_parameter_value(pokemon_name, param)
+                            if (
+                                generation is None
+                                or not chosen_species
+                                or species_are_trackable(tuple(chosen_species) + (candidate,), generation)
+                            ):
+                                species = candidate
+                                break
+                            species = candidate
+                        chosen_species.append(species)
+                        pokemon_observations[param] = species
+                    else:
+                        pokemon_observations[param] = self.get_parameter_value(pokemon_name, param)
 
             level = round(self.rng.normal(self.search_config.level_mean, self.search_config.level_std))
             pokemon_observations["level"] = min(max(level, self.search_config.format.min_level), self.search_config.format.max_level)

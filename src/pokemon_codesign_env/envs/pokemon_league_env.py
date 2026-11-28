@@ -290,7 +290,7 @@ def _apply_team_state(team: str, states: tuple[LeaguePokemonState, ...]) -> str:
 class PokemonLeagueEnv(Env):
     """Face every trainer in a fixed or randomly sampled League as one episode."""
 
-    metadata = {"render_modes": ["human"]}
+    metadata = {"render_modes": ["html"]}
     RANDOM_BATTLE_FORMAT = "gen9pokemonleague"
 
     def __init__(

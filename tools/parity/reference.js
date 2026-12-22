@@ -1,0 +1,113 @@
+/**
+ * Play or re-run battles in the real Pokemon Showdown simulator, in process (no server).
+ *
+ * Reads one JSON record per line on stdin and writes one JSON result per line on stdout.
+ *   record: {format, seed: "a,b,c,d", teams: [packed, packed], choices?: [{p1?, p2?}, ...], policySeed?, maxDecisions?}
+ *   result: the record with the choices made, plus {log, draws, states, winner, turns, ended} or {error}
+ * With `choices` the battle is re-run; without, both sides pick random legal choices from `policySeed`.
+ * `draws` lists every number the battle took from its generator, to find the first one where two engines part.
+ * `states` holds the battle before each decision and at the end (see `snapshot`); Pokemon keep their team-sheet order.
+ *
+ *   node tools/parity/reference.js pokemon-showdown < records.jsonl > results.jsonl
+ */
+'use strict';
+const path = require('path');
+const readline = require('readline');
+
+const showdown = path.resolve(process.argv[2] || 'pokemon-showdown');
+const { Battle } = require(path.join(showdown, 'dist/sim/battle'));
+const { PRNG } = require(path.join(showdown, 'dist/sim/prng'));
+const { Teams } = require(path.join(showdown, 'dist/sim/teams'));
+
+function options(request) {
+	const bench = request.side.pokemon.map((mon, i) => [mon, i + 1])
+		.filter(([mon]) => !mon.active && !mon.condition.endsWith(' fnt')).map(([, slot]) => `switch ${slot}`);
+	if (request.forceSwitch) return bench.length ? bench : ['pass'];
+	const active = request.active[0];
+	const moves = active.moves.map((move, i) => [move, i + 1])
+		.filter(([move]) => !move.disabled).map(([, slot]) => `move ${slot}`);
+	return active.trapped ? moves : moves.concat(bench);
+}
+
+/** Make one random legal choice. A choice can be refused (a hidden trapping ability), so try the options in random order. */
+function chooseRandomly(battle, side, policy) {
+	const candidates = options(side.activeRequest);
+	policy.shuffle(candidates);
+	for (const choice of candidates) if (battle.choose(side.id, choice)) return choice;
+	throw new Error(`${side.id} has no accepted choice among ${candidates.join(', ')}: ${side.choice.error}`);
+}
+
+const VOLATILE_BOOSTS = ['atk', 'def', 'spa', 'spd', 'spe', 'accuracy', 'evasion'];
+
+function snapshot(battle, rosters) {
+	return {
+		seed: battle.prng.getSeed(), turn: battle.turn, ended: battle.ended,
+		sides: battle.sides.map((side, s) => {
+			const active = side.active[0];
+			const request = side.activeRequest;
+			return {
+				request: !request || request.wait ? 'wait' : request.forceSwitch ? 'switch' : 'move',
+				active: rosters[s].indexOf(active),
+				order: side.pokemon.map(mon => rosters[s].indexOf(mon)),
+				boosts: VOLATILE_BOOSTS.map(stat => active.boosts[stat]),
+				confusion: active.volatiles['confusion'] ? active.volatiles['confusion'].time : 0,
+				mons: rosters[s].map(mon => ({
+					hp: mon.hp, maxhp: mon.maxhp, stats: Object.values(mon.storedStats), status: mon.fainted ? '' : mon.status,
+					statusTime: mon.status === 'slp' ? mon.statusState.time : mon.status === 'tox' ? mon.statusState.stage : 0,
+					pp: mon.moveSlots.map(slot => slot.pp),
+				})),
+			};
+		}),
+	};
+}
+
+function play(record) {
+	const battle = new Battle({ formatid: record.format, seed: record.seed });
+	const draws = [];
+	const next = battle.prng.rng.next.bind(battle.prng.rng);
+	battle.prng.rng.next = () => {
+		const value = next();
+		draws.push(value);
+		return value;
+	};
+	record.teams.forEach((team, i) => battle.setPlayer(`p${i + 1}`, { name: `Player ${i + 1}`, team: Teams.unpack(team) }));
+
+	const rosters = battle.sides.map(side => side.pokemon.slice());
+	const states = [snapshot(battle, rosters)];
+	const policy = new PRNG(record.policySeed || '1,2,3,4');
+	const choices = [];
+	const limit = record.choices ? record.choices.length : record.maxDecisions || 2000;
+	while (!battle.ended && choices.length < limit) {
+		// Read who must act before anyone does: the last choice advances the battle and replaces the requests.
+		const waiting = battle.sides.filter(side => side.activeRequest && !side.activeRequest.wait);
+		const made = {};
+		for (const side of waiting) {
+			if (!record.choices) {
+				made[side.id] = chooseRandomly(battle, side, policy);
+				continue;
+			}
+			const choice = record.choices[choices.length][side.id];
+			if (!choice || !battle.choose(side.id, choice)) {
+				throw new Error(`decision ${choices.length}: ${side.id} cannot choose ${choice}: ${side.choice.error}`);
+			}
+			made[side.id] = choice;
+		}
+		choices.push(made);
+		states.push(snapshot(battle, rosters));
+	}
+	const result = { ...record, choices, log: battle.log, draws, states, winner: battle.winner || null, turns: battle.turn, ended: battle.ended };
+	battle.destroy();
+	return result;
+}
+
+readline.createInterface({ input: process.stdin }).on('line', line => {
+	if (!line.trim()) return;
+	const record = JSON.parse(line);
+	let result;
+	try {
+		result = play(record);
+	} catch (error) {
+		result = { ...record, error: String(error.stack || error) };
+	}
+	process.stdout.write(JSON.stringify(result) + '\n');
+});

@@ -30,7 +30,8 @@ def get_format_rules(format_id: str, showdown_path: Path) -> dict[str, object]:
             min_team_size: ruleTable.minTeamSize,
             max_team_size: ruleTable.maxTeamSize,
             picked_team_size: ruleTable.pickedTeamSize,
-            max_move_count: ruleTable.maxMoveCount,
+            // Custom Game allows 24 moves; a Pokemon never has more than 4 here, as in the games.
+            max_move_count: Math.min(4, ruleTable.maxMoveCount),
             min_level: ruleTable.minLevel,
             max_level: ruleTable.maxLevel,
             default_level: ruleTable.defaultLevel,

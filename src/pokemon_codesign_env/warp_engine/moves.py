@@ -27,6 +27,7 @@ def flinched(b: Batch, i: int, s: int):
 def hurt_itself(b: Batch, i: int, s: int):
     """Confusion: a hit of power 40 without type"""
     if b[0].gen > 4:
+        b[0].aim[i] = s
         damage(b, i, s, confusion_damage(b, i, s), s, FX.confused, False)
         return
     row = mv(b, i, C.row) + 0
@@ -322,6 +323,10 @@ def modify_code(b: Batch, i: int, u: int, t: int):
         volatile = wp.where(row == M.rollout, V.rollout, V.iceball)
         if not has(b, i, u, volatile) and status(b, i, u) != SLP:
             add_volatile(b, i, u, volatile, u, FX.move + row)
+    elif row == M.growth and b[0].gen > 4:
+        if weather(b, i) == V.sunnyday:
+            set_mv(b, i, C.main_boost_atk, 2)
+            set_mv(b, i, C.main_boost_spa, 2)
     elif row == M.weatherball:
         if weather(b, i) != 0:
             set_mv(b, i, C.power, 2 * mv(b, i, C.power))
@@ -373,6 +378,8 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
     if works and ability == A.serenegrace and mv(b, i, C.row) != M.chatter:
         for k in range(mv(b, i, C.secondaries)):
             set_mv(b, i, C.chance_0 + k, 2 * mv(b, i, C.chance_0 + k))
+    if works and b[0].gen > 5 and (ability == A.keeneye or (ability == A.illuminate and b[0].gen > 8)):
+        set_mv(b, i, C.ignore_evasion, 1)
     if works and ability == A.scrappy and mv(b, i, C.ignores_immunity) == 0:
         set_mv(b, i, C.ignores_immunity, 2)
     return True

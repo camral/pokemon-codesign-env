@@ -163,6 +163,12 @@ def most_pp(b: Batch, i: int, s: int, k: int) -> int:
     """``maxpp``. PP Ups belong to the move the slot started with: Sketch has none, and neither has a slot that only Transform fills."""
     row = b[0].slot_move[s, k, i]
     first = b[0].start_moves[s, active(b, i, s), k, i]
+    if b[0].gen > 4:
+        if b[0].transformed[s, i] != 0:
+            return wp.min(b[0].move[row, C.pp], 5)
+        if b[0].slot_virtual[s, k, i] != 0 or first == M.sketch:
+            return b[0].move[row, C.base_pp]
+        return b[0].move[row, C.pp]
     if first < 0 or first == M.sketch or first == M.trumpcard or row == M.sketch:
         return b[0].move[row, C.base_pp]
     return b[0].move[row, C.base_pp] * 8 // 5
@@ -185,6 +191,7 @@ def clear_volatile(b: Batch, i: int, s: int, flags: bool, passed: bool):
     if not passed:
         for stat in range(7):
             b[0].boosts[s, stat, i] = 0
+    if not passed or b[0].no_copy[V.trapper - CB] != 0:
         if has(b, i, s, V.trapper):
             drop(b, i, foe, V.trapped)
         if has(b, i, s, V.trapped):
@@ -593,6 +600,7 @@ def cure_status(b: Batch, i: int, s: int) -> bool:
 def after_use_item(b: Batch, i: int, s: int, item: int):
     """The item is gone for good: Recycle can bring it back, and Unburden starts."""
     b[0].last_item[s, i] = item
+    b[0].used_item[s, i] = 1
     b[0].item[s, active(b, i, s), i] = 0
     if has_ability(b, i, s, A.unburden) and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
         condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
@@ -964,6 +972,8 @@ def set_item(b: Batch, i: int, s: int, item: int) -> bool:
 
 @wp.func
 def start_item(b: Batch, i: int, s: int):
+    if b[0].gen > 4 and b[0].item_table[held(b, i, s), IC.choice] != 0:
+        drop(b, i, s, V.choicelock)
     if held(b, i, s) == I.metronome:
         add_volatile(b, i, s, V.metronome, s, I.metronome)
     white_herb(b, i, s, True)

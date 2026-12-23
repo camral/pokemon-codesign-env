@@ -61,7 +61,8 @@ function drawnFormes(mon) {
 // Random battles use a few entries that the games never released: Floette-Eternal, its Light of Ruin and the Gen 7 Magearna-Original
 const played = new Set(Object.entries(generator.randomSets).flatMap(([id, { sets }]) =>
 	[id, ...drawnFormes(dex.species.get(id)).formes, ...sets.flatMap(set => set.movepool)]));
-const real = entry => entry.exists && entry.gen <= gen && (!entry.isNonstandard || gen > 4 && played.has(entry.id));
+const real = entry => entry.exists && entry.gen <= gen && (!entry.isNonstandard || gen > 4 && played.has(entry.id) ||
+	entry.isNonstandard === 'Unobtainable' && entry.flags?.metronome); // Metronome still calls the moves nobody learns any more
 const moves = {};
 for (const move of dex.moves.all().filter(entry => real(entry) && !entry.placeholderFor)) { // typed Hidden Powers share the real one's id
 	const facts = {};

@@ -49,7 +49,7 @@ STATE = dict(
     species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
             TEAM), knocked_off=(2, TEAM), moves=(2, TEAM, MOVES), pp=(2, TEAM, MOVES), order=(2, TEAM),
     # The active Pokemon
-    ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,
+    ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), seen_types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,
             MOVES), slot_virtual=(2, MOVES), slot_used=(2, MOVES),
     slot_disabled=(2, MOVES), hidden_type_now=(2,), hidden_power_now=(2,), boosts=(2,
             7), speed=(2,), active_turns=(2,), move_actions=(2,), last_move=(2,), last_used=(2,), last_used_type=(2,),
@@ -61,7 +61,7 @@ STATE = dict(
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
     # Conditions
     on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)), data=(2, len(CONDITIONS)), extra=(2, len(CONDITIONS)), by=(2,
-            len(CONDITIONS)), weather=(), last_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
+            len(CONDITIONS)), weather=(), last_item=(2,), used_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
     # The move in use: a copy of its row, its user and target. ``moving`` is 0 when there is none
     # ``absent`` is 1 + the slot of a user that has left (Future Sight). ``call`` is a move that a move or condition calls: row, user, caller, how
     # the calling move goes on
@@ -380,8 +380,21 @@ def is_weather(effect: int) -> bool:
 
 
 @wp.func
+def plated(b: Batch, i: int, s: int) -> bool:
+    if b[0].species_table[b[0].forme[s, i], 0] != 493 or b[0].transformed[s, i] != 0:
+        return False
+    return b[0].gen < 8 or b[0].ability[s, i] == A.multitype
+
+
+@wp.func
 def type_of(b: Batch, i: int, s: int, k: int) -> int:
-    """``getTypes``: Roost takes Flying away."""
+    """``getTypes``: Roost takes Flying away, and from Gen 5 Arceus has the type of its plate."""
+    if b[0].gen > 4:
+        if plated(b, i, s):
+            plate = b[0].item_table[held(b, i, s), IC.plate]
+            if k != 0:
+                return b[0].no_type
+            return wp.where(plate == b[0].no_type or b[0].ability[s, i] != A.multitype, b[0].normal, plate)
     kind = b[0].types[s, k, i]
     if kind == b[0].flying and has(b, i, s, V.roost):
         if b[0].gen > 4 and k == 0 and b[0].types[s, 1, i] == b[0].no_type:
@@ -396,6 +409,13 @@ def has_type(b: Batch, i: int, s: int, kind: int) -> bool:
 
 
 @wp.func
+def see_types(b: Batch, i: int, s: int):
+    """``apparentType``: what the players take its types to be"""
+    b[0].seen_types[s, 0, i] = b[0].types[s, 0, i]
+    b[0].seen_types[s, 1, i] = b[0].types[s, 1, i]
+
+
+@wp.func
 def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
     """``setType``"""
     if b[0].gen == 4 and has_ability(b, i, s, A.multitype):
@@ -405,6 +425,7 @@ def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
         return False
     b[0].types[s, 0, i] = kind
     b[0].types[s, 1, i] = b[0].no_type
+    see_types(b, i, s)
     return True
 
 
@@ -441,6 +462,7 @@ def set_forme(b: Batch, i: int, s: int, forme: int):
     b[0].own_forme[s, i] = forme
     b[0].types[s, 0, i] = b[0].species_table[forme, 1]
     b[0].types[s, 1, i] = b[0].species_table[forme, 2]
+    see_types(b, i, s)
     for k in range(5):
         b[0].stat[s, k, i] = spread_stat(b, i, s, slot, forme, k)
     b[0].speed[s, i] = b[0].stat[s, SPE, i]

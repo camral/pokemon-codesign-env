@@ -294,6 +294,12 @@ def attempt(b: Batch, i: int, u: int, t: int) -> int:
             say(b, i, T.cant, u, what=V.focuspunch, value=row)
             return NULL
         return TRUE
+    if row == M.darkvoid and b[0].gen > 6:
+        if b[0].species_table[b[0].forme[u, i], 0] == 491 or mv(b, i, C.bounced) != 0:
+            return TRUE
+        say(b, i, T.fail_move, u, what=FX.move + row)
+        hint(b, i, HINT.darkvoid, 0)
+        return NULL
     if row == M.teleport and b[0].gen > 7:
         return wp.where(bench_left(b, i, u) > 0, TRUE, FALSE)
     if row == M.followme or row == M.teleport:
@@ -510,11 +516,14 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
                 say(b, i, T.immune, t, cause=effect)
                 return NULL
         elif effect == A.oblivious:
-            if row == M.captivate:
-                say(b, i, T.immune_oblivious, t)
+            if row == M.captivate or (b[0].gen > 5 and (row == M.attract or row == M.taunt)):
+                if b[0].gen > 5:
+                    say(b, i, T.immune, t, cause=effect)
+                else:
+                    say(b, i, T.immune_oblivious, t)
                 return NULL
         elif effect == A.soundproof:
-            if mv(b, i, C.sound) != 0:
+            if mv(b, i, C.sound) != 0 and t != u:
                 say(b, i, T.immune, t, cause=effect)
                 return NULL
         elif t != u:
@@ -536,6 +545,11 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
             elif effect == I.focussash:
                 if hp(b, i, t) == max_hp(b, i, t):
                     add_volatile(b, i, t, V.focussash, t, I.focussash)
+            elif effect == A.lightningrod or effect == A.stormdrain:
+                if kind == wp.where(effect == A.lightningrod, b[0].electric, b[0].water):
+                    if boost_one(b, i, t, SPA, 1, t, effect) != TRUE:
+                        say(b, i, T.immune, t, cause=effect)
+                    return NULL
             elif effect == A.motordrive:
                 if kind == b[0].electric:
                     if boost_one(b, i, t, SPE, 1, t, effect) != TRUE:
@@ -819,7 +833,12 @@ def transform(b: Batch, i: int, u: int, t: int) -> int:
     b[0].own_forme[u, i] = own
     b[0].transformed[u, i] = 1
     for k in range(2):
-        b[0].types[u, k, i] = b[0].types[t, k, i]
+        kind = b[0].types[t, k, i] + 0
+        if b[0].gen > 4:
+            if plated(b, i, t):
+                kind = type_of(b, i, t, k)
+        b[0].types[u, k, i] = kind
+        b[0].seen_types[u, k, i] = b[0].seen_types[t, k, i]
     for k in range(5):
         b[0].stat[u, k, i] = b[0].stat[t, k, i]
     if b[0].gen == 4:
@@ -909,6 +928,8 @@ def swap_items(b: Batch, i: int, u: int, t: int) -> int:
     failed = theirs == FALSE or own == FALSE or (theirs == 0 and own == 0)
     if mv(b, i, C.row) == M.switcheroo and b[0].gen < 8:
         failed = held(b, i, t) != 0 or held(b, i, u) != 0 or (theirs <= 0 and own <= 0)
+    if b[0].gen > 4 and not failed:  # each side must also be allowed to receive
+        failed = (own > 0 and keeps_item(b, i, own, t, u)) or (theirs > 0 and keeps_item(b, i, theirs, u, t))
     if failed:
         if theirs > 0:
             b[0].item[t, active(b, i, t), i] = theirs
@@ -952,9 +973,12 @@ def trap(b: Batch, i: int, u: int, t: int) -> int:
     """Block, Mean Look and Spider Web: the trap lasts while the user stays"""
     if hp(b, i, t) == 0 or hp(b, i, u) == 0 or has(b, i, t, V.trapped):
         return FALSE
-    condition_immune(b, i, t, V.trapped)
+    if condition_immune(b, i, t, V.trapped):
+        return FALSE
     put(b, i, t, V.trapped, 0)
     say(b, i, T.start, t, what=V.trapped)
+    if b[0].gen > 4 and has(b, i, u, V.trapper):
+        return UNDEF
     condition_immune(b, i, u, V.trapper)
     put(b, i, u, V.trapper, 0)
     return TRUE
@@ -1681,7 +1705,8 @@ def spread_hit(b: Batch, i: int, u: int, t: int) -> int:
                 if before > 0:
                     dealt = damage(b, i, t, before, source, move_effect(b, i), False)
                 if dealt > 0 and mv(b, i, C.drain_num) != 0:
-                    heal(b, i, u, wp.max(dealt * mv(b, i, C.drain_num) // mv(b, i, C.drain_den), 1), t, FX.drain)
+                    half = wp.where(b[0].gen > 4, mv(b, i, C.drain_den) // 2, 0)
+                    heal(b, i, u, wp.max((dealt * mv(b, i, C.drain_num) + half) // mv(b, i, C.drain_den), 1), t, FX.drain)
         if dealt == FALSE:
             real = False
     failed = dealt == FALSE or dealt == NULL

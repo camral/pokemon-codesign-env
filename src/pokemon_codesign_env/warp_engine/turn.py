@@ -284,6 +284,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
     if b[0].gen > 4:  # what a Pokemon used up stays with it
         b[0].kept_item[s, old, i] = b[0].last_item[s, i]
         b[0].last_item[s, i] = b[0].kept_item[s, slot, i]
+        b[0].used_item[s, i] = 0
     clear_volatile(b, i, s, True, passes)
     b[0].skip_switch_out[s, i] = 0
     b[0].last_move[s, i] = last
@@ -552,6 +553,13 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
             if roll(b, i, 100) < 33:
                 say(b, i, T.active, s, what=effect)
                 cure_status(b, i, s)
+    elif effect == A.pickup:
+        item = b[0].last_item[1 - s, i] + 0
+        if held(b, i, s) == 0 and item != 0 and b[0].used_item[1 - s, i] != 0:
+            roll(b, i, 1)
+            b[0].last_item[1 - s, i] = 0
+            say(b, i, T.got, s, what=item, cause=effect)
+            set_item(b, i, s, item)
     elif effect == A.speedboost:
         if b[0].active_turns[s, i] != 0:
             boost_one(b, i, s, SPE, 1, s, effect)
@@ -749,9 +757,17 @@ def end_turn(b: Batch, i: int):
         b[0].newly_switched[s, i] = 0
         b[0].last_result[s, i] = b[0].result[s, i]
         b[0].result[s, i] = 0
+        b[0].used_item[s, i] = 0
         if b[0].turn[i] != 1:
             b[0].hurt_this_turn[s, i] = 0
         disable_moves(b, i, s)
+        if b[0].gen > 6 and not fainted(b, i, s):  # from Gen 7 both players see the types of every Pokemon
+            one = type_of(b, i, s, 0)
+            two = type_of(b, i, s, 1)
+            if one != b[0].seen_types[s, 0, i] or two != b[0].seen_types[s, 1, i]:
+                say(b, i, T.types_shown, s, value=one, cause=two)
+                b[0].seen_types[s, 0, i] = one
+                b[0].seen_types[s, 1, i] = two
         foe = 1 - s
         for slot in range(TEAM):
             b[0].damaged_this_turn[s, slot, i] = 0

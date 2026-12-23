@@ -243,7 +243,7 @@ def skipped(b: Batch, i: int, effect: int, s: int) -> bool:
 @wp.func
 def boost_event(b: Batch, i: int, s: int, stat: int, stage: int) -> int:
     """The ``ModifyBoost`` event for one stage of side ``s``"""
-    if b[0].kinds[EV.ModifyBoost * PREFIXES + ON] == 0:
+    if (b[0].kinds[EV.ModifyBoost * PREFIXES + ON] | b[0].kinds[EV.ModifyBoost * PREFIXES + ANY]) == 0:
         return stage
     h = collect(b, i, EV.ModifyBoost, s, -1)
     if h.n == 0:

@@ -120,6 +120,7 @@ SHAPES = dict(hp=(2, 6), max_hp=(2, 6), status=(2, 6), status_time=(2, 6), item=
 KEPT = {"confusion", "stall", "substitute", "stockpile", "furycutter", "rollout", "iceball", "metronome", "bide", "spikes", "toxicspikes", "encore",
         "disable", "choicelock", "twoturnmove", "lockedmove"}
 UNKEPT = [k for k, name in enumerate(CONDITIONS) if name not in KEPT]
+UNTIMED = [CONDITIONS.index("futuremove"), CONDITIONS.index("wish")]
 IGNORED = {"rolloutstorage", "trapper", "trapped"}  # links and leftovers of Showdown that nothing reads
 
 
@@ -210,6 +211,8 @@ def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
             mine["pp"][lane, s, mine["order"][lane, s, 0]] = slot_pp[lane, s]
         for name, expected in flat(state, engine.tables).items():
             got = mine[name][lane]
+            if name == "turns" and engine.tables.gen > 4:  # Showdown compares turn numbers here
+                expected[:, UNTIMED] = got[:, UNTIMED]
             if name in ("on", "turns", "data"):
                 expected[:, [CONDITIONS.index(x) for x in IGNORED]] = 0
             if state["ended"] and name not in ("seed", "ended", "hp"):
@@ -220,7 +223,7 @@ def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
             elif name in ("ability", "forme", "types", "stat", "speed", "last_move", "boosts"):  # nor has the place of a fainted Pokemon
                 pairs = [(got[s], expected[s]) for s in range(2) if in_play[lane, s]]
             if not all(np.array_equal(x, y) for x, y in pairs):
-                where = [f"{index}: warp {x[tuple(index)] if x.ndim else x} showdown {y[tuple(index)] if y.ndim else y}" for x, y in pairs
+                where = [f"{index if name not in ('on', 'turns', 'data') else [index[0], CONDITIONS[index[1]]]}: warp {x[tuple(index)] if x.ndim else x} showdown {y[tuple(index)] if y.ndim else y}" for x, y in pairs
                          for index in np.argwhere(np.atleast_1d(x != y)).tolist()] if name != "seed" else ""
                 problems.append(f"battle {lane} decision {decision} {name} {where}")
     if b.problem.numpy().any():
@@ -376,6 +379,7 @@ def action(choice: str | None) -> int:
 # Moves, abilities, items and species that act on each other, which battles with random ones seldom bring together
 PLATES = ("draco dread earth fist flame icicle insect iron meadow mind sky splash spooky stone toxic zap").split()
 POOLS = {
+    "plain": dict(ability="runaway", item="leftovers", move="tackle surf flamethrower earthquake swordsdance growl recover quickattack"),
     "arceus": dict(species="arceus arceusrock arceusghost arceusfire arceusflying arceussteel smeargle", ability="multitype multitype levitate trace",
                    item=" ".join(["leftovers", "stickybarb", *(f"{name}plate" for name in PLATES)]),
                    move="judgment stealthrock transform conversion uturn trick thief skillswap hiddenpower toxicspikes knockoff"),
@@ -443,11 +447,17 @@ POOLS = {
 
 
 def pools_of(tables: Tables, chosen: dict) -> dict:
+    """The names to draw from. After Gen 4 only those that Gen 4 has too, until the engine knows the others."""
     alternate = [name for name in tables.species if name.startswith(("castform", "cherrim")) and name not in ("castform", "cherrim")]
     every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in tables.move_names if name != "struggle"],
                  ability=[name for name in tables.abilities if name != "noability"],
                  item=list(tables.items))
-    return {kind: chosen[kind].split() if kind in chosen else names for kind, names in every.items()}
+    pools = {kind: chosen[kind].split() if kind in chosen else names for kind, names in every.items()}
+    if tables.gen > 4:
+        old = tables_of(4)
+        known = dict(species=old.species, move=old.move_names, ability=old.abilities, item=old.items)
+        pools = {kind: [name for name in names if name in every[kind] and name in known[kind]] for kind, names in pools.items()}
+    return pools
 
 
 needs_showdown = pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(),
@@ -482,13 +492,26 @@ def test_random_teams_match_showdown(gen):
         assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
 
 
+def tables_of(gen: int) -> Tables:
+    """The tables of a generation, though the engine does not know all of its moves yet"""
+    with mock.patch.object(table_module, "_KNOWN", Everything()):
+        return Tables(gen)
+
+
+GENS = [4, 9]
+
+
 @needs_showdown
-@pytest.mark.parametrize("pool", POOLS)
-def test_battles_match_showdown(pool, encoder):
-    rng, tables = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(4)
+@pytest.mark.parametrize("gen, pool", [(gen, pool) for gen in GENS for pool in POOLS])
+def test_battles_match_showdown(gen, pool, encoder):
+    rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), tables_of(gen), gen == 4
     pools = pools_of(tables, POOLS[pool])
+    if not all(pools.values()):
+        pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]
+    if pool == "random battles" and not seen:
+        pytest.skip("random battles of this generation need moves that the engine does not know yet")
     if pool == "random battles":
         made = random_battle_teams([seed() for _ in range(2 * BATTLES)])
         teams = list(map(list, zip(made[::2], made[1::2])))
@@ -497,19 +520,20 @@ def test_battles_match_showdown(pool, encoder):
     if "ties" in POOLS[pool]:
         for mon in (mon for pair in teams for team in pair for mon in team):
             mon.update({key: teams[0][0][0][key] for key in ("species", "level", "ivs", "evs", "nature")})
-    battle_format = "gen4pokemonleague" if pool.startswith("carried") else "gen4customgame"
+    battle_format = f"gen{gen}pokemonleague" if pool.startswith("carried") or gen > 4 else "gen4customgame"
     results = play_in_showdown([dict(id=i, format=battle_format, seed=seed(), policySeed=seed(), withRequests=True,
                                      teams=[packed(team, tables) for team in pair])
                                 for i, pair in enumerate(teams)])
     assert not [result["error"] for result in results if "error" in result]
     assert all(result["ended"] for result in results)
 
-    engine = Engine(teams, np.array([[int(x) for x in result["seed"].split(",")] for result in results]))
+    with mock.patch.object(table_module, "_KNOWN", Everything()):
+        engine = Engine(teams, np.array([[int(x) for x in result["seed"].split(",")] for result in results]), gen)
     # poke-env mixes up Pokemon with the same name on a team, which the environments refuse to build
-    clear = [all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), 4) for team in pair) for pair in teams]
+    clear = [seen and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), 4) for team in pair) for pair in teams]
     players = [[PokeEnv(side, encoder) for side in range(2)] if fine else None for fine in clear]
-    observers = [Observer(engine, encoder, side) for side in range(2)]
-    rules, rewards = play.rules_of(tables, encoder, engine.device), Rewards()
+    observers = [Observer(engine, encoder, side) for side in range(2)] if seen else []
+    rules, rewards = play.rules_of(tables, encoder, engine.device) if seen else None, Rewards()
     values = [wp.zeros(BATTLES, dtype=wp.float64, device=engine.device) for _ in range(2)]
     for decision in range(max(len(result["states"]) for result in results)):
         if decision:
@@ -524,11 +548,15 @@ def test_battles_match_showdown(pool, encoder):
             if decision == 0:
                 player.carry(result["requests"][0][side], teams[lane][side])
         problems += compare_views(players, observers, results, decision) + compare_orders(players, observers, results, decision, rules)
-        if decision:
+        if decision and seen:
             problems += compare_rewards(players, observers, results, decision, values, rewards)
-        if refuse(players, observers, results, decision):
+        if seen and refuse(players, observers, results, decision):
             problems += [f"refused: {x}" for x in compare_views(players, observers, results, decision)]
         assert not problems, "\n".join(problems[:20])
+    winners = [{"Player 1": 0, "Player 2": 1}.get(result["winner"], -1) for result in results]
+    assert engine.battles.winner.numpy().tolist() == winners
+    if not seen:
+        return
     everyone = [player for pair in players if pair for player in pair]
     print(f"{sum(clear)} of {len(clear)} battles compared with poke-env, {sum(player.stuck for player in everyone)} players stuck, "
           f"{sum(len(player.errors) for player in everyone)} updates cut short")
@@ -553,8 +581,6 @@ def test_battles_match_showdown(pool, encoder):
                for slot in range(len(want))]
         got = [(*mon[:5], mon[5].tolist()[:len(other[5])]) for mon, other in zip(got, want)]
         assert got == want, f"battle {lane} carries {got}, the League {want}"
-    winners = [{"Player 1": 0, "Player 2": 1}.get(result["winner"], -1) for result in results]
-    assert engine.battles.winner.numpy().tolist() == winners
 
 
 def play_episodes(match, first, steps: int, rng) -> list[dict]:

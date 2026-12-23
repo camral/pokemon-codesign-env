@@ -31,7 +31,7 @@ TEXT = dict(
     start="{start}", start_disable="|-start|{who}|Disable|{slot}", end="{end}", perish="|-start|{who}|perish{value}",
     perish_silent="|-start|{who}|perish3|[silent]",
     uproar_goes_on="|-start|{who}|Uproar|[upkeep]", typechange="|-start|{who}|typechange|{type}{from_}",
-    future="|-start|{who}|{what}", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
+    future="|-start|{who}|{what}", types_shown="|-start|{who}|typechange|{types}|[silent]", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
     attract_end="|-end|{who}|move: Attract{from_}", slow_start="|-start|{who}|ability: Slow Start", slow_end="|-end|{who}|Slow Start",
     slow_silent="|-end|{who}|Slow Start|[silent]", bide_end="|-end|{who}|move: Bide",
     seed_end="|-end|{who}|Leech Seed|[from] move: Rapid Spin|[of] {who}", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}", side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
@@ -40,7 +40,7 @@ TEXT = dict(
     weather_end="|-weather|none",
     fail="|-fail|{who}", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
     fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]",
-    fail_heal_block="|-fail|{who}|move: Heal Block",
+    fail_move="|-fail|{who}|{full}", fail_heal_block="|-fail|{who}|move: Heal Block",
     fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
     fail_own_uproar="|-fail|{who}|slp|[from] Uproar|[msg]",
     notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",
@@ -59,7 +59,7 @@ TEXT = dict(
     warned="|-activate|{who}|{full}|{move}|[of] {other}", frisked="|-item|{who}|{what}|[from] ability: Frisk|[of] {other}",
     frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}",
     forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}")
-MODERN = dict(protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
+MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
 KINDS = list(TEXT)
@@ -74,8 +74,9 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "In Gen 8+, Future attacks will never resolve when used on the 255th turn or later.",
          "In Gen 7, Stockpile keeps track of how many times it successfully altered each stat individually.",
          "A Pokemon can't switch between when it runs out of HP and when it faints",
-         "In Gen 8+, Wish will never resolve when used on the {what}th turn.")
-HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish"))})
+         "In Gen 8+, Wish will never resolve when used on the {what}th turn.",
+         "Only a Pokemon whose form is Darkrai can use this move.")
+HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
@@ -210,9 +211,12 @@ class _Fields(dict):
         ill = _STATUS[self.ill]
         return f"{self.health}/{self.script.max_hp[self.a >> 4][self.a & 7]}{' ' + ill if ill else ''}"
 
+    def get_future(self):
+        return self.get_what() if self.effect == MOVE_EFFECT + M.doomdesire else self.get_full()
+
     def get_harm(self):
         if self.tables.gen > 4 and self.b < 0 and self.effect in (MOVE_EFFECT + M.jumpkick, MOVE_EFFECT + M.highjumpkick):
-            return f"|[from] {self._name(self.effect)}"
+            return "|[from] " + ("jumpkick" if self.effect == MOVE_EFFECT + M.jumpkick else "highjumpkick")  # Showdown looks up a condition in vain
         if self.effect == 0 or self.effect >= MOVE_EFFECT:
             return ""
         if self.effect == V.partiallytrapped:
@@ -264,6 +268,9 @@ class _Fields(dict):
 
     def get_type(self):
         return self.script.types[self.number_]
+
+    def get_types(self):
+        return "/".join(kinds[kind] for kind in (self.number_, self.reason_) if kind < len(kinds := self.script.types))
 
     def get_species(self):
         return self.script.species[self.number_]["name"]

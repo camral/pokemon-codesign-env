@@ -164,24 +164,31 @@ class WarpVecEnv(VectorEnv):
             self.recorder.step(over)
         if not over.any():
             return self._observe(), match.reward.numpy(), terminated, truncated, self._league_info()
-        last = self._observe()
+        ended = np.flatnonzero(over)
+        last = self._observe(ended)
         match.restart()
         done = match.done.numpy()
         infos = self._ended_info(over, done, terminated, won, before)
         if done.any():
-            ended, final = np.flatnonzero(done), np.full(self.num_envs, None, dtype=object)
-            rows = {name: value[ended] for name, value in last.items()}
+            final = np.full(self.num_envs, None, dtype=object)
             for k, lane in enumerate(ended):
-                final[lane] = {name: value[k] for name, value in rows.items()}
+                if done[lane]:
+                    final[lane] = {name: value[k] for name, value in last.items()}
             infos |= self._some("final_obs", final, done) | self._some("final_info", self._masked(infos, done), done)
         return self._observe(), match.reward.numpy(), terminated & done, truncated, infos
 
-    def _observe(self) -> dict[str, np.ndarray]:
-        out = {name: value.numpy().copy() for name, value in self.match.agent.encode().items()}
+    def _observe(self, lanes: np.ndarray | None = None) -> dict[str, np.ndarray]:
+        """The observations of all lanes, or of some"""
+        out, trainer = self.match.agent.encode(), self.match.trainer
+        if lanes is not None:
+            rows = wp.array(lanes, dtype=int, device=self.engine.device)
+            out, trainer = {name: value[rows] for name, value in out.items()}, trainer[rows]
+        host = np.copy if self.engine.device.is_cpu else np.asarray  # an array on the GPU is copied by ``numpy`` already
+        out = {name: host(value.numpy()) for name, value in out.items()}
         if self.league:
-            trainer, count = self.match.trainer.numpy(), len(self.names)
+            trainer, count = trainer.numpy(), len(self.names)
             out["league"] = np.stack([trainer, count - trainer, np.full_like(trainer, int(self.difficulty))], -1).astype(np.int64)
-            out["league_generation"] = np.full(self.num_envs, self.league.generation, np.int64)
+            out["league_generation"] = np.full(len(trainer), self.league.generation, np.int64)
         return out
 
     @staticmethod

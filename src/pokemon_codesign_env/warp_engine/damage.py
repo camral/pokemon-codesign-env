@@ -154,6 +154,7 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
             if skipped(b, i, effect, holder):
                 continue
         if effect == V.micleberry:
+            say(b, i, T.used, u, what=I.micleberry)
             drop(b, i, u, V.micleberry)
         if sure:
             continue
@@ -491,6 +492,7 @@ def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
             reached = not has(b, i, t, V.substitute) or mv(b, i, C.bypasssub) != 0
             if kind == mv(b, i, C.type) and kind != b[0].no_type and (strong > 0 or effect == I.chilanberry) and reached:
                 if eat_item(b, i, t):
+                    say(b, i, T.weakened, t, what=effect)
                     factor = 2048
         if factor != 0:
             modifier = chain(modifier, factor)
@@ -543,6 +545,11 @@ def formula(b: Batch, i: int, u: int, t: int, power: int) -> int:
         value = modify(value, stab)
     strong = effectiveness(b, i, t, kind)
     set_mv(b, i, C.type_mod, strong)
+    if mv(b, i, C.crashing) == 0:
+        if strong != 0:
+            say(b, i, wp.where(strong > 0, T.supereffective, T.resisted), t)
+        if critical:
+            say(b, i, T.crit, t)
     value = final_phase(b, i, u, t, halved(value, strong))
     return wp.max(value, 1)
 

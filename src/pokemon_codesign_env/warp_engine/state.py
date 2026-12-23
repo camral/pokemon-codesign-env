@@ -14,6 +14,7 @@ references to the arrays, so kernels assign one variable per line. A variable ch
 
 import warp as wp
 
+from .messages import HINT, LOG, MISSED, NO_TARGET, STILL, T  # noqa: F401
 from .rng import Seed, below, draw, next_seed
 from .tables import (BOOSTS, COLUMN, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, ITEM_COLUMNS, MOVE_EFFECT,  # noqa: F401
                      RECOIL, STATUS, VOLATILES, A, I, M, S, V)
@@ -33,7 +34,7 @@ LOCKS = wp.types.vector(length=7, dtype=int)(V.lockedmove, V.twoturnmove, V.must
 UNDEF, NOT_FAIL, NULL, FALSE, TRUE = -5, -4, -3, -2, -1
 
 RULES = dict(move=2, effect=2, immune=2, condition_immune=2, hook=2, spec=2, listed=2, kinds=1, duration=1, no_copy=1, ability_table=2, item_table=2,
-             species_table=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1)
+             species_table=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
 NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "grass", "normal", "fighting", "dark", "psychic", "water", "ice",
            "electric", "dragon", "bug", "no_type")
 TEAMS = dict(size=(2,), level=(2, TEAM), max_hp=(2, TEAM), gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM), hidden_power=(2, TEAM),
@@ -68,7 +69,9 @@ STATE = dict(
     # Queued actions: order, priority (tenths), speed, side, slot, argument
     queue=(6, QUEUE), queue_length=(),
     # Handlers of the end-of-turn event: effect, order, priority, speed, subOrder, side, the condition's ``on``
-    late=(7, 64), late_length=())
+    late=(7, 64), late_length=(),
+    # What the players were told since their last choice (see ``messages``), the place of the last move among it, and which hints came already
+    log=(8, LOG), log_length=(), last_line=(), hinted=())
 
 _ARRAYS = {1: wp.array(dtype=int), 2: wp.array2d(dtype=int), 3: wp.array3d(dtype=int), 4: wp.array4d(dtype=int)}
 Battles = wp.struct(type("Battles", (), {"__module__": __name__, "__annotations__": {
@@ -168,6 +171,81 @@ def mv(b: Batch, i: int, column: int) -> int:
 
 
 @wp.func
+def ref(b: Batch, i: int, s: int) -> int:
+    """The active Pokemon as messages name it"""
+    return 16 * s + 8 * int(b[0].in_play[s, i] != 0) + active(b, i, s)
+
+
+@wp.func(inline=False)
+def write(b: Batch, i: int, kind: int, who: int, what: int, other: int, value: int, cause: int):
+    """``add``: record a message about the Pokemon ``who`` (a ``ref``), with its HP and status"""
+    n = b[0].log_length[i]
+    if n >= LOG:
+        b[0].problem[i] = 6
+        return
+    health = 0
+    ill = 0
+    if who >= 0:
+        health = b[0].hp[who >> 4, who & 7, i]
+        ill = b[0].status[who >> 4, who & 7, i]
+    b[0].log[0, n, i] = kind
+    b[0].log[1, n, i] = who
+    b[0].log[2, n, i] = what
+    b[0].log[3, n, i] = other
+    b[0].log[4, n, i] = value
+    b[0].log[5, n, i] = health
+    b[0].log[6, n, i] = ill
+    b[0].log[7, n, i] = cause
+    b[0].log_length[i] = n + 1
+
+
+@wp.func(inline=False)
+def say(b: Batch, i: int, kind: int, s: int, what: int = 0, by: int = -1, value: int = 0, cause: int = 0):
+    """``write`` about the active Pokemon of side ``s`` and, unless ``by`` is -1, that of side ``by``"""
+    other = -1
+    if by >= 0:
+        other = ref(b, i, by)
+    write(b, i, kind, ref(b, i, s), what, other, value, cause)
+
+
+@wp.func
+def write_move(b: Batch, i: int, kind: int, u: int, row: int, other: int, cause: int):
+    """``addMove``: a line that ``note`` can still change"""
+    b[0].last_line[i] = b[0].log_length[i]
+    write(b, i, kind, ref(b, i, u), FX.move + row, other, 0, cause)
+    if b[0].last_line[i] < LOG:
+        b[0].log[5, b[0].last_line[i], i] = 0  # the notes
+
+
+@wp.func(inline=False)
+def note(b: Batch, i: int, mark: int):
+    """``attrLastMove``. An animation that does not play after all is taken back."""
+    n = b[0].last_line[i] + 0
+    if n < 0 or n >= LOG:
+        return
+    if mark == STILL and b[0].log[0, n, i] == T.anim:
+        b[0].log[0, n, i] = T.none
+        b[0].last_line[i] = -1
+        return
+    b[0].log[5, n, i] = 4 * b[0].log[5, n, i] + mark
+
+
+@wp.func
+def hint(b: Batch, i: int, number: int, what: int):
+    write(b, i, T.hint, -1, what, -1, number, 0)
+
+
+@wp.func
+def fail(b: Batch, i: int, u: int):
+    """The user's move failed"""
+    who = ref(b, i, u)
+    if b[0].absent[i] != 0:
+        who = 16 * u + b[0].absent[i] - 1
+    write(b, i, T.fail, who, 0, -1, 0, 0)
+    note(b, i, STILL)
+
+
+@wp.func
 def has(b: Batch, i: int, s: int, condition: int) -> bool:
     return b[0].on[s, condition - CB, i] != 0
 
@@ -188,6 +266,23 @@ def put(b: Batch, i: int, s: int, condition: int, turns: int):
 def drop(b: Batch, i: int, s: int, condition: int):
     """Delete a condition without its End code."""
     b[0].on[s, condition - CB, i] = 0
+
+
+@wp.func
+def end(b: Batch, i: int, s: int, condition: int):
+    """Delete a condition that is there, with what its End code tells"""
+    if (b[0].announced[condition - CB] & 2) != 0:
+        say(b, i, T.end, s, what=condition, value=b[0].data[s, condition - CB, i])
+    drop(b, i, s, condition)
+
+
+@wp.func(inline=False)
+def remove(b: Batch, i: int, s: int, volatile: int) -> bool:
+    """``removeVolatile``: whether it was there"""
+    if not has(b, i, s, volatile) or hp(b, i, s) == 0:
+        return False
+    end(b, i, s, volatile)
+    return True
 
 
 @wp.func

@@ -3,9 +3,10 @@
  *
  * Reads one JSON record per line on stdin and writes one JSON result per line on stdout.
  *   record: {format, seed: "a,b,c,d", teams: [packed, packed], choices?: [{p1?, p2?}, ...], policySeed?, maxDecisions?}
- *   result: the record with the choices made, plus {log, draws, states, winner, turns, ended} or {error}
+ *   result: the record with the choices made, plus {log, told, draws, states, winner, turns, ended} or {error}
  * With `choices` the battle is re-run; without, both sides pick random legal choices from `policySeed`.
  * `draws` lists every number the battle took from its generator, to find the first one where two engines part.
+ * `told` splits the log by choice: the lines before the first one, then those after each, as they stood when the players got them.
  * `states` holds the battle before each decision and at the end (see `snapshot`); Pokemon keep their team-sheet order.
  *
  *   node tools/parity/reference.js pokemon-showdown < records.jsonl > results.jsonl
@@ -102,6 +103,8 @@ function play(record) {
 
 	const rosters = battle.sides.map(side => side.pokemon.slice());
 	const states = [snapshot(battle, rosters)];
+	const told = [battle.log.slice()];
+	let sent = battle.log.length;
 	const policy = new PRNG(record.policySeed || '1,2,3,4');
 	const choices = [];
 	const limit = record.choices ? record.choices.length : record.maxDecisions || 2000;
@@ -122,8 +125,10 @@ function play(record) {
 		}
 		choices.push(made);
 		states.push(snapshot(battle, rosters));
+		told.push(battle.log.slice(sent));
+		sent = battle.log.length;
 	}
-	const result = { ...record, choices, log: battle.log, draws, states, winner: battle.winner || null, turns: battle.turn, ended: battle.ended };
+	const result = { ...record, choices, log: battle.log, told, draws, states, winner: battle.winner || null, turns: battle.turn, ended: battle.ended };
 	battle.destroy();
 	return result;
 }

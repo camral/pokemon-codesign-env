@@ -8,9 +8,10 @@ so a battle with the same seed, teams and choices stays equal to the real simula
 import numpy as np
 import warp as wp
 
+from .messages import ENDS, STARTS, Script
 from .rng import Seed
 from .state import MOVES, NUMBERS, STATE, TEAM, Batch, Battles
-from .tables import ABILITY_IDS, GENDERS, ITEM_IDS, MOVE_IDS, STATS, Tables
+from .tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATS, Tables
 from .turn import MOVE, NO_ACTION, SWITCH, WAIT, choose, legal, start_battle  # noqa: F401
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
@@ -72,6 +73,7 @@ class Engine:
                      "species_stats", "residual", "plate_forme", "metronome_pool"):
             setattr(b, name, self._array(getattr(t, name)))
         b.move, b.ability_table, b.item_table = self._array(t.moves), self._array(t.ability), self._array(t.item)
+        b.announced = self._array([(name in STARTS) + 2 * (name in ENDS) for name in CONDITIONS])
         for name in NUMBERS:
             setattr(b, name, t.no_type if name == "no_type" else t.type_id[name.capitalize()])
         for name, value in self._team_arrays(teams).items():
@@ -79,7 +81,7 @@ class Engine:
         for name, shape in STATE.items():
             setattr(b, name, wp.zeros((*shape, self.lanes), dtype=int, device=self.device))
         b.seed = wp.array(np.asarray(seeds, dtype=np.uint32), dtype=Seed, device=self.device)
-        self.battles, self._batch = b, wp.array([b], dtype=Battles, device=self.device)
+        self.teams, self.battles, self._batch = teams, b, wp.array([b], dtype=Battles, device=self.device)
         self.reset()
 
     def _array(self, value):
@@ -118,6 +120,12 @@ class Engine:
     def step(self, actions: wp.array):
         """Play ``actions[side, lane]`` until each battle asks for another choice or ends."""
         wp.launch(_step, dim=self.lanes, inputs=[self._batch, actions], device=self.device)
+
+    def lines(self, lanes=None) -> list[list[str]]:
+        """What Showdown's log says about the last step (or the start) of these battles"""
+        b, lanes = self.battles, range(self.lanes) if lanes is None else lanes
+        log, length, gender, max_hp = b.log.numpy(), b.log_length.numpy(), b.gender.numpy(), b.max_hp.numpy()
+        return [Script(self.tables, self.teams[k], gender[..., k], max_hp[..., k]).lines(log[:, :length[k], k].T) for k in lanes]
 
     def legal(self) -> wp.array:
         """``[side, action, lane]``: 1 where a side may choose the action now"""

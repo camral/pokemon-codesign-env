@@ -96,6 +96,32 @@ def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
     return out
 
 
+def told(lines: list[str]) -> list[str]:
+    """Showdown's lines without what is no part of the battle: the preamble, times, blanks and the second copy of a line made for one side"""
+    if "|start" in lines:
+        lines = lines[lines.index("|start") + 1:]
+    kept, k = [], 0
+    while k < len(lines):
+        if lines[k].startswith("|split|"):
+            kept.append(lines[k + 1])
+            k += 3
+        else:
+            kept.append(lines[k])
+            k += 1
+    return [line for line in kept if line not in ("", "|") and not line.startswith(("|t:|", "|debug|"))]
+
+
+def compare_lines(engine: Engine, results: list[dict], decision: int) -> list[str]:
+    lanes = [lane for lane, result in enumerate(results) if decision < len(result["states"])]
+    problems = []
+    for lane, got in zip(lanes, engine.lines(lanes)):
+        expected = told(results[lane]["told"][decision])
+        if got != expected:
+            k = next((k for k, (x, y) in enumerate(zip(got, expected)) if x != y), min(len(got), len(expected)))
+            problems.append(f"battle {lane} decision {decision} log warp {got[k:k + 2]} showdown {expected[k:k + 2]} after {expected[max(k - 3, 0):k]}")
+    return problems
+
+
 def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
     b, problems = engine.battles, []
     mine = {name: np.moveaxis(getattr(b, name).numpy().copy(), -1, 0) for name in ("turn", "ended", *(name for name in SHAPES if name != "legal"))}
@@ -161,6 +187,7 @@ POOLS = {
                      move="whirlwind roar meanlook block bind wrap firespin ingrain uturn batonpass tackle rapidspin substitute"),
     "stealing": dict(move="snatch magiccoat toxic swordsdance recover willowisp reflect taunt safeguard substitute refresh leechseed thunderwave"),
     "calling": dict(move="metronome assist sleeptalk copycat mefirst mirrormove naturepower spore rest snore mimic sketch encore disable"),
+    "mirrored": dict(move="mirrormove substitute doublekick triplekick surf tackle toxic counter mirrorcoat metalburst"),
     "delayed": dict(ability="magicguard levitate sturdy", item="rowapberry jabocaberry lifeorb leftovers",
                     move="futuresight doomdesire bide counter mirrorcoat wish yawn tackle surf uturn protect endure perishsong"),
     "berries": dict(item="custapberry salacberry starfberry lansatberry micleberry sitrusberry enigmaberry figyberry lumberry occaberry jabocaberry "
@@ -232,7 +259,7 @@ def test_battles_match_showdown(pool):
             chosen = [result["choices"][decision - 1] if decision <= len(result["choices"]) else {} for result in results]
             engine.step(wp.array(np.array([[action(choice.get(side)) for choice in chosen] for side in ("p1", "p2")]), dtype=int,
                                  device=engine.device))
-        problems = compare(engine, results, decision)
+        problems = compare(engine, results, decision) + compare_lines(engine, results, decision)
         assert not problems, "\n".join(problems[:20])
     winners = [{"Player 1": 0, "Player 2": 1}.get(result["winner"], -1) for result in results]
     assert engine.battles.winner.numpy().tolist() == winners

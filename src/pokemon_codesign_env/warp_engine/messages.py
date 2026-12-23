@@ -1,0 +1,278 @@
+"""What a battle tells its players. The kernels record each message as eight integers (see ``state.say``); ``Script`` turns them into Showdown's lines.
+
+A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the field + its team-sheet slot), an effect id (``what``), another Pokemon
+(``other``), a number (``value``), the Pokemon's HP and status at that moment, and the effect that caused it (``cause``).
+"""
+
+from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, RECOIL, STATUS, WEATHERS, A, I, M, Tables, V)
+
+FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause")
+LOG = 128  # the most messages between two choices
+
+# ``{from_}`` and ``{of_}`` are left out when the message has no cause or no other Pokemon
+TEXT = dict(
+    none="",  # a line that was taken back
+    move="|move|{who}|{what}|{target}{from_}{notes}", anim="|-anim|{who}|{what}|{target}{notes}",
+    switch="|switch|{who}|{details}|{hp}{by_}", drag="|drag|{who}|{details}|{hp}", turn="|turn|{value}", upkeep="|upkeep", win="|win|{winner}", tie="|tie",
+    limit="|message|It is turn 1000. You have hit the turn limit!",
+    warning="|bigerror|You will auto-tie if the battle doesn't end in {left} (on turn 1000).", hint="|-hint|{hint}",
+    faint="|faint|{who}", damage="|-damage|{who}|{hp}{harm}", struggled="|-damage|{who}|{hp}|[from] recoil", heal="|-heal|{who}|{hp}{help}",
+    wished="|-heal|{who}|{hp}|[from] move: {what}", wish="|-heal|{who}|{hp}|[from] move: Wish|[wisher] {name}",
+    split_silent="|-sethp|{who}|{hp}|[from] move: Pain Split|[silent]", split="|-sethp|{who}|{hp}|[from] move: Pain Split",
+    boost="|-boost|{who}|{stat}|{value}{from_}", unboost="|-unboost|{who}|{stat}|{value}{from_}", setboost="|-setboost|{who}|atk|{value}{from_}",
+    ability_boost="|-ability|{who}|{what}|boost", restored="|-clearnegativeboost|{who}|[silent]", clear_all="|-clearallboost",
+    copyboost="|-copyboost|{who}|{other}{from_}", swapboost="|-swapboost|{who}|{other}{swapped}{from_}",
+    status="|-status|{who}|{status}{given}", cured="|-curestatus|{who}|{status}|[msg]", cured_silent="|-curestatus|{who}|{status}|[silent]",
+    cured_natural="|-curestatus|{who}|{status}|[from] ability: Natural Cure|[silent]", cured_move="|-curestatus|{who}|{status}{from_}",
+    cureteam="|-cureteam|{who}{from_}", nightmare_end="|-end|{who}|Nightmare|[silent]",
+    start="{start}", start_disable="|-start|{who}|Disable|{slot}", end="{end}", perish="|-start|{who}|perish{value}", perish_silent="|-start|{who}|perish3|[silent]",
+    uproar_goes_on="|-start|{who}|Uproar|[upkeep]", typechange="|-start|{who}|typechange|{type}{from_}",
+    future="|-start|{who}|{what}", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
+    attract_end="|-end|{who}|move: Attract{from_}", slow_start="|-start|{who}|ability: Slow Start", slow_end="|-end|{who}|Slow Start",
+    slow_silent="|-end|{who}|Slow Start|[silent]", bide_end="|-end|{who}|move: Bide",
+    seed_end="|-end|{who}|Leech Seed|[from] move: Rapid Spin|[of] {who}", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}",
+    spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}", weather_goes_on="|-weather|{what}|[upkeep]",
+    weather_end="|-weather|none",
+    fail="|-fail|{who}", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
+    fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]", fail_heal_block="|-fail|{who}|move: Heal Block",
+    fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
+    fail_own_uproar="|-fail|{who}|slp|[from] Uproar|[msg]",
+    notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",
+    immune_ohko="|-immune|{who}|[ohko]", immune_confusion="|-immune|{who}|confusion{from_}", immune_oblivious="|-immune|{who}|[from] Oblivious",
+    supereffective="|-supereffective|{who}", resisted="|-resisted|{who}", crit="|-crit|{who}", ohko="|-ohko", hitcount="|-hitcount|{who}|{value}",
+    cant="|cant|{who}|{reason}{using}", damp="|cant|{who}|ability: Damp|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
+    active="|-activate|{who}|{full}{of_}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
+    leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|move: Spite|{move}|{number}",
+    broken="|-activate|{who}|{full}|[broken]", protected="|-activate|{who}|Protect", sub_hit="|-activate|{who}|Substitute|[damage]",
+    magnitude="|-activate|{who}|move: Magnitude|{magnitude}", beat_up="|-activate|{who}|move: Beat Up|[of] {name}",
+    skill_swap="|-activate|{who}|Skill Swap|||[of] {other}", pay_day="|-fieldactivate|move: Pay Day", perish_song="|-fieldactivate|move: Perish Song",
+    ability="|-ability|{who}|{what}", new_ability="|-ability|{who}|{what}|{old}{from_}{of_}",
+    used="|-enditem|{who}|{what}", eaten="|-enditem|{who}|{what}|[eat]", weakened="|-enditem|{who}|{what}|[weaken]",
+    lost="|-enditem|{who}|{what}{from_}{of_}", lost_silent="|-enditem|{who}|{what}|[silent]{from_}{of_}",
+    stolen="|-enditem|{who}|{what}|[from] stealeat|[move] {move}|[of] {other}", got="|-item|{who}|{what}{from_}{of_}",
+    frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}",
+    forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}")
+T = type("T", (), {name: k for k, name in enumerate(TEXT)})
+KINDS = list(TEXT)
+STILL, MISSED, NO_TARGET = 1, 2, 3  # what can be added to the line of a move
+NOTES = {STILL: "[still]", MISSED: "[miss]", NO_TARGET: "[notarget]"}
+
+HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.", "Fake Out only works on your first turn out.",
+         "In Gen 4, Fire Fang is always able to hit through Wonder Guard.",
+         "In Gen 4, Intimidate does not activate if every target has a Substitute (or the Substitute was just broken by U-turn).",
+         "In Gens 3-4, Knock Off only makes the target's item unusable; it cannot obtain a new item.",
+         "{what} did not hit because the target is fainted.",
+         "In Gen 8+, Future attacks will never resolve when used on the 255th turn or later.")
+HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow"))})
+
+# How conditions begin and end, for those that say so
+_BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
+               flashfire="ability: Flash Fire", focusenergy="move: Focus Energy", foresight="Foresight", healblock="move: Heal Block",
+               imprison="move: Imprison", ingrain="move: Ingrain", leechseed="move: Leech Seed", magnetrise="Magnet Rise", miracleeye="Miracle Eye",
+               mudsport="Mud Sport", nightmare="Nightmare", powertrick="Power Trick", stockpile="stockpile{value}", substitute="Substitute",
+               taunt="move: Taunt", torment="Torment", uproar="Uproar", watersport="move: Water Sport", attract="Attract{from_}{of_}",
+               confusion="confusion{fatigue}", curse="Curse|[of] {other}", yawn="move: Yawn|[of] {other}")
+_SIDES = dict(lightscreen="move: Light Screen", luckychant="move: Lucky Chant", mist="Mist", reflect="Reflect", safeguard="Safeguard",
+              tailwind="move: Tailwind")
+STARTS = {name: "|-start|{who}|" + text for name, text in _BEGINS.items()} | {name: "|-sidestart|{side}|" + text for name, text in _SIDES.items()}
+STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="move: Endure", focuspunch="move: Focus Punch", protect="Protect",
+                                                                     magiccoat="move: Magic Coat", roost="move: Roost", snatch="Snatch").items()}
+STARTS |= {name: "|-singlemove|{who}|" + text for name, text in dict(destinybond="Destiny Bond", grudge="Grudge", rage="Rage").items()}
+STARTS |= dict(gastroacid="|-endability|{who}", mustrecharge="|-mustrecharge|{who}", trapped="|-activate|{who}|trapped",
+               partiallytrapped="|-activate|{who}|move: {move}|[of] {other}", spikes="|-sidestart|{side}|Spikes",
+               stealthrock="|-sidestart|{side}|move: Stealth Rock", toxicspikes="|-sidestart|{side}|move: Toxic Spikes",
+               gravity="|-fieldstart|move: Gravity", trickroom="|-fieldstart|move: Trick Room|[of] {other}")
+ENDS = {name: "|-end|{who}|" + text for name, text in dict(
+    attract="Attract|[silent]", bide="move: Bide|[silent]", charge="Charge|[silent]", confusion="confusion", disable="Disable", embargo="Embargo",
+    encore="Encore", flashfire="ability: Flash Fire|[silent]", healblock="move: Heal Block", magnetrise="Magnet Rise",
+    partiallytrapped="{move}|[partiallytrapped]", powertrick="Power Trick", stockpile="Stockpile", substitute="Substitute", taunt="move: Taunt",
+    torment="Torment", uproar="Uproar", yawn="move: Yawn|[silent]").items()}
+ENDS |= {name: "|-sideend|{side}|" + text for name, text in _SIDES.items()}
+ENDS |= dict(gravity="|-fieldend|move: Gravity", trickroom="|-fieldend|move: Trick Room")
+
+# Why a Pokemon cannot move, by the effect that stops it, and whether the line names the move
+CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
+        A.truant: ("ability: Truant", 0), V.disable: ("Disable", 1), V.gravity: ("move: Gravity", 1), V.healblock: ("move: Heal Block", 1),
+        V.taunt: ("move: Taunt", 1), V.imprison: ("move: Imprison", 1), V.focuspunch: ("Focus Punch", 1), 0: ("nopp", 1)}
+_MAGNITUDE = {10: 4, 30: 5, 50: 6, 70: 7, 90: 8, 110: 9, 150: 10}
+_STATUS = {number: name for name, number in STATUS.items()}
+_GENDER = ("", ", M", ", F")
+
+
+class Script:
+    """Writes the messages of one battle. ``teams`` are the two lists of team members, ``genders`` and ``max_hp`` the engine's ``[side, slot]``."""
+
+    def __init__(self, tables: Tables, teams, genders, max_hp, players=("Player 1", "Player 2")):
+        self.tables, self.teams, self.genders, self.max_hp, self.players = tables, teams, genders, max_hp, players
+        self.types, self.species = list(tables.type_id), list(tables.species.values())
+        self.names = [[mon.get("name") or tables.species[mon["species"]]["baseSpecies"] for mon in team] for team in teams]
+
+    def lines(self, log) -> list[str]:
+        """``log[message]`` holds the FIELDS of each message."""
+        return [line for row in log if (line := self.line(*map(int, row)))]
+
+    def line(self, kind, who, what, other, value, hp, status, cause) -> str:
+        fields = _Fields(self, KINDS[kind], who, what, other, value, hp, status, cause)
+        return TEXT[KINDS[kind]].format_map(fields)
+
+
+class _Fields(dict):
+    """The parts a line can have, worked out when its template asks for them"""
+
+    def __init__(self, script: Script, kind: str, who, what, other, value, hp, status, cause):
+        super().__init__(value=value)
+        self.script, self.tables, self.kind = script, script.tables, kind
+        self.a, self.effect, self.b, self.number_, self.health, self.ill, self.reason_ = who, what, other, value, hp, status, cause
+
+    def __missing__(self, key: str) -> str:
+        return getattr(self, "get_" + key.strip("_"))()
+
+    def _pokemon(self, ref: int) -> str:
+        return f"p{(ref >> 4) + 1}{'a' if ref & 8 else ''}: {self.script.names[ref >> 4][ref & 7]}"
+
+    def _name(self, effect: int) -> str:
+        return self.tables.effect_name(effect)[0]
+
+    def _full(self, effect: int) -> str:
+        return self.tables.effect_name(effect)[1]
+
+    def get_who(self):
+        return self._pokemon(self.a)
+
+    def get_other(self):
+        return self._pokemon(self.b)
+
+    def get_target(self):
+        if self.health and STILL in self._notes():
+            return ""
+        return "null" if self.b < 0 else self._pokemon(self.b)
+
+    def _notes(self) -> list[int]:
+        notes, left = [], self.health
+        while left:
+            notes.insert(0, left % 4)
+            left //= 4
+        return notes
+
+    def get_notes(self):
+        return "".join("|" + NOTES[note] for note in self._notes())
+
+    def get_what(self):
+        return self._name(self.effect)
+
+    def get_full(self):
+        return self._full(self.effect)
+
+    def get_move(self):
+        return self._name(MOVE_EFFECT + self.number_)
+
+    def get_slot(self):
+        return self.get_move() + (f" {self.script.types[self.b]}" if self.b >= 0 else "")
+
+    def get_from(self):
+        return f"|[from] {self._full(self.reason_)}" if self.reason_ else ""
+
+    def get_by(self):
+        return f"|[from] {self._name(self.reason_)}" if self.reason_ else ""
+
+    def get_of(self):
+        return f"|[of] {self._pokemon(self.b)}" if self.b >= 0 else ""
+
+    def get_side(self):
+        return f"p{(self.a >> 4) + 1}: {self.script.players[self.a >> 4]}"
+
+    def get_winner(self):
+        return self.script.players[self.number_]
+
+    def get_left(self):
+        return "1 turn" if self.number_ == 1 else f"{self.number_} turns"
+
+    def get_hint(self):
+        return HINTS[self.number_].format(what=self._name(self.effect) if self.effect else "")
+
+    def get_hp(self):
+        if self.health == 0:
+            return "0 fnt"
+        ill = _STATUS[self.ill]
+        return f"{self.health}/{self.script.max_hp[self.a >> 4][self.a & 7]}{' ' + ill if ill else ''}"
+
+    def get_harm(self):
+        if self.effect == 0 or self.effect >= MOVE_EFFECT:
+            return ""
+        if self.effect == V.partiallytrapped:
+            return f"|[from] move: {self.get_move()}|[partiallytrapped]"
+        text = {CONFUSED: "confusion", RECOIL: "Recoil", V.tox: "psn"}.get(self.effect) or self._full(self.effect)
+        return f"|[from] {text}{self.get_of()}"
+
+    def get_help(self):
+        if self.effect == V.leechseed or self.effect == MOVE_EFFECT + M.rest:
+            return "|[silent]"
+        if self.effect >= MOVE_EFFECT:
+            return ""
+        return f"|[from] {'drain' if self.effect == DRAIN else self._full(self.effect)}{self.get_of()}"
+
+    def get_name(self):
+        return self.script.names[self.b >> 4][self.b & 7]
+
+    def get_stat(self):
+        return BOOSTS[self.effect]
+
+    def get_swapped(self):
+        return {MOVE_EFFECT + M.guardswap: "|def, spd", MOVE_EFFECT + M.powerswap: "|atk, spa"}.get(self.reason_, "")
+
+    def get_status(self):
+        return _STATUS[self.ill]
+
+    def get_given(self):
+        """The cause of a status, which Showdown names only for some"""
+        cause, new = self.reason_, _STATUS[self.ill]
+        if new == "slp":
+            return self.get_from() if cause >= MOVE_EFFECT else ""
+        if 0 < cause < ITEM_BASE:
+            return self.get_from() + self.get_of()
+        return self.get_from() if (cause, new) in ((I.flameorb, "brn"), (I.toxicorb, "tox")) else ""
+
+    def _condition(self, texts):
+        return texts[next(name for name, number in CONDITION_IDS.items() if number == self.effect)].format_map(self)
+
+    def get_start(self):
+        return self._condition(STARTS)
+
+    def get_end(self):
+        return self._condition(ENDS)
+
+    def get_fatigue(self):
+        return "|[fatigue]" if self.reason_ == V.lockedmove else ""
+
+    def get_type(self):
+        return self.script.types[self.number_]
+
+    def get_species(self):
+        return self.script.species[self.number_]["name"]
+
+    def get_details(self):
+        s, slot = self.a >> 4, self.a & 7
+        mon = self.script.teams[s][slot]
+        level = "" if mon["level"] == 100 else f", L{mon['level']}"
+        return f"{self.get_species()}{level}{_GENDER[int(self.script.genders[s][slot])]}{', shiny' if mon.get('shiny') else ''}"
+
+    def get_kept(self):
+        return ("", "|Attack", "|accuracy")[self.number_]
+
+    def get_reason(self):
+        return CANT[self.effect][0]
+
+    def get_using(self):
+        return f"|{self.get_move()}" if CANT[self.effect][1] else ""
+
+    def get_number(self):
+        return str(self.b)
+
+    def get_magnitude(self):
+        return str(_MAGNITUDE[self.number_])
+
+    def get_old(self):
+        return self._name(self.number_)
+
+
+assert set(STARTS) | set(ENDS) <= set(CONDITION_IDS) and CONDITION_BASE > ITEM_BASE and all(name in CONDITION_IDS for name in WEATHERS)

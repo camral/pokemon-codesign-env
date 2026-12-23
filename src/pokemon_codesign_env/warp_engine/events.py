@@ -476,6 +476,7 @@ def beat_up_attack(b: Batch, i: int, s: int) -> int:
         if (mv(b, i, C.allies) >> slot) & 1:
             left -= 1
             if left == 0:
+                write(b, i, T.beat_up, ref(b, i, s), 0, 16 * s + slot, 0, 0)
                 return b[0].species_table[b[0].start_species[s, slot, i], 4]
     return 0
 

@@ -11,7 +11,6 @@ from .state import *  # noqa: F403
 from .tables import EV
 
 DEPTH = 6  # how many moves can wait for a move they called
-FROM_ITEM = -2  # a caller that is not a move
 
 
 # Before the move
@@ -21,7 +20,7 @@ FROM_ITEM = -2  # a caller that is not a move
 def flinched(b: Batch, i: int, s: int):
     """The ``Flinch`` event: Steadfast"""
     if has_ability(b, i, s, A.steadfast):
-        boost_one(b, i, s, SPE, 1, s)
+        boost_one(b, i, s, SPE, 1, s, A.steadfast)
 
 
 @wp.func
@@ -38,7 +37,9 @@ def hurt_itself(b: Batch, i: int, s: int):
 @wp.func
 def release_bide(b: Batch, i: int, s: int):
     stored = data(b, i, s, V.bide)
+    say(b, i, T.bide_end, s)
     if stored == 0 or b[0].extra[s, V.bide - CB, i] == 0:
+        say(b, i, T.fail, s)
         return
     t = b[0].extra[s, V.bide - CB, i] - 1
     row = mv(b, i, C.row) + 0
@@ -52,8 +53,7 @@ def release_bide(b: Batch, i: int, s: int):
     set_active_move(b, i, s, t)
     if snatched(b, i, s, t) == TRUE:
         spread_hit(b, i, s, t)
-    if hp(b, i, s) > 0:
-        drop(b, i, s, V.bide)
+    remove(b, i, s, V.bide)
     load_move(b, i, row)
 
 
@@ -82,6 +82,7 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
             if hp(b, i, u) > 0:
                 drop(b, i, u, effect)
         elif effect == V.mustrecharge:
+            say(b, i, T.cant, u, what=effect)
             drop(b, i, u, V.mustrecharge)
             drop(b, i, u, V.truant)
             return NULL
@@ -89,53 +90,69 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
             b[0].status_time[u, slot, i] = b[0].status_time[u, slot, i] - 1 - int(has_ability(b, i, u, A.earlybird))
             if b[0].status_time[u, slot, i] <= 0:
                 cure_status(b, i, u)
-            elif mv(b, i, C.sleep_usable) == 0:
-                return FALSE
+            else:
+                say(b, i, T.cant, u, what=effect)
+                if mv(b, i, C.sleep_usable) == 0:
+                    return FALSE
         elif effect == V.frz:
             if roll(b, i, 5) == 0:
                 cure_status(b, i, u)
             elif mv(b, i, C.defrost) == 0:
+                say(b, i, T.cant, u, what=effect)
                 return FALSE
         elif effect == A.truant:
             if has(b, i, u, V.truant):
+                say(b, i, T.cant, u, what=effect)
                 return FALSE
         elif effect == V.flinch:
+            say(b, i, T.cant, u, what=effect)
             flinched(b, i, u)
             return FALSE
         elif effect == V.disable:
             if row == data(b, i, u, V.disable):
+                say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.gravity:
             if mv(b, i, C.gravity) != 0:
+                say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.healblock:
             if mv(b, i, C.heal) != 0:
+                say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.taunt:
             if mv(b, i, C.category) == 2:
+                say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.imprison:
             if row != M.struggle and row >= 0:
                 if known(b, i, s, row):
+                    say(b, i, T.cant, u, what=effect, value=row)
                     return FALSE
         elif effect == V.confusion:
             set_data(b, i, u, V.confusion, data(b, i, u, V.confusion) - 1)
             if data(b, i, u, V.confusion) == 0:
-                drop(b, i, u, V.confusion)
-            elif roll(b, i, 2) != 0:
-                hurt_itself(b, i, u)
-                return FALSE
+                remove(b, i, u, V.confusion)
+            else:
+                say(b, i, T.active, u, what=effect)
+                if roll(b, i, 2) != 0:
+                    hurt_itself(b, i, u)
+                    return FALSE
         elif effect == V.attract:
+            write(b, i, T.active, ref(b, i, u), FX.move + M.attract, 16 * (1 - u) + 8 + b[0].by[u, V.attract - CB, i], 0, 0)
             if roll(b, i, 2) == 0:
+                say(b, i, T.cant, u, what=effect)
                 return FALSE
         elif effect == V.par:
             if not has_ability(b, i, u, A.magicguard):
                 if roll(b, i, 4) == 0:
+                    say(b, i, T.cant, u, what=effect)
                     return FALSE
         elif effect == V.bide:
             if b[0].turns[u, V.bide - CB, i] == 1:
                 release_bide(b, i, u)
                 return FALSE
+            say(b, i, T.active, u, what=FX.move + M.bide)
         elif effect == V.destinybond:
             if row != M.destinybond and hp(b, i, u) > 0:
                 drop(b, i, u, V.destinybond)
@@ -158,9 +175,9 @@ def move_aborted(b: Batch, i: int, u: int, t: int):
             stop_charging(b, i, u)
         elif effect == V.charge:
             if mv(b, i, C.row) != M.charge:
-                drop(b, i, u, V.charge)
+                remove(b, i, u, V.charge)
         else:
-            drop(b, i, u, effect)
+            remove(b, i, u, effect)
 
 
 # What changes a move as it is used
@@ -282,8 +299,13 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
     if ability == A.normalize and works and mv(b, i, C.row) != M.struggle:
         set_mv(b, i, C.type, b[0].normal)
     if status(b, i, u) == FRZ and mv(b, i, C.defrost) != 0:
+        say(b, i, T.cured_move, u, cause=FX.move + mv(b, i, C.row))
         b[0].status[u, active(b, i, u), i] = 0
-    if (has(b, i, u, V.healblock) and mv(b, i, C.heal) != 0) or (has(b, i, 0, V.gravity) and mv(b, i, C.gravity) != 0):
+    if has(b, i, u, V.healblock) and mv(b, i, C.heal) != 0:
+        say(b, i, T.cant, u, what=V.healblock, value=mv(b, i, C.row))
+        return False
+    if has(b, i, 0, V.gravity) and mv(b, i, C.gravity) != 0:
+        say(b, i, T.cant, u, what=V.gravity, value=mv(b, i, C.row))
         return False
     if works and ability == A.moldbreaker:
         set_mv(b, i, C.ignore_ability, 1)
@@ -306,7 +328,7 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
 @wp.func
 def pressure(b: Batch, i: int, u: int, foe: int, caller: int):
     """The ``DeductPP`` event: Pressure takes one more PP."""
-    if caller == FROM_ITEM or caller == -3 or not has_ability(b, i, foe, A.pressure):
+    if caller < -1 or not has_ability(b, i, foe, A.pressure):
         return
     target = mv(b, i, C.target)
     alive = not fainted(b, i, foe)
@@ -329,7 +351,15 @@ def start_charging(b: Batch, i: int, u: int, t: int, row: int):
     put(b, i, u, V.twoturnmove, 2)
     set_data(b, i, u, V.twoturnmove, row)
     put(b, i, u, charging(row), b[0].duration[charging(row) - CB])
+    note(b, i, STILL)
     snatched(b, i, u, t)
+
+
+@wp.func
+def strike_now(b: Batch, i: int, u: int, t: int, row: int):
+    """A two-turn move that does not wait shows its second half at once"""
+    note(b, i, STILL)
+    write_move(b, i, T.anim, u, row, ref(b, i, t), 0)
 
 
 @wp.func
@@ -341,21 +371,30 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
         if has(b, i, u, charging(row)) and hp(b, i, u) > 0:
             drop(b, i, u, charging(row))
             waits = False
-        elif row == M.skullbash:
-            boost_one(b, i, u, DEF, 1, u)
-        elif row == M.solarbeam and weather(b, i) == V.sunnyday:
-            waits = False
+        else:
+            say(b, i, T.prepare, u, what=FX.move + row)
+            if row == M.skullbash:
+                boost_one(b, i, u, DEF, 1, u, FX.move + row)
+            elif row == M.solarbeam and weather(b, i) == V.sunnyday:
+                waits = False
+                strike_now(b, i, u, t, row)
         if waits and has_item(b, i, u, I.powerherb):
             if use_item(b, i, u):
                 waits = False
+                strike_now(b, i, u, t, row)
         if waits:
             start_charging(b, i, u, t, row)
             return False
-    if b[0].ability[u, i] == A.damp and b[0].ability[1 - u, i] == A.damp:  # two equally fast holders are put in a random order
-        order = sort(b, i, collect(b, i, EV.TryMove, u, t))
-    if row == M.explosion or row == M.selfdestruct:
-        for s in range(2):
-            if hp(b, i, s) > 0 and has_ability(b, i, s, A.damp) and not suppressed(b, i, s, A.damp):
+    if b[0].ability[u, i] == A.damp or b[0].ability[1 - u, i] == A.damp:
+        h = collect(b, i, EV.TryMove, u, t)
+        h = sort(b, i, h)  # two equally fast holders are put in a random order
+        for k in range(h.n):
+            s = holder_of(h, k)
+            if effect_of(h, k) != A.damp or (row != M.explosion and row != M.selfdestruct) or hp(b, i, s) == 0:
+                continue
+            if not skipped(b, i, A.damp, s):
+                note(b, i, STILL)
+                say(b, i, T.damp, s, what=FX.move + row, by=u)
                 return False
     if has(b, i, u, V.metronome):
         if not has_item(b, i, u, I.metronome):
@@ -386,7 +425,7 @@ def after_self(b: Batch, i: int, u: int, total: int):
         if hp(b, i, u) > 0:
             drop(b, i, u, V.lifeorb)
     if has_item(b, i, u, I.shellbell) and total > 0 and b[0].force_switch[u, i] == 0:
-        heal_plain(b, i, u, total // 8, I.shellbell)
+        heal_from(b, i, u, total // 8, 1 - u, I.shellbell)
 
 
 @wp.func
@@ -403,6 +442,7 @@ def hit_loop(b: Batch, i: int, u: int, t: int) -> int:
     result = int(FALSE)
     worked = int(0)
     total = int(0)
+    landed = int(0)
     for hit in range(1, wp.max(count, 1) + 1):
         if hit > 1 and b[0].absent[i] == 0:
             if status(b, i, u) == SLP:
@@ -410,6 +450,7 @@ def hit_loop(b: Batch, i: int, u: int, t: int) -> int:
         if hp(b, i, t) == 0:
             break
         set_mv(b, i, C.hit, hit)
+        set_mv(b, i, C.whole, 1)
         if hit > 1 and mv(b, i, C.multiaccuracy) != 0:
             if not hits(b, i, u, t):
                 break
@@ -419,6 +460,7 @@ def hit_loop(b: Batch, i: int, u: int, t: int) -> int:
         if result == FALSE:
             break
         worked = 1
+        landed += 1
         total += wp.max(result, 0)
         set_mv(b, i, C.total_damage, total)
         each_update(b, i)
@@ -427,42 +469,67 @@ def hit_loop(b: Batch, i: int, u: int, t: int) -> int:
     if worked == 0:
         return FALSE
     faint_messages(b, i, False, b[0].hp[u, slot, i] == 0)
+    if most > 1 or mv(b, i, C.row) == M.beatup:
+        say(b, i, T.hitcount, t, value=landed)
     if total > 0:
         recoil(b, i, u, total)
-    if u != t:
+    if u != t and mv(b, i, C.whole) != 0:
         got_attacked(b, i, t, slot, result)
+    if mv(b, i, C.ohko) != 0 and hp(b, i, t) == 0:
+        write(b, i, T.ohko, -1, 0, -1, 0, 0)
     each_update(b, i)
     after_secondary(b, i, t)
     return TRUE
+
+
+@wp.func
+def missed(b: Batch, i: int, u: int, t: int):
+    note(b, i, MISSED)
+    who = ref(b, i, u)
+    if b[0].absent[i] != 0:
+        who = 16 * u + b[0].absent[i] - 1
+    write(b, i, T.miss, who, 0, ref(b, i, t), 0, 0)
 
 
 @wp.func(inline=False)
 def hit_steps(b: Batch, i: int, u: int, t: int) -> int:
     """The steps of ``trySpreadMoveHit`` in Gen 4's order"""
     if out_of_reach(b, i, u, t):
+        missed(b, i, u, t)
         return FALSE
     if move_immune(b, i, t, mv(b, i, C.type), mv(b, i, C.ignores_immunity)):
+        floats = mv(b, i, C.type) == b[0].ground and not has_type(b, i, t, b[0].flying) and has_ability(b, i, t, A.levitate)
+        say(b, i, T.immune, t, cause=wp.where(floats and not suppressed(b, i, t, A.levitate), A.levitate, 0))
         return FALSE
     if not hits(b, i, u, t):
+        if mv(b, i, C.ohko) != 0 and not semi_invulnerable(b, i, t) and b[0].level[u, user_slot(b, i, u), i] < b[0].level[t, active(b, i, t), i]:
+            say(b, i, T.immune_ohko, t)
+        else:
+            missed(b, i, u, t)
         return FALSE
     if not works_on(b, i, u, t):
+        say(b, i, T.immune, t)
         return FALSE
     answer = try_hit_event(b, i, u, t)
     if answer == CALL:
         return CALL
     if answer != TRUE:
         return FALSE
-    if mv(b, i, C.breaks_protect) != 0 and hp(b, i, t) > 0:
-        drop(b, i, t, V.protect)
+    if mv(b, i, C.breaks_protect) != 0:
+        if remove(b, i, t, V.protect):
+            say(b, i, wp.where(mv(b, i, C.row) == M.feint, T.active, T.broken), t, what=move_effect(b, i))
     return hit_loop(b, i, u, t)
 
 
 @wp.func
 def try_hit(b: Batch, i: int, u: int, t: int) -> int:
     """``trySpreadMoveHit`` or ``tryMoveHit``"""
-    if attempt(b, i, u, t) != TRUE:
-        return FALSE
-    if prepare(b, i, u) != TRUE:
+    ready = attempt(b, i, u, t)
+    if ready == TRUE:
+        ready = prepare(b, i, u)
+    if ready != TRUE:
+        if ready == FALSE:
+            fail(b, i, u)
         return FALSE
     answer = snatched(b, i, u, t)
     if answer != TRUE:
@@ -481,8 +548,35 @@ def crash(b: Batch, i: int, u: int, t: int):
     if amount <= 0:
         amount = max_hp(b, i, t)
     amount = wp.min(wp.max(amount // 2, 1), max_hp(b, i, t) // 2)
-    if amount > 0:  # 0 against a Pokemon with 1 HP
+    if amount > 0:
         damage(b, i, u, amount, u, move_effect(b, i), False)
+    elif hp(b, i, u) > 0:  # the target has 1 HP: no damage, which is told and can use up a draw
+        damage_event(b, i, u, u, move_effect(b, i), 0)
+        say(b, i, T.damage, u)
+
+
+@wp.func
+def caller_effect(caller: int) -> int:
+    """The effect that a move's message names as its cause"""
+    if caller >= 0:
+        return FX.move + caller
+    if caller == BY_QUICK_CLAW:
+        return I.quickclaw
+    if caller == BY_MAGIC_COAT:
+        return V.magiccoat
+    if caller == BY_LOCK:
+        return V.lockedmove
+    if caller == BY_SNATCH:
+        return V.snatch
+    if caller == BY_PURSUIT:
+        return V.pursuit
+    return 0
+
+
+@wp.func
+def no_target(b: Batch, i: int, u: int):
+    note(b, i, NO_TARGET)
+    say(b, i, T.notarget, u)
 
 
 @wp.func
@@ -492,7 +586,7 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     kicker = b[0].moving[i] != 0 and mv(b, i, C.ignore_ability) != 0 and caller >= 0
     load_move(b, i, row)
     set_mv(b, i, C.caller, caller)
-    set_mv(b, i, C.bounced, int(caller == -3))
+    set_mv(b, i, C.bounced, int(caller == BY_MAGIC_COAT))
     set_mv(b, i, C.ignore_ability, int(kicker))
     target = mv(b, i, C.target)
     t = wp.where(target != 0 and target != 4, u, foe)
@@ -507,12 +601,18 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     if not allowed or fainted(b, i, u):
         return FALSE
     if target < 0:  # Helping Hand has nobody to help
+        write_move(b, i, T.move, u, row, -1, caller_effect(caller))
+        no_target(b, i, u)
         return FALSE
+    write_move(b, i, T.move, u, row, ref(b, i, t), caller_effect(caller))
     pressure(b, i, u, foe, caller)
     if not try_move(b, i, u, t):
         return FALSE
+    if row == M.magnitude:
+        say(b, i, T.magnitude, u, value=mv(b, i, C.power))
     if mv(b, i, C.target) <= 1:
         if t == foe and fainted(b, i, foe) and mv(b, i, C.futuremove) == 0:
+            no_target(b, i, u)
             return FALSE
         if mv(b, i, C.selfdestruct) == 1:
             faint(b, i, u, u, move_effect(b, i))
@@ -606,8 +706,8 @@ def after_move(b: Batch, i: int, u: int):
         if effect == I.whiteherb:
             white_herb(b, i, s, False)
         elif effect == V.charge:
-            if row != M.charge and hp(b, i, u) > 0:
-                drop(b, i, u, V.charge)
+            if row != M.charge:
+                remove(b, i, u, V.charge)
         elif effect < CB:
             add_volatile(b, i, u, V.choicelock, u, effect)
 
@@ -638,11 +738,12 @@ def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
     source = int(caller)
     if locked_move(b, i, u) == -1:
         if deduct_pp(b, i, u, row, 1) == 0 and row != M.struggle:
+            say(b, i, T.cant, u, value=row)
             clear_active_move(b, i, True)
             b[0].result[u, i] = FALSE
             return
     else:
-        source = FROM_ITEM
+        source = BY_LOCK
     b[0].last_move[u, i] = row
     use_move(b, i, row, u, source)
     breaks = mv(b, i, C.ignore_ability) + 0
@@ -663,7 +764,9 @@ def future_hit(b: Batch, i: int, t: int):
     slot = b[0].by[t, V.futuremove - CB, i] + 0
     drop(b, i, t, V.futuremove)
     if fainted(b, i, t):
+        hint(b, i, HINT.future, FX.move + row)
         return
+    say(b, i, T.future_end, t, what=FX.move + row)
     if hp(b, i, t) > 0:
         drop(b, i, t, V.protect)
         drop(b, i, t, V.endure)
@@ -699,7 +802,7 @@ def pursue(b: Batch, i: int, u: int) -> bool:
         return False
     deduct_pp(b, i, u, M.pursuit, 1)
     b[0].last_move[u, i] = M.pursuit
-    result = use_move(b, i, M.pursuit, u, FROM_ITEM)
+    result = use_move(b, i, M.pursuit, u, BY_PURSUIT)
     if result == TRUE and b[0].item_table[held(b, i, u), IC.choice] != 0:
         add_volatile(b, i, u, V.choicelock, u, FX.move + M.pursuit)
     return True

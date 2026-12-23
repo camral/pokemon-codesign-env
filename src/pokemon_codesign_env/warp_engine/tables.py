@@ -36,6 +36,7 @@ SIDE_CONDITIONS = ("lightscreen", "luckychant", "mist", "reflect", "safeguard", 
 SLOT_CONDITIONS = ("futuremove", "healingwish", "lunardance", "wish")
 FIELD_CONDITIONS = ("gravity", "trickroom")
 WEATHERS = ("raindance", "sunnyday", "sandstorm", "hail")
+OWN_NAMES = dict(raindance="RainDance", sunnyday="SunnyDay", confusion="confusion")  # the others are named as their moves
 CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, *SLOT_CONDITIONS, *FIELD_CONDITIONS, *WEATHERS)
 
 PREFIX_NAMES = ("", "Ally", "Any", "Foe", "Source", "Side", "Field")
@@ -118,6 +119,7 @@ class Tables:
         data = _load(gen)
         self.gen, self.species, self.natures, self.abilities, self.items = gen, data["species"], data["natures"], data["abilities"], data["items"]
         self.type_id = {name: k for k, name in enumerate(data["types"])}
+        self.move_names = {name: move["name"] for name, move in data["moves"].items()}
         self.no_type = len(self.type_id)
         self.species_id = {name: k for k, name in enumerate(self.species)}
         if unknown := {name: sorted(extra) for name, move in data["moves"].items() if (extra := set(move) - _KNOWN)}:
@@ -135,6 +137,19 @@ class Tables:
         self.metronome_pool = np.array(sorted((k for k, row in enumerate(self.moves) if row[COLUMN["metronome"]]),
                                               key=lambda k: self.moves[k][COLUMN["number"]]), np.int32)
         self.species_stats = np.array([[mon["baseStats"][stat] for stat in STATS] for mon in self.species.values()], dtype=np.int32)
+
+    def effect_name(self, effect: int) -> tuple[str, str]:
+        """How messages name an effect: alone, and with its kind"""
+        if effect >= MOVE_EFFECT:
+            name = list(self.move_names)[effect - MOVE_EFFECT]
+            return self.move_names[name], f"move: {self.move_names[name]}"
+        if effect >= CONDITION_BASE:
+            name = CONDITIONS[effect - CONDITION_BASE]
+            name = OWN_NAMES.get(name) or self.move_names.get(name, name)
+            return name, name
+        names, first, kind = (self.items, ITEM_BASE, "item") if effect >= ITEM_BASE else (self.abilities, 1, "ability")
+        name = names[list(ITEM_IDS if effect >= ITEM_BASE else ABILITY_IDS)[effect - first]]["name"]
+        return name, f"{kind}: {name}"
 
     def _types(self, types: dict):
         taken = types.values()  # Showdown's damageTaken: 0 neutral, 1 weak, 2 resists, 3 immune

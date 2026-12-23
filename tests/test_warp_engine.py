@@ -51,7 +51,7 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
         name = rng.choice(pools["species"])
         return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
                     moves=rng.sample(pools["move"], rng.randint(1, 4)),
-                    ability=rng.choice(pools["ability"]), item=item, happiness=rng.choice([255, 255, 0, 100]),
+                    ability=rng.choice(pools["ability"]), item=item, happiness=rng.choice([255, 255, 0, 100]), shiny=rng.random() < 0.1,
                     gender=tables.species[name]["gender"] or rng.choice(["M", "F", ""]),
                     ivs={stat: rng.choice([0, 31, rng.randrange(32)]) for stat in STATS}, evs={stat: rng.choice([0, 0, 85, 252]) for stat in STATS})
     return [pick() for _ in range(rng.randint(1, 6))]
@@ -74,7 +74,8 @@ def packed(team: list[dict], tables: Tables) -> str:
     def one(mon):
         spread = [",".join(str(mon[key][stat]) for stat in STATS) for key in ("evs", "ivs")]
         return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"],
-                         spread[1], "", str(mon["level"]), str(mon["happiness"]) + (f",,{state(mon)},,," if "hp" in mon else "")])
+                         spread[1], "S" if mon.get("shiny") else "", str(mon["level"]),
+                         str(mon["happiness"]) + (f",,{state(mon)},,," if "hp" in mon else "")])
 
     def state(mon):
         digits = lambda value, size: np.base_repr(value, 36).lower().zfill(size)  # noqa: E731
@@ -91,7 +92,7 @@ def random_battle_teams(seeds: list[str]) -> list[list[dict]]:
     done = subprocess.run(["node", "-e", GENERATE], cwd=SHOWDOWN, input=json.dumps(seeds), capture_output=True, text=True, check=True)
     move = lambda name: "hiddenpower" if name.startswith("hiddenpower") else name  # noqa: E731
     return [[dict(species=to_id_str(mon["species"]), level=mon["level"], nature="serious", moves=[move(name) for name in mon["moves"]],
-                  ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"], happiness=255,
+                  ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"], happiness=255, shiny=mon["shiny"],
                   ivs=mon["ivs"], evs=mon["evs"]) for mon in team] for team in json.loads(done.stdout)]
 
 
@@ -162,10 +163,13 @@ def joined(lines: list[str]) -> list[str]:
 
 
 def told(lines: list[str]) -> list[str]:
-    """Showdown's lines without what is no part of the battle: the preamble, times and blanks"""
+    """Showdown's lines without what is no part of the battle: the preamble, times and notes"""
     if "|start" in lines:
         lines = lines[lines.index("|start") + 1:]
-    return [line for line in joined(lines) if line not in ("", "|") and not line.startswith(("|t:|", "|debug|"))]
+    lines = joined(lines)
+    timed = [k for k, line in enumerate(lines) if line.startswith("|t:|")]
+    dropped = {*timed, *(k - 1 for k in timed)}  # a blank comes before the time
+    return [line for k, line in enumerate(lines) if k not in dropped and line and not line.startswith("|debug|")]
 
 
 def compare_lines(engine: Engine, results: list[dict], decision: int) -> list[str]:
@@ -365,8 +369,13 @@ def action(choice: str | None) -> int:
 
 
 # Moves, abilities, items and species that act on each other, which battles with random ones seldom bring together
+PLATES = ("draco dread earth fist flame icicle insect iron meadow mind sky splash spooky stone toxic zap").split()
 POOLS = {
+    "arceus": dict(species="arceus arceusrock arceusghost arceusfire arceusflying arceussteel smeargle", ability="multitype multitype levitate trace",
+                   item=" ".join(["leftovers", "stickybarb", *(f"{name}plate" for name in PLATES)]),
+                   move="judgment stealthrock transform conversion uturn trick thief skillswap hiddenpower toxicspikes knockoff"),
     "carried over": {},
+    "carried formes": dict(species="shayminsky arceus arceusrock giratinaorigin castform", ability="multitype serenegrace forecast forewarn"),
     "random battles": {},
     "random": {},
     "ties": dict(ties=True),  # everyone is equally fast: each order is drawn
@@ -429,8 +438,7 @@ POOLS = {
 
 
 def pools_of(tables: Tables, chosen: dict) -> dict:
-    alternate = [name for name in tables.species if name.startswith(("castform", "cherrim", "arceus"))
-                 and name not in ("castform", "cherrim", "arceus")]  # formes that need an item or weather
+    alternate = [name for name in tables.species if name.startswith(("castform", "cherrim")) and name not in ("castform", "cherrim")]
     every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in MOVE_IDS if name != "struggle"],
                  ability=[name for name in tables.abilities if name != "noability"],
                  item=list(tables.items))
@@ -464,12 +472,12 @@ def test_battles_match_showdown(pool, encoder):
     if pool == "random battles":
         made = random_battle_teams([seed() for _ in range(2 * BATTLES)])
         teams = list(map(list, zip(made[::2], made[1::2])))
-    if pool == "carried over":
+    if pool.startswith("carried"):
         teams = [[carry_over(rng, pair[0], tables), pair[1]] for pair in teams]
     if "ties" in POOLS[pool]:
         for mon in (mon for pair in teams for team in pair for mon in team):
             mon.update({key: teams[0][0][0][key] for key in ("species", "level", "ivs", "evs", "nature")})
-    battle_format = "gen4pokemonleague" if pool == "carried over" else "gen4customgame"
+    battle_format = "gen4pokemonleague" if pool.startswith("carried") else "gen4customgame"
     results = play_in_showdown([dict(id=i, format=battle_format, seed=seed(), policySeed=seed(), withRequests=True,
                                      teams=[packed(team, tables) for team in pair])
                                 for i, pair in enumerate(teams)])
@@ -494,7 +502,7 @@ def test_battles_match_showdown(pool, encoder):
         for lane, result, side, player in followed(players, results, decision):
             player.update(result["told"][decision], result["requests"][decision][side])
             if decision == 0:
-                player.carry(result["requests"][0][side], engine.teams[lane][side])
+                player.carry(result["requests"][0][side], teams[lane][side])
         problems += compare_views(players, observers, results, decision) + compare_orders(players, observers, results, decision, rules)
         if decision:
             problems += compare_rewards(players, observers, results, decision, values, rewards)
@@ -577,10 +585,9 @@ def test_episodes_replay_in_showdown(opponent, hard, encoder):
         teams = [[mon | dict(level=100) for mon in team] for team in teams]  # strong enough to win some battles
         trainers = [read_sheet(LeagueTeam(get_pokemon_league(4), trainer).pack(), tables) for trainer in get_pokemon_league(4).trainers]
     engine, lane_seeds = Engine([[team, team] for team in teams], rng.integers(0, 65536, (lanes, 4))), rng.integers(0, 2 ** 31, lanes)
-    battle_seeds = engine.battles.seed.numpy()
     match = play.Match(engine, encoder, opponent, lane_seeds, trainers, bool(hard))
-    team_seeds = [np.random.SeedSequence(int(seed)).generate_state(5)[1:] & 0xFFFF for seed in lane_seeds]
-    battles = play_episodes(match, (battle_seeds, team_seeds), 400, rng)
+    streams = np.array([np.random.SeedSequence(int(seed)).generate_state(13) for seed in lane_seeds]) & 0xFFFF
+    battles = play_episodes(match, (streams[:, 5:9], streams[:, 1:5]), 400, rng)
     assert len(battles) >= lanes
 
     foes = [trainers[x["trainer"]] for x in battles] if trainers else random_battle_teams([",".join(map(str, x["team_seed"])) for x in battles])

@@ -679,7 +679,7 @@ def random_set(g: Gen, b: Batch, i: int, s: int, slot: int, mon: int, team: Team
         move = g[0].moves[k, i] + 0
         g[0].moves[k, i] = g[0].moves[other, i] + 0
         g[0].moves[other, i] = move
-    random(g, i, 1024)  # shiny: only its looks
+    b[0].shiny[s, slot, i] = int(random(g, i, 1024) == 0)
     for k in range(MOVES):
         b[0].start_moves[s, slot, k, i] = -1
         if k < size:

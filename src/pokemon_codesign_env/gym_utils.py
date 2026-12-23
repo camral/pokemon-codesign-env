@@ -359,6 +359,7 @@ def make_vec(
     base_port: int | None = None,
     startup_timeout: float | None = None,
     verbose: bool = False,
+    backend: str = "showdown",
     **env_kwargs,
 ):
     """Create `num_envs` codesign environments on a Showdown cluster they own, and their base designs.
@@ -378,7 +379,20 @@ def make_vec(
         are reconstructed.
     :param worker_startup_timeout: maximum time for a new or reconstructed worker to build its
         environments and report ready.
+    :param backend: "showdown" (default) or "warp", which plays the battles on the GPU in this process, without Node or
+        servers. Warp covers Generation 4 so far and raises NotImplementedError for the rest. It ignores the options
+        about shards, workers and timeouts, takes `device`, gives every environment the same base design, and writes
+        replays on `render()` instead of putting them in the infos.
     """
+    if backend not in ("showdown", "warp"):
+        raise ValueError(f"backend must be 'showdown' or 'warp', got {backend!r}")
+    if backend == "warp":
+        if num_envs < 1:
+            raise ValueError(f"num_envs must be at least one, got {num_envs}")
+        from pokemon_codesign_env.warp_engine.vector_env import WarpVecEnv
+        warp_env = WarpVecEnv(num_envs, opponent, showdown_path=showdown_path, **env_kwargs)
+        base_embodiments = [warp_env.base_embodiment] * num_envs
+        return ServerOwningVecEnv(SameStepEpisodeStatistics(warp_env) if monitor else warp_env, None, None), base_embodiments
     if "server_configuration" in env_kwargs:
         raise ValueError("server_configuration cannot be set; make_vec launches and owns its Showdown servers")
     if shards is None:

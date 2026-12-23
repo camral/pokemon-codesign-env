@@ -197,9 +197,21 @@ def heal_wishes(b: Batch, i: int, s: int):
 
 
 @wp.func
+def sort_entry(b: Batch, i: int, s: int):
+    """A bad poisoning carried over from the last battle has no place in the order of effects, and so ties with Arceus' change of forme"""
+    slot = active(b, i, s)
+    if b[0].species_table[b[0].species[s, slot, i], 0] == 493 and b[0].status[s, slot, i] == TOX and b[0].carried[s, slot, i] != 0:
+        roll(b, i, 2)
+
+
+@wp.func
 def run_switch(b: Batch, i: int, s: int):
     """``runSwitch``: hazards, the ``SwitchIn`` event, then the ability and the item start"""
     slot = active(b, i, s)
+    arceus = b[0].species_table[b[0].species[s, slot, i], 0] == 493
+    if arceus and b[0].ability[s, i] != A.multitype:
+        b[0].types[s, 0, i] = b[0].normal
+        b[0].types[s, 1, i] = b[0].no_type
     done = int(0)
     for turn in range(3):  # hazards in the order they were laid
         hazard = int(0)
@@ -216,9 +228,11 @@ def run_switch(b: Batch, i: int, s: int):
         entry_hazard(b, i, s, hazard)
     if status(b, i, s) == TOX:
         b[0].status_time[s, slot, i] = 0
-    if b[0].species[s, slot, i] == S.arceus and b[0].ability[s, i] == A.multitype:
-        shape = b[0].plate_forme[b[0].item_table[held(b, i, s), IC.plate]]
-        if held(b, i, s) != 0 and shape != b[0].forme[s, i]:
+    if arceus and b[0].ability[s, i] == A.multitype:
+        shape = S.arceus + 0
+        if held(b, i, s) != 0:
+            shape = b[0].plate_forme[b[0].item_table[held(b, i, s), IC.plate]]
+        if shape != b[0].forme[s, i]:
             set_forme(b, i, s, shape)
             say(b, i, T.forme, s, value=shape)
     heal_wishes(b, i, s)
@@ -660,6 +674,7 @@ def end_turn(b: Batch, i: int):
     if left < 0:
         b[0].ended[i] = 1
         write(b, i, T.limit, -1, 0, -1, 0, 0)
+        write(b, i, T.phase, -1, 0, -1, 0, 0)
         write(b, i, T.tie, -1, 0, -1, 0, 0)
         return
     if left <= 10 or (left <= 100 and left % 10 == 0) or (left <= 500 and left % 100 == 0):
@@ -785,12 +800,21 @@ def run_action(b: Batch, i: int, a: Action):
             place_action(b, i, 0, a)
             b[0].queue_length[i] = b[0].queue_length[i] + 1
     elif kind == RUN_SWITCH:
+        if a[5] == 0:
+            sort_entry(b, i, s)
+            if b[0].queue_length[i] > 0:
+                other = queued(b, i, 0)
+                if other[0] == RUN_SWITCH:  # Showdown sorts what both entries do before it does any of it
+                    sort_entry(b, i, other[3])
+                    other[5] = 1
+                    place_action(b, i, 0, other)
         run_switch(b, i, s)
     elif kind == BEFORE_TURN:
         before_turn(b, i)
     else:
         clear_active_move(b, i, True)
         update_speed(b, i)
+        write(b, i, T.phase, -1, 0, -1, 0, 0)
         residual(b, i)
         if b[0].ended[i] == 0:
             write(b, i, T.upkeep, -1, 0, -1, 0, 0)
@@ -958,6 +982,7 @@ def start_battle(b: Batch, i: int):
             if b[0].start_hp[s, slot, i] >= 0:
                 b[0].hp[s, slot, i] = wp.min(b[0].start_hp[s, slot, i], b[0].max_hp[s, slot, i])
             b[0].status[s, slot, i] = 0
+            b[0].carried[s, slot, i] = 0
             b[0].status_time[s, slot, i] = 0
             b[0].fainted[s, slot, i] = int(slot < b[0].size[s, i] and b[0].hp[s, slot, i] == 0)
             b[0].knocked_off[s, slot, i] = 0
@@ -1003,9 +1028,15 @@ def start_battle(b: Batch, i: int):
             ill = b[0].start_status[s, slot, i]
             if ill != 0 and b[0].fainted[s, slot, i] == 0:
                 b[0].status[s, slot, i] = ill
+                b[0].carried[s, slot, i] = 1
                 write(b, i, T.status, 16 * s + slot, 0, -1, 0, 0)
                 if ill == SLP:
                     b[0].status_time[s, slot, i] = 2 + roll(b, i, 4)
+                if ill == FRZ and b[0].species[s, slot, i] == S.shayminsky:  # ``thaw_shaymin`` on the bench
+                    b[0].species[s, slot, i] = S.shaymin
+                    b[0].base_ability[s, slot, i] = A.naturalcure
+                    write(b, i, T.details, 16 * s + slot, 0, -1, S.shaymin, 0)
+                    write(b, i, T.forme, 16 * s + slot, 0, -1, S.shaymin, 0)
     for s in range(2):
         clear_volatile(b, i, s, True, False)
         b[0].in_play[s, i] = 1

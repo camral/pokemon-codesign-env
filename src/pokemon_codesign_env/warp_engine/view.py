@@ -78,7 +78,7 @@ _STATE = dict(
 _ARRAYS = {1: wp.array(dtype=int), 2: wp.array2d(dtype=int), 3: wp.array3d(dtype=int), 4: wp.array4d(dtype=int)}
 View = wp.struct(type("View", (), {"__module__": __name__, "__annotations__": {
     **{f"r_{name}": _ARRAYS[dims] for name, dims in _RULES.items()}, "r_move_values": wp.array2d(dtype=wp.float32), **dict.fromkeys(_NUMBERS, int),
-    **{name: _ARRAYS[len(shape) + 1] for name, shape in _STATE.items()}, "shiny": wp.array3d(dtype=int), "effects": wp.array3d(dtype=Bits)}}))
+    **{name: _ARRAYS[len(shape) + 1] for name, shape in _STATE.items()}, "effects": wp.array3d(dtype=Bits)}}))
 Views = wp.array(dtype=View)  # one element, as ``Batch``
 
 
@@ -828,9 +828,9 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
 @wp.func
 def ignored(kind: int) -> bool:
     """Lines that change nothing in poke-env"""
-    return (kind == T.none or kind == T.anim or kind == T.win or kind == T.tie or kind == T.limit or kind == T.warning or kind == T.hint
-            or (kind >= T.fail and kind <= T.miss) or (kind >= T.immune_ohko and kind <= T.hitcount) or kind == T.beat_up or kind == T.pay_day
-            or kind == T.perish_song)
+    return (kind == T.none or kind == T.phase or kind == T.anim or kind == T.win or kind == T.tie or kind == T.limit or kind == T.warning
+            or kind == T.hint or (kind >= T.fail and kind <= T.miss) or (kind >= T.immune_ohko and kind <= T.hitcount) or kind == T.beat_up
+            or kind == T.pay_day or kind == T.perish_song)
 
 
 @wp.func(inline=False)
@@ -1114,7 +1114,7 @@ def encode_mon(v: Views, b: Batch, i: int, s: int, k: int, place: int, categoric
     put(binary, i, at[P.present], 1)
     put(binary, i, at[P.revealed], int(own or met))
     put(continuous, i, at[P.level], share(wp.where(met, b[0].level[s, k, i], 100), 100))
-    put(binary, i, at[P.shiny], int(met and v[0].shiny[s, k, i] != 0))
+    put(binary, i, at[P.shiny], int(met and b[0].shiny[s, k, i] != 0))
     put(categorical, i, at[P.species], v[0].r_species_id[v[0].look[s, k, i]])
     put(categorical, i, at[P.type_0], type_id_of(v, i, s, k, 0))
     put(categorical, i, at[P.type_1], type_id_of(v, i, s, k, 1))
@@ -1251,12 +1251,6 @@ class Observer:
                 setattr(v, f"r_{name}", wp.array(np.ascontiguousarray(value), dtype=wp.float32 if name == "move_values" else int, device=device))
         for name, shape in _STATE.items():
             setattr(v, name, wp.zeros((*shape, lanes), dtype=int, device=device))
-        shiny = np.zeros((2, TEAM, lanes), np.int32)
-        for lane, teams in enumerate(engine.teams):
-            for s, team in enumerate(teams):
-                for k, mon in enumerate(team):
-                    shiny[s, k, lane] = bool(mon.get("shiny"))
-        v.shiny = wp.array(shiny, dtype=int, device=device)
         v.effects = wp.zeros((2, TEAM, lanes), dtype=Bits, device=device)
         self.view, self._views = v, wp.array([v], dtype=View, device=device)
         counts = {name: len(names) for name, names in encoder._feature_names.items()}

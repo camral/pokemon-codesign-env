@@ -238,6 +238,7 @@ def check_win(b: Batch, i: int):
         b[0].winner[i] = 0
     if b[0].left[1, i] > 0:
         b[0].winner[i] = 1
+    write(b, i, T.phase, -1, 0, -1, 0, 0)
     write(b, i, wp.where(b[0].winner[i] < 0, T.tie, T.win), -1, 0, -1, b[0].winner[i], 0)
 
 
@@ -1063,6 +1064,7 @@ def begin_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -
     if allowed != TRUE:
         return allowed
     b[0].status[s, slot, i] = new
+    b[0].carried[s, slot, i] = 0
     b[0].status_time[s, slot, i] = 0
     say(b, i, T.status, s, by=source, cause=effect)
     if new == SLP:

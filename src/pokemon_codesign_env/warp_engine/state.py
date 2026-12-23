@@ -38,13 +38,13 @@ RULES = dict(move=2, effect=2, immune=2, condition_immune=2, hook=2, spec=2, lis
 NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "grass", "normal", "fighting", "dark", "psychic", "water", "ice",
            "electric", "dragon", "bug", "no_type")
 TEAMS = dict(size=(2,), level=(2, TEAM), max_hp=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
-             hidden_power=(2, TEAM), spread=(2, TEAM, 5), raised=(2, TEAM), lowered=(2, TEAM),
+             hidden_power=(2, TEAM), spread=(2, TEAM, 5), raised=(2, TEAM), lowered=(2, TEAM), shiny=(2, TEAM),
              start_species=(2, TEAM), start_item=(2, TEAM), start_ability=(2, TEAM), start_moves=(2, TEAM, MOVES),
              # What a hard League carries over from the battle before: HP, status and PP. HP and PP are -1 for a fresh Pokemon.
              start_hp=(2, TEAM), start_status=(2, TEAM), start_pp=(2, TEAM, MOVES))
 STATE = dict(
     # Pokemon
-    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
+    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), carried=(2, TEAM), status_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
             TEAM), knocked_off=(2, TEAM), moves=(2, TEAM, MOVES), pp=(2, TEAM, MOVES), order=(2, TEAM),
     # The active Pokemon
     ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,

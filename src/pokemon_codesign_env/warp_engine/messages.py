@@ -13,6 +13,7 @@ LOG = 128  # the most messages between two choices
 # ``{from_}`` and ``{of_}`` are left out when the message has no cause or no other Pokemon
 TEXT = dict(
     none="",  # a line that was taken back
+    phase="|",
     move="|move|{who}|{what}|{target}{from_}{notes}", anim="|-anim|{who}|{what}|{target}{notes}",
     switch="|switch|{who}|{details}|{hp}{by_}", drag="|drag|{who}|{details}|{hp}", turn="|turn|{value}", upkeep="|upkeep", win="|win|{winner}",
     tie="|tie",
@@ -105,12 +106,12 @@ _GENDER = ("", ", M", ", F")
 
 
 class Script:
-    """Writes the messages of one battle. ``teams`` are the two lists of team members, ``genders`` and ``max_hp`` the engine's ``[side, slot]``."""
+    """Writes the messages of one battle. ``facts[side, slot]`` holds the species, level, gender, maximum HP and shininess of a Pokemon."""
 
-    def __init__(self, tables: Tables, teams, genders, max_hp, players=("Player 1", "Player 2")):
-        self.tables, self.teams, self.genders, self.max_hp, self.players = tables, teams, genders, max_hp, players
+    def __init__(self, tables: Tables, facts, players=("Player 1", "Player 2")):
+        self.tables, self.facts, self.max_hp, self.players = tables, facts, facts[..., 3], players
         self.types, self.species = list(tables.type_id), list(tables.species.values())
-        self.names = [[mon.get("name") or tables.species[mon["species"]]["baseSpecies"] for mon in team] for team in teams]
+        self.names = [[self.species[mon[0]]["baseSpecies"] for mon in team] for team in facts]
 
     def lines(self, log) -> list[str]:
         """``log[message]`` holds the FIELDS of each message."""
@@ -256,10 +257,8 @@ class _Fields(dict):
         return self.script.species[self.number_]["name"]
 
     def get_details(self):
-        s, slot = self.a >> 4, self.a & 7
-        mon = self.script.teams[s][slot]
-        level = "" if mon["level"] == 100 else f", L{mon['level']}"
-        return f"{self.get_species()}{level}{_GENDER[int(self.script.genders[s][slot])]}{', shiny' if mon.get('shiny') else ''}"
+        _, level, gender, _, shiny = map(int, self.script.facts[self.a >> 4, self.a & 7])
+        return f"{self.get_species()}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}"
 
     def get_kept(self):
         return ("", "|Attack", "|accuracy")[self.number_]

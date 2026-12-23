@@ -19,6 +19,7 @@ def copy_mon(source: Batch, j: int, t: int, place: int, b: Batch, i: int, s: int
     b[0].hidden_power[s, slot, i] = source[0].hidden_power[t, place, j]
     b[0].raised[s, slot, i] = source[0].raised[t, place, j]
     b[0].lowered[s, slot, i] = source[0].lowered[t, place, j]
+    b[0].shiny[s, slot, i] = source[0].shiny[t, place, j]
     b[0].start_species[s, slot, i] = source[0].start_species[t, place, j]
     b[0].start_item[s, slot, i] = source[0].start_item[t, place, j]
     b[0].start_ability[s, slot, i] = source[0].start_ability[t, place, j]
@@ -73,28 +74,28 @@ def _copy_team(source: Batch, t: int, b: Batch, s: int):
 
 
 @wp.kernel
-def _face_first(trainers: Batch, b: Batch):
-    copy_team(trainers, 0, 0, b, wp.tid(), 1)
-
-
-@wp.kernel
-def _next_battle(v: Views, b: Batch, sheets: Batch, spare: Batch, trainers: Batch, last: int, hard: bool, terminated: wp.array(dtype=bool),
-                 truncated: wp.array(dtype=bool), trainer: wp.array(dtype=int), fresh: wp.array(dtype=bool), done: wp.array(dtype=bool)):
+def _next_battle(v: Views, b: Batch, spare: Batch, last: int, hard: bool, terminated: wp.array(dtype=bool), truncated: wp.array(dtype=bool),
+                 trainer: wp.array(dtype=int), fresh: wp.array(dtype=bool), done: wp.array(dtype=bool)):
     """After a step: a won battle leads to the next trainer, any other end to a new episode"""
     i = wp.tid()
     fresh[i] = terminated[i] or truncated[i]
     done[i] = fresh[i]
-    if not fresh[i]:
-        return
     if last >= 0 and terminated[i] and b[0].winner[i] == v[0].me and trainer[i] < last:
         done[i] = False
         trainer[i] = trainer[i] + 1
         if hard:
             carry_over(v, b, spare, i)
-    else:
+
+
+@wp.kernel
+def _deal(v: Views, b: Batch, sheets: Batch, trainers: Batch, last: int, trainer: wp.array(dtype=int), fresh: wp.array(dtype=bool),
+          done: wp.array(dtype=bool)):
+    """Hand out the teams of the battles that begin, but the player's own only at the start of an episode"""
+    i = wp.tid()
+    if done[i]:
         trainer[i] = 0
         copy_team(sheets, i, 0, b, i, v[0].me)
-    if last >= 0:
+    if fresh[i] and last >= 0:
         copy_team(trainers, trainer[i], 0, b, i, 1 - v[0].me)
 
 

@@ -1,0 +1,250 @@
+"""The Warp backend as an environment: designs become the teams that Showdown would play, and steps, infos and replays are those of the package"""
+
+import collections
+import itertools
+import re
+
+import numpy as np
+import pytest
+
+wp = pytest.importorskip("warp")
+
+from gymnasium.vector.utils import batch_space  # noqa: E402
+from test_warp_engine import SHOWDOWN, needs_showdown, packed, play_in_showdown, told  # noqa: E402
+
+from pokemon_codesign_env.configs import TeamSearchConfig  # noqa: E402
+from pokemon_codesign_env.gym_utils import make_vec  # noqa: E402
+from pokemon_codesign_env.team_designer import TeamDesigner  # noqa: E402
+from pokemon_codesign_env.warp_engine.designs import TeamDesigns, bundled_format, design_space, playable  # noqa: E402
+from pokemon_codesign_env.warp_engine.engine import Engine  # noqa: E402
+from pokemon_codesign_env.warp_engine.play import SKIP  # noqa: E402
+from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
+from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, ITEM_IDS, MOVE_IDS, STATS, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.vector_env import WarpVecEnv  # noqa: E402
+
+FORMAT = bundled_format("gen4customgame", SHOWDOWN)
+ALL = dict.fromkeys(("species", "evs", "ivs", "moves", "items", "natures", "abilities", "happiness", "gender"), "optimized")
+
+
+def sheets(config: TeamSearchConfig, lanes: int, designs: list | None = None) -> dict[str, np.ndarray]:
+    """The teams that a batch of designs becomes, ``[slot, ..., lane]``"""
+    engine = Engine(None, np.zeros((lanes, 4)))
+    maker = TeamDesigns(engine, config, np.random.default_rng(0).integers(0, 65536, (lanes, 4)))
+    if designs:
+        maker.give(dict(enumerate(designs)))
+    maker.fill(engine._batch, 0, wp.ones(lanes, dtype=bool))
+    return {name: getattr(engine.battles, name).numpy()[0] for name in TEAMS}
+
+
+@pytest.mark.parametrize("limits", [{}, dict(ev_budget=0), dict(ev_budget=300, iv_budget=60, level_mean=37, team_size=3)])
+def test_designs_become_the_same_teams(limits):
+    config = TeamSearchConfig(format=FORMAT, **ALL, **limits)
+    space, designer, tables = design_space(config), TeamDesigner(config, validate_teams=False), Tables(4)
+    space.seed(0)
+    designs, teams = [space.sample() for _ in range(200)], []
+    for design in designs:
+        assert space.contains(design)
+        designer.set_optimizable_parameter_values(design)
+        teams.append(read_sheet(designer.yield_team(), tables))
+    got, want = sheets(config, 200, designs), Engine(None, np.zeros((200, 4))).team_arrays([[team, team] for team in teams])
+    size = config.team_size
+    for name in TEAMS:
+        ours, theirs = (got[name], want[name][0]) if name == "size" else (got[name][:size], want[name][0][:size])
+        assert (ours == theirs).all(), name
+
+
+def test_random_attributes_follow_the_designer():
+    """Every draw is legal, and spread as the Python designer spreads it"""
+    config = TeamSearchConfig(format=FORMAT, ev_budget=700, iv_budget=90, level_mean=50, level_std=8, ivs="random", items="random",
+                              natures="random", abilities="random", happiness="random")
+    lanes, tables = 4096, Tables(4)
+    got = sheets(config, lanes)
+    space = design_space(TeamSearchConfig(format=FORMAT, species="optimized"))
+    names, rows = list(tables.species), {tables.species_id[re.sub("[^a-z0-9]", "", x.lower())]: x for x in space["pokemon_0"]["species"].values}
+    for lane in range(300):
+        team = [rows[int(x)] for x in got["start_species"][:, lane]]
+        assert space.team_is_trackable({f"pokemon_{k}": dict(species=name) for k, name in enumerate(team)})
+        for slot, name in enumerate(team):
+            moves = [int(x) for x in got["start_moves"][slot, :, lane] if x >= 0]
+            legal = {MOVE_IDS[re.sub("[^a-z0-9]", "", move.lower())] for move in space.legal_values("moves", name)}
+            assert len(set(moves)) == len(moves) == min(4, len(legal)) and set(moves) <= legal, (names, name)
+    designer = TeamDesigner(config, validate_teams=False)
+    designer.rng = np.random.default_rng(1)
+    designer.parameter_spaces["item", None] = dict(type="categorical", values=playable(designer.get_parameter_space("item")["values"]))
+    count = 1000
+    teams = [read_sheet(designer.yield_team(), tables) for _ in range(count)]
+    want = Engine(None, np.zeros((count, 4))).team_arrays([[team, team] for team in teams])
+    for name in ("level", "happiness", "raised", "lowered", "start_item", "start_species", "start_gender", "hidden_power", "max_hp",
+                 *(("spread", k) for k in range(len(STATS)))):
+        ours, theirs = (x[name].astype(float) if isinstance(name, str) else x[name[0]][:, name[1]].astype(float) for x in
+                        (got, {key: value[0] for key, value in want.items()}))
+        error = np.hypot(ours.std() / ours.size ** 0.5, theirs.std() / theirs.size ** 0.5)
+        assert abs(ours.mean() - theirs.mean()) < 5 * error, name
+        assert ours.std() == pytest.approx(theirs.std(), rel=0.1), name
+    counts = np.bincount(got["start_species"].ravel(), minlength=len(names))[list(rows)]
+    mean = counts.mean()
+    assert ((counts - mean) ** 2 / mean).sum() < len(rows) + 6 * (2 * len(rows)) ** 0.5  # close to uniform
+    assert set(got["start_item"].flat) <= {0, *ITEM_IDS.values()}
+
+
+def play(env, steps: int, seed: int = 0):
+    """Random legal actions; yields the result of every step"""
+    rng = np.random.default_rng(seed)
+    observation, infos = env.reset(seed=seed)
+    yield observation, None, None, None, infos
+    for _ in range(steps):
+        mask = observation["action_mask"]
+        result = env.step((rng.random(mask.shape) * mask).argmax(1))
+        observation = result[0]
+        yield result
+
+
+@pytest.mark.parametrize("kind", [dict(opponent="random"), dict(opponent="max_base_power", format_config=FORMAT),
+                                  dict(opponent="simple_heuristics", format_config=FORMAT), dict(opponent="league", generation=4),
+                                  dict(opponent="league", generation=4, difficulty=1)])
+def test_environment_steps(kind):
+    lanes = 32
+    env = WarpVecEnv(lanes, render_mode="html", **kind)
+    assert env.observation_space == batch_space(env.single_observation_space, lanes)
+    seen, ended = collections.Counter(), 0
+    for k, (observation, reward, terminated, truncated, infos) in enumerate(play(env, 400 if "generation" in kind else 150)):
+        assert env.observation_space.contains(observation) and observation["action_mask"].any(1).all()
+        for name in infos:
+            assert name.startswith("_") or infos[f"_{name}"].dtype == bool
+        seen.update(name for name in infos if not name.startswith("_"))
+        if k == 0:
+            continue
+        done = terminated | truncated
+        ended += done.sum()
+        assert reward.dtype == np.float64 and not (terminated & truncated).any()
+        assert (infos.get("_final_obs", np.zeros(lanes, dtype=bool)) == done).all()
+        for lane in np.flatnonzero(done):
+            final = infos["final_obs"][lane]
+            assert env.single_observation_space.contains(final)
+            if env.league and terminated[lane]:
+                complete = infos["league_complete"][lane]
+                assert complete == (infos["battle_won"][lane] and final["league"][0] == 4)
+                assert infos["trainers_defeated"][lane] == final["league"][0] + complete
+        if env.league and "_defeated_trainer" in infos:
+            for lane in np.flatnonzero(infos["_defeated_trainer"]):
+                assert infos["battle_won"][lane] and not done[lane] and infos["trainer_index"][lane] == observation["league"][lane, 0] > 0
+                assert infos["defeated_trainer"][lane] == env.names[observation["league"][lane, 0] - 1]
+    assert ended > lanes and not env.engine.battles.problem.numpy().any()
+    pages = env.render()
+    assert sum(page is not None for page in pages) > lanes // 2 and env.render(3) == pages[3]
+    assert all("\n|start\n" in page and ("\n|win|" in page or "\n|tie" in page) for page in pages if page)
+    common = {"embodiment_rejected", "final_obs", "final_info"}
+    league = {"generation", "random_league", "difficulty", "trainer_index", "trainer", "trainers_defeated", "battle_won", "league_complete",
+              "defeated_trainer"}
+    assert set(seen) == (common | league if env.league else common)
+
+
+def test_seeds_and_designs():
+    config = TeamSearchConfig(format=FORMAT, species="optimized", moves="optimized")
+    env = WarpVecEnv(4, embodiment_config=config)
+    runs = [[(o, r) for o, r, *_ in play(env, 60, seed)] for seed in (3, 3, 4)]
+    same = [all(all((a[name] == b[name]).all() for name in a) and (r is None or (r == s).all()) for (a, r), (b, s) in zip(runs[0], run))
+            for run in runs[1:]]
+    assert same == [True, False]
+
+    env.embodiment_space.seed(0)
+    design, bad = env.embodiment_space.sample(), {"pokemon_0": {}}
+    observation, infos = env.reset(seed=0, options=[dict(embodiment=x) for x in (design, bad, None, env.embodiment_space.to_index(design))])
+    assert infos["embodiment_rejected"].tolist() == [False, True, False, False] and infos["embodiment_rejection_reason"][1]
+    assert observation["action_mask"][1].tolist() == [1] + [0] * 9 and not observation["continuous"][1].any()
+    with pytest.raises(RuntimeError, match="rejected"):
+        env.step(np.zeros(4, dtype=int))
+    species = env.engine.battles.start_species.numpy()[0]
+    want = [env.engine.tables.species_id[re.sub("[^a-z0-9]", "", mon["species"].lower())] for mon in design.values()]
+    assert species[:, 0].tolist() == species[:, 3].tolist() == want
+    env.reset(options=dict(embodiment=design))
+    for _ in range(200):  # an automatic reset keeps the design
+        env.step(env.match.agent.encode()["action_mask"].numpy().argmax(1))
+    assert (env.engine.battles.start_species.numpy()[0] == np.array(want)[:, None]).all()
+    assert env.validate_embodiments([design, bad, None, 3])[0] is None and all(env.validate_embodiments([design, bad, None, 3])[1:])
+
+
+def test_make_vec():
+    """The Warp backend behind the package's own constructor and wrappers"""
+    config = TeamSearchConfig(format=FORMAT, species="optimized")
+    env, bases = make_vec(num_envs=8, backend="warp", embodiment_config=config)
+    observation, infos, rejected = env.reset(seed=0, embodiment=bases)
+    assert not rejected.any() and env.observation_space.contains(observation)
+    total, length = np.zeros(8), np.zeros(8)
+    ended = 0
+    for _ in range(300):
+        observation, reward, terminated, truncated, infos = env.step(observation["action_mask"].argmax(1))
+        total += reward
+        length += 1
+        for lane in np.flatnonzero(terminated | truncated):
+            assert infos["episode"]["r"][lane] == pytest.approx(total[lane]) and infos["episode"]["l"][lane] == length[lane]
+            total[lane] = length[lane] = 0
+            ended += 1
+    assert ended
+    _, infos, rejected = env.reset(embodiment=[bases[0]] * 7 + [{}])
+    assert rejected.tolist() == [False] * 7 + [True]
+    env.close()
+    with pytest.raises(ValueError, match="backend"):
+        make_vec(backend="jax")
+
+
+def test_what_the_engine_does_not_play():
+    for kind in (dict(opponent="max_base_power"), dict(opponent="league", generation=3), dict(opponent="league", random_league=True)):
+        with pytest.raises(NotImplementedError, match="backend='showdown'"):
+            WarpVecEnv(2, **kind)
+    with pytest.raises(ValueError, match="at most 6"):
+        WarpVecEnv(2, embodiment_config=TeamSearchConfig(format=FORMAT, team_size=7))
+
+
+@needs_showdown
+@pytest.mark.parametrize("difficulty", [None, 1])
+def test_replays_are_showdowns_logs(difficulty):
+    kind = dict(opponent="random") if difficulty is None else dict(opponent="league", generation=4, difficulty=difficulty)
+    env, battles = WarpVecEnv(24, render_mode="html", **kind), []
+    for _ in play(env, 120):
+        battles += [battle for battle in env.recorder.finished if battle and not any(battle is x for x in battles)]
+    tables, records = Tables(4), []
+    names = dict(species=list(tables.species), item={0: "", **{k: name for name, k in ITEM_IDS.items()}}, move=list(MOVE_IDS))
+    for k, battle in enumerate(battles):
+        teams, asked = battle["teams"], []
+        choices = [{f"p{s + 1}": f"move {x + 1}" if x < 4 else f"switch {x - 3}" for s, x in enumerate(choice.tolist()) if x >= 0}
+                   for choice in battle["choices"]]
+        assert all(choice[0] != SKIP for choice in battle["choices"])
+        for s in range(2):
+            team = []
+            for slot in range(teams["size"][s]):
+                at = {name: teams[name][s, slot] for name in TEAMS if name != "size"}
+                team.append(sheet_of(at, tables, names))
+            asked.append(packed(team, tables))
+        records.append(dict(id=k, format="gen4pokemonleague", seed=",".join(map(str, battle["seed"])), teams=asked, choices=choices))
+    assert len(battles) >= 24
+    for page, result in zip(env.recorder.play(battles), play_in_showdown(records)):
+        assert "error" not in result, result["error"]
+        log = page.split('class="battle-log-data">')[1].split("</script>")[0].split("\n|start\n")[1].strip().split("\n")
+        want = [line for part in result["told"] for line in ["|", *told(part)]][1:]
+        assert result["ended"] and log == want
+
+
+def sheet_of(at: dict, tables: Tables, names: dict) -> dict:
+    """A team member with the arrays ``at``. The arrays hold IV + EV / 4, so this finds IVs that also give the Hidden Power."""
+    raised, lowered = (STATS[at[name] - 1] if at[name] else None for name in ("raised", "lowered"))
+    mon = dict(species=names["species"][at["start_species"]], level=int(at["level"]), item=names["item"][at["start_item"]],
+               nature=next(name for name, pair in tables.natures.items() if (tuple(pair) == (raised, lowered) if raised else pair[0] == pair[1])),
+               ability=next(name for name, k in ABILITY_IDS.items() if k == at["start_ability"]),
+               moves=[names["move"][x] for x in at["start_moves"] if x >= 0], gender={0: "N", 1: "M", 2: "F", -1: ""}[int(at["start_gender"])],
+               happiness=int(at["happiness"]), shiny=bool(at["shiny"]))
+    for low in itertools.product(range(4), repeat=6):  # Hidden Power reads the two lowest bits
+        ivs = {stat: low[k] + (28 if k and at["spread"][k - 1] >= 28 + low[k] else 0) for k, stat in enumerate(("hp", *STATS))}
+        kind, power = tables.hidden_power(ivs)
+        evs = {stat: 4 * int(at["spread"][k] - ivs[stat]) for k, stat in enumerate(STATS)}
+        if (tables.type_id[kind], power) == (at["hidden_type"], at["hidden_power"]) and all(0 <= ev <= 252 for ev in evs.values()):
+            tries = (dict(ivs=ivs | dict(hp=low[0] + 4 * k), evs=evs | dict(hp=ev)) for k in range(8) for ev in range(0, 256, 4))
+            if both := next((both for both in tries if tables.stats(mon | both)[0] == at["max_hp"]), None):
+                break
+    else:
+        raise AssertionError(f"no IVs give {at}")
+    mon |= both
+    if at["start_hp"] >= 0:
+        mon |= dict(hp=int(at["start_hp"]), status=list(STATUS)[at["start_status"]], pp=at["start_pp"][:len(mon["moves"])].tolist())
+    return mon

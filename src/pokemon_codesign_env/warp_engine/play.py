@@ -11,7 +11,7 @@ from poke_env.data import GenData
 from poke_env.player import SimpleHeuristicsPlayer
 
 from .engine import SKIP
-from .league import _copy_team, _face_first, _next_battle, blank
+from .league import _copy_team, _deal, _next_battle, blank
 from .random_teams import RandomTeams
 from .state import MOVES, TEAM, Batch, locked_move
 from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, STATS, Tables
@@ -548,26 +548,53 @@ class Match:
     An episode is one battle against a new random team, or with ``trainers`` (their teams) a League: one battle after another until a loss, and
     with ``hard`` each starts as the one before ended. A lane whose battle ended starts the next one in the same step."""
 
-    def __init__(self, engine, encoder, opponent: str, seeds: np.ndarray, trainers: list | None = None, hard: bool = False):
-        self.engine, self.policy, self.hard, lanes, device = engine, OPPONENTS[opponent], hard, engine.lanes, engine.device
-        streams = [np.random.SeedSequence(int(seed)).generate_state(5) for seed in seeds]  # the choices' stream, then the team generator's
-        self.seeds = wp.array(np.array([stream[0] >> 1 for stream in streams]), dtype=int, device=device)
+    def __init__(self, engine, encoder, opponent: str, seeds: np.ndarray, trainers: list | None = None, hard: bool = False, designs=None):
+        """The agent plays the teams that the engine holds, or those of ``designs`` (a ``TeamDesigns``)."""
+        self.engine, self.policy, self.hard, self.designs, lanes, device = engine, OPPONENTS[opponent], hard, designs, engine.lanes, engine.device
         self.ticks, self.trainer = (wp.zeros(lanes, dtype=int, device=device) for _ in range(2))
         self.pending, self.chosen = (wp.full((2, lanes), start, dtype=int, device=device) for start in (NO_ACTION, SKIP))
         self.value, self.reward = (wp.zeros(lanes, dtype=wp.float64, device=device) for _ in range(2))
-        self.terminated, self.truncated, self.done = (wp.zeros(lanes, dtype=bool, device=device) for _ in range(3))
-        self.fresh = wp.ones(lanes, dtype=bool, device=device)
+        self.terminated, self.truncated, self.done, self.fresh = (wp.zeros(lanes, dtype=bool, device=device) for _ in range(4))
         self.sheets, self.spare = blank(engine), blank(engine)
-        wp.launch(_copy_team, dim=lanes, inputs=[engine._batch, 0, self.sheets, 0], device=device)
+        if designs is None:
+            wp.launch(_copy_team, dim=lanes, inputs=[engine._batch, 0, self.sheets, 0], device=device)
         self.last = len(trainers) - 1 if trainers else -1
         self.trainers = blank(engine, trainers) if trainers else self.spare
-        self.teams = None if trainers else RandomTeams(engine, np.array([stream[1:] & 0xFFFF for stream in streams]))
-        if trainers:
-            wp.launch(_face_first, dim=lanes, inputs=[self.trainers, engine._batch], device=device)
-        else:
-            self.teams.fill(1)
-        engine.reset()
+        self.teams = None if trainers else RandomTeams(engine, np.zeros((lanes, 4)))
         self.agent, self.opponent, self.rules = Observer(engine, encoder, 0), Observer(engine, encoder, 1), rules_of(engine.tables, encoder, device)
+        self.before = lambda: None  # called when the teams of new battles are in place and ``fresh`` marks them
+        self.reset(seeds)
+
+    def reset(self, seeds: np.ndarray | None = None):
+        """Start an episode in every lane. Each seed gives its lane streams for the choices, the opponent's teams, the battles and the own teams."""
+        if seeds is not None:
+            streams = np.array([np.random.SeedSequence(int(seed)).generate_state(13) for seed in seeds])
+            self.seeds = wp.array(streams[:, 0] >> 1, dtype=int, device=self.engine.device)
+            self.ticks.zero_()
+            four = lambda first: streams[:, first:first + 4] & 0xFFFF  # noqa: E731
+            if self.teams:
+                self.teams.generator.seed.assign(four(1).astype(np.uint32))
+            self.engine.battles.seed.assign(four(5).astype(np.uint32))
+            if self.designs:
+                self.designs.reseed(four(9))
+        self.done.fill_(True)
+        self.fresh.fill_(True)
+        self._begin()
+
+    def _begin(self):
+        """Start the battles that ``fresh`` marks. ``done`` marks those that begin an episode."""
+        engine = self.engine
+        if self.designs:
+            self.designs.fill(self.sheets, 0, self.done)
+        wp.launch(_deal, dim=engine.lanes, device=engine.device,
+                  inputs=[self.agent._views, engine._batch, self.sheets, self.trainers, self.last, self.trainer, self.fresh, self.done])
+        if self.teams:
+            self.teams.fill(1, self.fresh)
+        self.before()
+        engine.reset(self.fresh)
+        wp.launch(_new_battle, dim=engine.lanes, inputs=[self.fresh, self.pending, self.value], device=engine.device)
+        self.agent.follow(self.fresh)
+        self.opponent.follow(self.fresh)
 
     def play(self, actions: wp.array):
         """One step of the environment: ``reward``, ``terminated`` and ``truncated`` of the battles, before any restarts"""
@@ -583,13 +610,7 @@ class Match:
 
     def restart(self):
         """Start the next battle where one ended. ``done`` tells where the episode ended with it."""
-        engine = self.engine
-        wp.launch(_next_battle, dim=engine.lanes, device=engine.device,
-                  inputs=[self.agent._views, engine._batch, self.sheets, self.spare, self.trainers, self.last, self.hard, self.terminated,
-                          self.truncated, self.trainer, self.fresh, self.done])
-        if self.teams:
-            self.teams.fill(1, self.fresh)
-        engine.reset(self.fresh)
-        wp.launch(_new_battle, dim=engine.lanes, inputs=[self.fresh, self.pending, self.value], device=engine.device)
-        self.agent.follow(self.fresh)
-        self.opponent.follow(self.fresh)
+        wp.launch(_next_battle, dim=self.engine.lanes, device=self.engine.device,
+                  inputs=[self.agent._views, self.engine._batch, self.spare, self.last, self.hard, self.terminated, self.truncated, self.trainer,
+                          self.fresh, self.done])
+        self._begin()

@@ -12,7 +12,7 @@ import warp as wp
 
 from .rng import Seed, below, draw, next_seed
 from .state import MOVES, TEAM, Batch
-from .tables import ABILITY_IDS, CATEGORIES, CONDITION_BASE, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, STATS, A, M
+from .tables import ABILITY_IDS, CATEGORIES, CONDITION_BASE, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, STATS, A, I, M
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -23,11 +23,12 @@ ROLES = ("Fast Attacker", "Setup Sweeper", "Wallbreaker", "Bulky Attacker", "Bul
 TYPES = ("Normal", *HIDDEN_TYPES, "Fairy", "Stellar")
 KINDS = len(TYPES)
 FIRST_HIDDEN = len(MOVE_IDS)  # Hidden Power of type k is move FIRST_HIDDEN + k
+HIDDEN_FLYING = FIRST_HIDDEN + TYPES.index("Flying")
 POOL, ABILITIES, SET_TYPES = 12, 3, 8  # the most moves, abilities and types in a set
 COUNTED = ("technician", "skilllink", "recoil", "ironfist", "sheerforce", "physicalsetup", "speedsetup", "setup", "hazards", "recovery")
 # ``own`` marks moves of the user's first type; ``called_...`` are the facts of the move that Nature Power calls, else the move's own
 FACTS = ("row", "type", "category", "power", "priority", "fixed", "called_type", "called_category", "called_power", "no_stab", "own", "in_recovery",
-         "in_setup", "in_speed_setup", *COUNTED)
+         "in_setup", "in_second_setup", *COUNTED)
 MON = ("species", "base", "level", "first_set", "sets", "item", "item_2", "required", "first_forme", "formes", "drawn", "type_1", "type_2", "hp",
        "atk", "def_", "spa", "spd", "spe", "gender", "nfe", "mega", "gigantamax", "wants_priority", "dry", "freezes", "clash_1", "clash_2",
        "signature")
@@ -415,7 +416,7 @@ def want(g: Gen, i: int, move: int, team: Team, x: Choice):
 
 
 # Which moves of the pool ``gather`` lists
-PRIORITY, STAB, OWN_TYPE, HAZARD, HEALING, BOOSTING, SLOW_BOOSTING, PIVOT, ATTACKING, COVERAGE = range(10)
+PRIORITY, STAB, OWN_TYPE, HAZARD, HEALING, BOOSTING, BEST_BOOSTING, PIVOT, ATTACKING, COVERAGE = range(10)
 
 
 @wp.func(inline=False)
@@ -442,8 +443,8 @@ def gather(g: Gen, i: int, x: Choice, wanted: int, kind: int) -> int:
             yes = g[0].move[move, F.in_recovery] != 0
         elif wanted == BOOSTING:
             yes = g[0].move[move, F.in_setup] != 0
-        elif wanted == SLOW_BOOSTING:
-            yes = g[0].move[move, F.in_setup] != 0 and g[0].move[move, F.in_speed_setup] == 0
+        elif wanted == BEST_BOOSTING:
+            yes = g[0].move[move, F.in_setup] != 0 and g[0].move[move, F.in_second_setup] == 0
         elif wanted == PIVOT:
             yes = move == M.uturn or move == M.voltswitch
         elif wanted == ATTACKING:
@@ -526,6 +527,18 @@ def add_rest(g: Gen, i: int, team: Team, x: Choice):
 
 
 @wp.func(inline=False)
+def add_own_type(g: Gen, i: int, team: Team, x: Choice) -> bool:
+    """Before Gen 9: a move of the preferred type if there is none, then one of the user's types if there is none. Returns whether it finds none."""
+    if x.kind >= 0:
+        if count_type(g, i, x, x.kind) == 0:
+            enforce(g, i, STAB, x.kind, team, x)
+    c = count(g, i, x)
+    if c.stab != 0:
+        return False
+    return not enforce(g, i, OWN_TYPE, 0, team, x)
+
+
+@wp.func(inline=False)
 def draw_ability(g: Gen, i: int, x: Choice, allowed: int, weather: int) -> int:
     """The end of ``getAbility``: one of the allowed abilities, else of those for a weather, else any"""
     bits = allowed
@@ -583,11 +596,39 @@ def hit_points(base: int, iv: int, ev: int, level: int) -> int:
 
 
 @wp.func(inline=False)
-def nihilego_ev(g: Gen, mon: int, iv: Stats) -> int:
+def health_ev(g: Gen, i: int, x: Choice, item: int, ability: int, iv: int, rock: int) -> int:
+    """The HP EVs that give the best number of hit points, before Gen 9. ``rock`` is how weak it is to Stealth Rock."""
+    sludge = item == I.leftovers or item == I.blacksludge
+    substitute = knows(g, i, M.substitute) and not sludge
+    drum = knows(g, i, M.bellydrum) and (item == I.sitrusberry or ability == A.gluttony)
+    crashes = knows(g, i, M.highjumpkick) or knows(g, i, M.jumpkick)
+    ev = int(85)
+    while ev > 1:
+        hp = hit_points(g[0].mon[x.mon, N.hp], iv, ev, g[0].mon[x.mon, N.level])
+        if substitute:
+            if (hp % 4 == 0) == (item == I.sitrusberry or item == I.salacberry or ability == A.powerconstruct):
+                break
+        elif drum:
+            if hp % 2 == 0:
+                break
+        elif crashes:
+            if hp % 2 > 0:
+                break
+        else:
+            if rock <= 0 or ability == A.regenerator or (rock == 1 and (sludge or item == I.lifeorb)):
+                break
+            if (hp % (4 // rock) == 0) == (item == I.sitrusberry):
+                break
+        ev -= 4
+    return ev
+
+
+@wp.func(inline=False)
+def nihilego_ev(g: Gen, mon: int, iv: Stats, special_ev: int) -> int:
     """The Special Defense EVs with which Nihilego's Beast Boost raises its Special Attack"""
     ev = int(85)
     level = g[0].mon[mon, N.level]
-    special = (2 * g[0].mon[mon, N.spa] + iv[3] + 85 // 4) * level // 100 + 5
+    special = (2 * g[0].mon[mon, N.spa] + iv[3] + special_ev // 4) * level // 100 + 5
     while ev > 1:
         if special >= (2 * g[0].mon[mon, N.spd] + iv[4] + ev // 4) * level // 100 + 5:
             break
@@ -704,6 +745,62 @@ def draw_base(g: Gen, i: int, left: int) -> int:
 
 
 @wp.func(inline=False)
+def excluded(g: Gen, mon: int, names: Slots, size: int) -> bool:
+    for k in range(size):
+        if g[0].mon[mon, N.species] == names[k]:
+            return True
+    return False
+
+
+@wp.func(inline=False)
+def fill_bag(g: Gen, i: int, names: Slots, size: int) -> int:
+    """The base species to draw from (``getPokemonPool``) for a team that has the species in ``names``. Returns how many there are."""
+    total = int(0)
+    if size == 0:
+        total = int(g[0].start.shape[0])
+        for k in range(total):
+            g[0].bag[k, i] = wp.int16(g[0].start[k])
+        return total
+    for mon in range(g[0].mon.shape[0]):
+        if excluded(g, mon, names, size):
+            continue
+        base = g[0].mon[mon, N.base]
+        formes = int(0)
+        first = int(-1)
+        for k in range(g[0].bases[base, 1]):
+            other = g[0].members[g[0].bases[base, 0] + k]
+            if not excluded(g, other, names, size):
+                formes += 1
+                if first < 0:
+                    first = other
+        if first == mon:
+            for copy in range(wp.min((formes + 2) // 3, 3)):
+                g[0].bag[total, i] = wp.int16(base)
+                total += 1
+    return total
+
+
+@wp.func(inline=False)
+def draw_member(g: Gen, i: int, base: int, has_mega: bool, names: Slots, size: int) -> int:
+    """A random forme of a base species in Gens 6 and 7: one that Mega Evolves if the team has none and there is one"""
+    can_mega = bool(False)
+    for k in range(g[0].bases[base, 1]):
+        mon = g[0].members[g[0].bases[base, 0] + k]
+        can_mega = can_mega or (not has_mega and g[0].mon[mon, N.mega] != 0 and not excluded(g, mon, names, size))
+    total = int(0)
+    for k in range(g[0].bases[base, 1]):
+        mon = g[0].members[g[0].bases[base, 0] + k]
+        if (g[0].mon[mon, N.mega] != 0) == can_mega and not excluded(g, mon, names, size):
+            g[0].pick[total, i] = mon
+            total += 1
+    if total == 0:
+        g[0].failed[i] = 1  # Showdown raises an error here
+        return 0
+    drawn = random(g, i, total)
+    return g[0].pick[drawn, i] + 0
+
+
+@wp.func(inline=False)
 def on_team(g: Gen, base: int, chosen: Slots, size: int) -> bool:
     for k in range(size):
         if g[0].mon[chosen[k], N.base] == base:
@@ -730,11 +827,12 @@ def track(g: Gen, i: int, ability: int, before: Team) -> Team:
     return team
 
 
-def prepare(engine, seeds: np.ndarray, *, recovery: str, setup: str, speed_setup: str, pairs: tuple, rules: tuple, clashes: tuple,
+def prepare(engine, seeds: np.ndarray, *, recovery: str, setup: str, second_setup: str, pairs: tuple, rules: tuple, clashes: tuple,
             filler=lambda s: "") -> Generator:
-    """The data of a generation's generator. The arguments are its lists: names of moves or species separated by spaces. A rule is two lists of
-    incompatible moves ("status" stands for every status move), when it holds for a set, and the preferred type that lifts it. ``filler`` names
-    the move that a set drops until the team has Stealth Rock."""
+    """The data of a generation's generator. The arguments are its lists: names of moves or species separated by spaces. ``second_setup`` are
+    the setup moves that a set takes only if it can have no other. A rule is two lists of incompatible moves ("status" stands for every status
+    move), when it holds for a set, and the preferred type that lifts it. ``filler`` names the move that a set drops until the team has
+    Stealth Rock."""
     t, lanes, device = engine.tables, engine.lanes, engine.device
     g, data = Generator(), t.random
     g.gen, g.monotypes = t.gen, data["monotypes"]
@@ -751,7 +849,7 @@ def prepare(engine, seeds: np.ndarray, *, recovery: str, setup: str, speed_setup
                    category=CATEGORIES[move["category"]], power=move["power"], priority=move["priority"], fixed=called["damaging"],
                    called_type=TYPES.index(called["type"]), called_category=CATEGORIES[called["category"]], called_power=called["power"],
                    no_stab=name in data["noStab"], own=name in ("judgment", "multiattack", "revelationdance"), in_recovery=name in recovery.split(),
-                   in_setup=name in setup.split(), in_speed_setup=name in speed_setup.split()) | move["counts"]
+                   in_setup=name in setup.split(), in_second_setup=name in second_setup.split()) | move["counts"]
         move_table[at[name]] = [int(row[column]) for column in FACTS]
     g.move = number(move_table)
 
@@ -820,6 +918,6 @@ def prepare(engine, seeds: np.ndarray, *, recovery: str, setup: str, speed_setup
     g.crystal = number(crystal)
 
     g.seed = wp.array(np.asarray(seeds, np.uint32), dtype=Seed, device=device)
-    g.bag, g.pool, g.pick = zeros(len(data["start"]), dtype=wp.int16), zeros(POOL), zeros(POOL)
+    g.bag, g.pool, g.pick = zeros(len(data["start"]), dtype=wp.int16), zeros(POOL), zeros(max(POOL, *map(len, data["formes"].values())))
     g.moves, g.pool_size, g.size, g.failed = zeros(MOVES), zeros(), zeros(), zeros()
     return g

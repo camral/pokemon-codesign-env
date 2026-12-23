@@ -468,7 +468,7 @@ def engine_for_teams(seeds: np.ndarray, gen: int) -> Engine:
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen", [4, 9])
+@pytest.mark.parametrize("gen", [4, 6, 9])
 def test_random_teams_match_showdown(gen):
     count = 2000
     seeds = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0))).integers(0, 65536, (count, 4))

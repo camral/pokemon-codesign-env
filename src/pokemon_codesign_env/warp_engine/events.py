@@ -83,13 +83,13 @@ def swap(h: Handlers, j: int, k: int) -> Handlers:
 
 
 @wp.func(inline=False)
-def add_conditions(b: Batch, i: int, h: Handlers, callback: int, s: int, speed: int, sided: bool) -> Handlers:
-    """The volatiles (or side conditions) with this callback, oldest first"""
+def add_conditions(b: Batch, i: int, h: Handlers, callback: int, s: int, speed: int, group: int) -> Handlers:
+    """The volatiles (group 0), side (1) or field conditions (2) with this callback, oldest first"""
     first = h.n
     k = int(0)
     while b[0].listed[callback, k] != 0:
         effect = b[0].listed[callback, k]
-        if b[0].on[s, effect - CB, i] != 0 and (effect >= V.lightscreen) == sided:
+        if b[0].on[s, effect - CB, i] != 0 and int(effect >= V.lightscreen) + int(effect >= V.gravity) == group:
             h = add_handler(b, i, h, callback, effect, s, speed)
             j = int(h.n - 1)
             while j > first:
@@ -111,7 +111,7 @@ def add_pokemon(b: Batch, i: int, h: Handlers, callback: int, s: int) -> Handler
     if (kinds & STATUSED) != 0 and status(b, i, s) != 0:
         h = add_handler(b, i, h, callback, CB + status(b, i, s) - 1, s, speed)
     if (kinds & VOLATILE) != 0:
-        h = add_conditions(b, i, h, callback, s, speed, False)
+        h = add_conditions(b, i, h, callback, s, speed, 0)
     if (kinds & ABILITY) != 0:
         h = add_handler(b, i, h, callback, b[0].ability[s, i], s, speed)
     if (kinds & ITEM) != 0:
@@ -123,8 +123,7 @@ def add_pokemon(b: Batch, i: int, h: Handlers, callback: int, s: int) -> Handler
 def add_field(b: Batch, i: int, h: Handlers, callback: int) -> Handlers:
     if (b[0].kinds[callback] & FIELDED) == 0:
         return h
-    if has(b, i, 0, V.gravity):
-        h = add_handler(b, i, h, callback, V.gravity, 0, 0)
+    h = add_conditions(b, i, h, callback, 0, 0, 2)
     if b[0].weather[i] != 0:
         h = add_handler(b, i, h, callback, b[0].weather[i], 0, 0)
     return h
@@ -153,8 +152,8 @@ def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
     if ((b[0].kinds[base + ON] | b[0].kinds[base + ANY]) & SIDED) != 0:
         for s in range(2):
             if s == target:
-                h = add_conditions(b, i, h, base + ON, s, 0, True)
-            h = add_conditions(b, i, h, base + ANY, s, 0, True)
+                h = add_conditions(b, i, h, base + ON, s, 0, 1)
+            h = add_conditions(b, i, h, base + ANY, s, 0, 1)
     return add_field(b, i, h, base + ON)
 
 
@@ -231,7 +230,7 @@ def sort_stable(b: Batch, h: Handlers, by_speed: bool) -> Handlers:
 def skipped(b: Batch, i: int, effect: int, s: int) -> bool:
     """The checks before a handler runs: an ability or item that does nothing now, or a suppressed weather"""
     if effect >= CB:
-        return effect >= V.raindance and effect <= V.hail and weather_suppressed(b, i)
+        return is_weather(effect) and weather_suppressed(b, i)
     if effect >= ITEM_BASE:
         return ignores_item(b, i, s)
     return suppressed(b, i, s, effect) or ignores_ability(b, i, s)
@@ -301,6 +300,8 @@ def base_power_factor(b: Batch, i: int, effect: int, prefix: int, user: int, tar
     elif effect == A.dryskin:
         if kind == b[0].fire:
             return 5120
+    elif effect == A.normalize:
+        return wp.where(mv(b, i, C.typed_by) == effect, 4915, 0)
     return 0
 
 
@@ -310,6 +311,8 @@ def item_power_factor(b: Batch, i: int, effect: int, user: int, kind: int) -> in
     if b[0].item_table[effect, IC.boosts_type] == kind and kind != b[0].no_type:
         return 4915
     number = b[0].species_table[b[0].forme[user, i], 0]
+    if b[0].gen > 4:
+        number = base_number(b, i, user)
     if effect == I.muscleband:
         return wp.where(mv(b, i, C.category) == 0, 4505, 0)
     if effect == I.wiseglasses:
@@ -322,11 +325,28 @@ def item_power_factor(b: Batch, i: int, effect: int, user: int, kind: int) -> in
         return 4915
     if effect == I.lightball and number == 25:
         return 8192
+    if effect == I.souldew and (number == 380 or number == 381) and (kind == b[0].psychic or kind == b[0].dragon):
+        return 4915
     return 0
 
 
 @wp.func
-def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, by_effect: int) -> int:
+def own_power_factor(b: Batch, i: int, row: int, u: int, t: int) -> int:
+    """The ``BasePower`` handler of the move itself"""
+    if row == M.brine:
+        return wp.where(2 * hp(b, i, t) <= max_hp(b, i, t), 8192, 0)
+    if row == M.facade:
+        return wp.where(status(b, i, u) != 0 and status(b, i, u) != SLP, 8192, 0)
+    if row == M.solarbeam:
+        sky = weather(b, i)
+        return wp.where(sky != 0 and sky != V.sunnyday, 2048, 0)
+    if row == M.knockoff:
+        return wp.where(held(b, i, t) != 0 and not keeps_item(b, i, held(b, i, t), t, t), 6144, 0)
+    return 0
+
+
+@wp.func
+def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, by_effect: int, kind: int) -> int:
     """The handlers of ``ModifyAtk``, ``ModifySpA``, ``ModifyDef``, ``ModifySpD`` and ``ModifySpe`` that multiply. ``by_effect`` is 1 when a move's
     damage asks."""
     number = b[0].species_table[b[0].forme[s, i], 0]
@@ -354,12 +374,27 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, by_effect: 
         return 0
     if effect == I.choiceband or effect == I.choicespecs:
         return 6144
+    if (effect == A.blaze and kind == b[0].fire or effect == A.overgrow and kind == b[0].grass or effect == A.torrent and kind == b[0].water
+        or effect == A.swarm and kind == b[0].bug):
+        return wp.where(3 * hp(b, i, s) <= max_hp(b, i, s), 6144, 0)
+    if effect == V.flashfire:
+        return wp.where(kind == b[0].fire and has_ability(b, i, s, A.flashfire), 6144, 0)
+    if effect == A.thickfat:
+        return wp.where(kind == b[0].fire or kind == b[0].ice, 2048, 0)
+    if effect == A.heatproof:
+        return wp.where(kind == b[0].fire, 2048, 0)
+    if effect == I.lightball:
+        return wp.where(number == 25, 8192, 0)
     if effect == A.hugepower or effect == A.purepower:
         return 8192
     if effect == A.guts or effect == A.marvelscale:
         return wp.where(ill, 6144, 0)
+    if effect == A.flowergift and b[0].gen > 4 and base_number(b, i, s) != 421:
+        return 0
     if effect == A.flowergift or effect == A.solarpower:
         return wp.where(weather(b, i) == V.sunnyday, 6144, 0)
+    if effect == A.slowstart and b[0].gen > 4:
+        return wp.where(b[0].ability_data[s, i] > 0, 2048, 0)
     if effect == A.slowstart:
         return wp.where(event == EV.ModifyAtk and b[0].ability_data[s, i] > 0 and by_effect != 0 and mv(b, i, C.row) >= 0, 2048, 0)
     if effect == I.thickclub:
@@ -379,7 +414,7 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
     """The events that multiply a stat, a base power or the damage and cause nothing else"""
     h = collect(b, i, event, target, source)
     own = mv(b, i, C.row)
-    if event == EV.BasePower and b[0].moving[i] != 0 and (own == M.brine or own == M.facade or own == M.solarbeam):
+    if event == EV.BasePower and b[0].moving[i] != 0 and mv(b, i, C.power_hook) != 0:
         # The move's own handler comes first in the list
         h = add_row(b, i, h, 0, ON, FX.move + own, target, b[0].speed[target, i])
         for j in range(h.n - 1, 0, -1):
@@ -403,16 +438,12 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
         factor = int(0)
         if event == EV.BasePower:
             if effect >= FX.move:
-                if effect == FX.move + M.brine:
-                    factor = wp.where(2 * hp(b, i, source) <= max_hp(b, i, source), 8192, 0)
-                elif effect == FX.move + M.facade:
-                    factor = wp.where(status(b, i, target) != 0 and status(b, i, target) != SLP, 8192, 0)
-                else:
-                    sky = weather(b, i)
-                    factor = wp.where(sky != 0 and sky != V.sunnyday, 2048, 0)
+                factor = own_power_factor(b, i, own, target, source)
             elif effect >= CB:
                 if effect == V.charge:
                     factor = wp.where(kind == b[0].electric, 8192, 0)
+                elif effect == V.mefirst:
+                    factor = 6144
                 elif effect == V.mudsport:
                     factor = wp.where(kind == b[0].electric, 2048, 0)
                 elif effect == V.watersport:
@@ -448,8 +479,18 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
         elif effect == V.sandstorm:
             if has_type(b, i, target, b[0].rock):
                 now = modify(now, 6144)
-        elif effect == V.tailwind:
+        elif effect == V.snowscape:
+            if has_type(b, i, target, b[0].ice):
+                now = modify(now, 6144)
+        elif effect == V.tailwind and b[0].gen == 4:
             now *= 2
+        elif effect == V.tailwind:
+            factor = 8192
+        elif effect == V.par and b[0].gen > 4:
+            now = modify(now, modifier)
+            modifier = 4096
+            if not has_ability(b, i, s, A.quickfeet):
+                now = now * wp.where(b[0].gen < 7, 25, 50) // 100
         elif effect == V.beatup:
             modifier = 4096
             if event == EV.ModifyAtk:
@@ -457,7 +498,7 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
             else:
                 now = b[0].species_table[b[0].start_species[target, active(b, i, target), i], 5]
         else:
-            factor = attack_factor(b, i, event, effect, s, int(source >= 0))
+            factor = attack_factor(b, i, event, effect, s, int(source >= 0), kind)
             if event == EV.ModifySpe and effect == V.par and factor == 0:
                 continue
         if factor != 0:
@@ -476,7 +517,8 @@ def beat_up_attack(b: Batch, i: int, s: int) -> int:
         if (mv(b, i, C.allies) >> slot) & 1:
             left -= 1
             if left == 0:
-                write(b, i, T.beat_up, ref(b, i, s), 0, 16 * s + slot, 0, 0)
+                if b[0].gen == 4:
+                    write(b, i, T.beat_up, ref(b, i, s), 0, 16 * s + slot, 0, 0)
                 return b[0].species_table[b[0].start_species[s, slot, i], 4]
     return 0
 
@@ -493,7 +535,7 @@ def action_speed(b: Batch, i: int, s: int) -> int:
     """``getActionSpeed``"""
     speed = speed_stat(b, i, s)
     if has(b, i, 0, V.trickroom):
-        return -speed
+        return wp.where(b[0].gen == 4, -speed, 10000 - speed)
     return speed
 
 
@@ -567,7 +609,7 @@ def move_immune(b: Batch, i: int, s: int, kind: int, ignores: int) -> bool:
     """``runImmunity`` for a move of type ``kind``. ``ignores`` is the move's ``ignoreImmunity`` (2: Scrappy)."""
     if ignores == 1 or kind == b[0].no_type:
         return False
-    if fainted(b, i, s) and not (ignores == 2 and (kind == b[0].normal or kind == b[0].fighting)):
+    if b[0].gen == 4 and fainted(b, i, s) and not (ignores == 2 and (kind == b[0].normal or kind == b[0].fighting)):
         return True
     if ignores == 2 and (kind == b[0].normal or kind == b[0].fighting):
         return False
@@ -583,4 +625,7 @@ def move_immune(b: Batch, i: int, s: int, kind: int, ignores: int) -> bool:
 @wp.func
 def effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
     """``runEffectiveness``: how many times the damage doubles"""
+    if b[0].gen > 4 and kind == b[0].ground and has_type(b, i, s, b[0].flying) and has_item(b, i, s, I.ironball):
+        if not has(b, i, s, V.ingrain) and not has(b, i, 0, V.gravity):
+            return 0
     return b[0].effect[kind, type_of(b, i, s, 0)] + b[0].effect[kind, type_of(b, i, s, 1)]

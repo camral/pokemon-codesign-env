@@ -24,10 +24,13 @@ function handlers(object, prefix = '') {
 	});
 }
 
-/** The event callbacks an effect has. An `on...` key that is set to undefined switches an inherited callback off. */
+/** The event callbacks an effect has. An `on...` key that is set to undefined switches an inherited callback off.
+ * From Gen 5 an ability or item with `onStart` and no switch-in callback starts at a switch-in, in the order its `onSwitchIn...` keys give. */
 function hooks(effect) {
-	return Object.fromEntries(Object.keys(effect).filter(key => /^on[A-Z]/.test(key) && !/(Order|Priority)$/.test(key) && effect[key] !== undefined)
-		.map(key => [key, ['Order', 'Priority', 'SubOrder'].map(part => effect[key + part] || 0)]));
+	const keys = Object.keys(effect).filter(key => /^on[A-Z]/.test(key) && !/(Order|Priority)$/.test(key) && effect[key] !== undefined);
+	const starts = gen > 4 && ['Ability', 'Item'].includes(effect.effectType) && keys.includes('onStart');
+	if (starts && !keys.includes('onSwitchIn') && !keys.includes('onAnySwitchIn')) keys.push('onSwitchIn');
+	return Object.fromEntries(keys.map(key => [key, ['Order', 'Priority', 'SubOrder'].map(part => effect[key + part] || 0)]));
 }
 
 /** Where an effect stands at the end of a turn: [order, priority, subOrder,
@@ -142,6 +145,9 @@ for (const item of dex.items.all().filter(real)) {
 		fling: item.fling && { ...item.fling, effect: item.fling.effect ? String(item.fling.effect)
                         : undefined }, residual: residual(item), hooks: hooks(item) };
 }
+/** The number of the species that an item cannot be taken from, -1 if nobody loses it */
+const keeper = item => (item.onTakeItem === false ? -1 : gen > 4 ? Number((String(item.onTakeItem || '').match(/num === (\d+)/) || [])[1] || 0) : 0);
+for (const id of Object.keys(items)) items[id].keeper = keeper(dex.items.get(id));
 const conditions = {};
 const named = [...Object.keys(dex.data.Conditions), ...['Moves', 'Items', 'Abilities'].flatMap(kind =>
 	Object.keys(dex.data[kind]).filter(id => dex.data[kind][id].condition && real(dex[kind.toLowerCase()].get(id))))];

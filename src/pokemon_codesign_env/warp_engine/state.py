@@ -305,15 +305,17 @@ def set_data(b: Batch, i: int, s: int, condition: int, value: int):
 @wp.func
 def ignores_ability(b: Batch, i: int, s: int) -> bool:
     """``ignoringAbility``"""
-    ability = b[0].ability[s, i]
-    return b[0].ability_table[ability, AC.cantsuppress] == 0 and has(b, i, s, V.gastroacid)
+    if b[0].gen > 4 and b[0].in_play[s, i] == 0:
+        return True
+    return b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] == 0 and has(b, i, s, V.gastroacid)
 
 
 @wp.func
 def suppressed(b: Batch, i: int, s: int, ability: int) -> bool:
     """Whether the move in use ignores this ability (Mold Breaker)."""
-    return b[0].ability_table[ability, AC.breakable] != 0 and b[0].moving[i] != 0 and b[0].mv[C.ignore_ability,
-            i] != 0 and b[0].in_play[b[0].user[i], i] != 0
+    if b[0].ability_table[ability, AC.breakable] == 0 or b[0].moving[i] == 0 or b[0].mv[C.ignore_ability, i] == 0:
+        return False
+    return b[0].in_play[b[0].user[i], i] != 0 and (b[0].user[i] != s or b[0].gen < 8)
 
 
 @wp.func
@@ -324,12 +326,30 @@ def has_ability(b: Batch, i: int, s: int, ability: int) -> bool:
 @wp.func
 def ignores_item(b: Batch, i: int, s: int) -> bool:
     """``ignoringItem``"""
+    if b[0].gen > 4 and b[0].in_play[s, i] == 0:
+        return True
     return has(b, i, s, V.embargo) or (b[0].item_table[held(b, i, s), IC.ignores_klutz] == 0 and has_ability(b, i, s, A.klutz))
 
 
 @wp.func
 def has_item(b: Batch, i: int, s: int, item: int) -> bool:
     return held(b, i, s) == item and not ignores_item(b, i, s)
+
+
+@wp.func
+def base_number(b: Batch, i: int, s: int) -> int:
+    """``baseSpecies.num`` of the active Pokemon, whatever it turned into"""
+    return b[0].species_table[b[0].species[s, active(b, i, s), i], 0]
+
+
+@wp.func
+def keeps_item(b: Batch, i: int, item: int, s: int, source: int) -> bool:
+    """The item's own ``TakeItem``: some stay with their species, and Mail comes off only by force"""
+    if item == I.mail:
+        row = b[0].mv[C.row, i]
+        return b[0].moving[i] == 0 or not (row == M.knockoff or row == M.thief or row == M.covet)
+    keeper = b[0].item_table[item, IC.keeper]
+    return keeper < 0 or (keeper > 0 and (keeper == base_number(b, i, s) or keeper == base_number(b, i, source)))
 
 
 @wp.func
@@ -355,10 +375,17 @@ def weather(b: Batch, i: int) -> int:
 
 
 @wp.func
+def is_weather(effect: int) -> bool:
+    return effect >= V.raindance and effect < FX.confused
+
+
+@wp.func
 def type_of(b: Batch, i: int, s: int, k: int) -> int:
     """``getTypes``: Roost takes Flying away."""
     kind = b[0].types[s, k, i]
     if kind == b[0].flying and has(b, i, s, V.roost):
+        if b[0].gen > 4 and k == 0 and b[0].types[s, 1, i] == b[0].no_type:
+            return b[0].normal
         return b[0].no_type
     return kind
 
@@ -371,7 +398,10 @@ def has_type(b: Batch, i: int, s: int, kind: int) -> bool:
 @wp.func
 def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
     """``setType``"""
-    if has_ability(b, i, s, A.multitype):
+    if b[0].gen == 4 and has_ability(b, i, s, A.multitype):
+        return False
+    number = b[0].species_table[b[0].forme[s, i], 0]
+    if b[0].gen > 4 and (number == 493 or number == 773):  # Arceus, Silvally
         return False
     b[0].types[s, 0, i] = kind
     b[0].types[s, 1, i] = b[0].no_type

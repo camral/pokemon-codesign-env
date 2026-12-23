@@ -166,7 +166,7 @@ def prepare_fling(b: Batch, i: int, u: int) -> int:
     item = held(b, i, u)
     if has(b, i, u, V.embargo) or item == 0:
         return FALSE
-    if not own_take(b, i, item) or b[0].item_table[item, IC.fling_power] == 0:
+    if keeps_item(b, i, item, u, u) or b[0].item_table[item, IC.fling_power] == 0:
         return FALSE
     set_mv(b, i, C.power, b[0].item_table[item, IC.fling_power])
     if b[0].item_table[item, IC.berry] != 0 or item == I.mentalherb or item == I.whiteherb:

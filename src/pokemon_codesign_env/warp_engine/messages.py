@@ -56,8 +56,10 @@ TEXT = dict(
     used="|-enditem|{who}|{what}", eaten="|-enditem|{who}|{what}|[eat]", weakened="|-enditem|{who}|{what}|[weaken]",
     lost="|-enditem|{who}|{what}{from_}{of_}", lost_silent="|-enditem|{who}|{what}|[silent]{from_}{of_}",
     stolen="|-enditem|{who}|{what}|[from] stealeat|[move] {move}|[of] {other}", got="|-item|{who}|{what}{from_}{of_}",
+    warned="|-activate|{who}|{full}|{move}|[of] {other}", frisked="|-item|{who}|{what}|[from] ability: Frisk|[of] {other}",
     frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}",
     forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}")
+MODERN = dict(protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
 KINDS = list(TEXT)
 STILL, MISSED, NO_TARGET = 1, 2, 3  # what can be added to the line of a move
@@ -68,8 +70,9 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "In Gen 4, Intimidate does not activate if every target has a Substitute (or the Substitute was just broken by U-turn).",
          "In Gens 3-4, Knock Off only makes the target's item unusable; it cannot obtain a new item.",
          "{what} did not hit because the target is fainted.",
-         "In Gen 8+, Future attacks will never resolve when used on the 255th turn or later.")
-HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow"))})
+         "In Gen 8+, Future attacks will never resolve when used on the 255th turn or later.",
+         "In Gen 7, Stockpile keeps track of how many times it successfully altered each stat individually.")
+HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
@@ -110,6 +113,7 @@ class Script:
 
     def __init__(self, tables: Tables, facts, players=("Player 1", "Player 2")):
         self.tables, self.facts, self.max_hp, self.players = tables, facts, facts[..., 3], players
+        self.text = TEXT if tables.gen == 4 else TEXT | MODERN
         self.types, self.species = list(tables.type_id), [tables.species.get(name) for name in SPECIES]
         self.names = [[self.species[mon[0]]["baseSpecies"] for mon in team] for team in facts]
 
@@ -119,7 +123,7 @@ class Script:
 
     def line(self, kind, who, what, other, value, hp, status, cause) -> str:
         fields = _Fields(self, KINDS[kind], who, what, other, value, hp, status, cause)
-        return TEXT[KINDS[kind]].format_map(fields)
+        return self.text[KINDS[kind]].format_map(fields)
 
 
 class _Fields(dict):
@@ -232,7 +236,9 @@ class _Fields(dict):
     def get_given(self):
         """The cause of a status, which Showdown names only for some"""
         cause, new = self.reason_, _STATUS[self.ill]
-        if new == "slp":
+        if self.tables.gen > 4 and cause == A.synchronize:
+            return ""
+        if new == "slp" and (self.tables.gen == 4 or cause >= MOVE_EFFECT):
             return self.get_from() if cause >= MOVE_EFFECT else ""
         if 0 < cause < ITEM_BASE:
             return self.get_from() + self.get_of()

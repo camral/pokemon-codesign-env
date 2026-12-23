@@ -11,6 +11,8 @@ from poke_env.data import GenData
 from poke_env.player import SimpleHeuristicsPlayer
 
 from .engine import SKIP
+from .league import _copy_team, _face_first, _next_battle, blank
+from .random_teams import RandomTeams
 from .state import MOVES, TEAM, Batch, locked_move
 from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, STATS, Tables
 from .turn import NO_ACTION, WAIT, legal, usable
@@ -531,27 +533,63 @@ def rules_of(t: Tables, encoder, device) -> Rules:
     return r
 
 
+@wp.kernel
+def _new_battle(fresh: wp.array(dtype=bool), pending: wp.array2d(dtype=int), value: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    if fresh[i]:
+        pending[0, i] = NO_ACTION
+        pending[1, i] = NO_ACTION
+        value[i] = wp.float64(0.0)
+
+
 class Match:
-    """An engine's battles played as the environments play them: the agent is side 0 and acts through ``SinglesEnv``'s actions, a policy is side 1."""
+    """An engine's battles played as the environments play them: the agent is side 0 and acts through ``SinglesEnv``'s actions, a policy is side 1.
 
-    def __init__(self, engine, encoder, opponent: str, seeds: np.ndarray):
-        self.engine, self.policy, lanes, device = engine, OPPONENTS[opponent], engine.lanes, engine.device
-        self.agent, self.opponent, self.rules = Observer(engine, encoder, 0), Observer(engine, encoder, 1), rules_of(engine.tables, encoder, device)
-        self.seeds, self.ticks = wp.array(np.asarray(seeds, np.int32), dtype=int, device=device), wp.zeros(lanes, dtype=int, device=device)
-        self.pending = wp.full((2, lanes), NO_ACTION, dtype=int, device=device)
-        self.chosen = wp.full((2, lanes), SKIP, dtype=int, device=device)
+    An episode is one battle against a new random team, or with ``trainers`` (their teams) a League: one battle after another until a loss, and
+    with ``hard`` each starts as the one before ended. A lane whose battle ended starts the next one in the same step."""
+
+    def __init__(self, engine, encoder, opponent: str, seeds: np.ndarray, trainers: list | None = None, hard: bool = False):
+        self.engine, self.policy, self.hard, lanes, device = engine, OPPONENTS[opponent], hard, engine.lanes, engine.device
+        streams = [np.random.SeedSequence(int(seed)).generate_state(5) for seed in seeds]  # the choices' stream, then the team generator's
+        self.seeds = wp.array(np.array([stream[0] >> 1 for stream in streams]), dtype=int, device=device)
+        self.ticks, self.trainer = (wp.zeros(lanes, dtype=int, device=device) for _ in range(2))
+        self.pending, self.chosen = (wp.full((2, lanes), start, dtype=int, device=device) for start in (NO_ACTION, SKIP))
         self.value, self.reward = (wp.zeros(lanes, dtype=wp.float64, device=device) for _ in range(2))
-        self.terminated, self.truncated = (wp.zeros(lanes, dtype=bool, device=device) for _ in range(2))
+        self.terminated, self.truncated, self.done = (wp.zeros(lanes, dtype=bool, device=device) for _ in range(3))
+        self.fresh = wp.ones(lanes, dtype=bool, device=device)
+        self.sheets, self.spare = blank(engine), blank(engine)
+        wp.launch(_copy_team, dim=lanes, inputs=[engine._batch, 0, self.sheets, 0], device=device)
+        self.last = len(trainers) - 1 if trainers else -1
+        self.trainers = blank(engine, trainers) if trainers else self.spare
+        self.teams = None if trainers else RandomTeams(engine, np.array([stream[1:] & 0xFFFF for stream in streams]))
+        if trainers:
+            wp.launch(_face_first, dim=lanes, inputs=[self.trainers, engine._batch], device=device)
+        else:
+            self.teams.fill(1)
+        engine.reset()
+        self.agent, self.opponent, self.rules = Observer(engine, encoder, 0), Observer(engine, encoder, 1), rules_of(engine.tables, encoder, device)
 
-    def pay(self):
-        wp.launch(_pay, dim=self.engine.lanes, device=self.engine.device,
-                  inputs=[self.agent._views, self.engine._batch, self.value, self.reward, self.terminated, self.truncated])
-
-    def step(self, actions: wp.array):
-        wp.launch(_act, dim=self.engine.lanes, device=self.engine.device,
-                  inputs=[self.agent._views, self.opponent._views, self.engine._batch, self.rules, self.policy, self.seeds, self.ticks, actions,
+    def play(self, actions: wp.array):
+        """One step of the environment: ``reward``, ``terminated`` and ``truncated`` of the battles, before any restarts"""
+        engine = self.engine
+        wp.launch(_act, dim=engine.lanes, device=engine.device,
+                  inputs=[self.agent._views, self.opponent._views, engine._batch, self.rules, self.policy, self.seeds, self.ticks, actions,
                           self.pending, self.chosen])
-        self.engine.step(self.chosen)
+        engine.step(self.chosen)
         self.agent.follow()
         self.opponent.follow()
-        self.pay()
+        wp.launch(_pay, dim=engine.lanes, device=engine.device,
+                  inputs=[self.agent._views, engine._batch, self.value, self.reward, self.terminated, self.truncated])
+
+    def restart(self):
+        """Start the next battle where one ended. ``done`` tells where the episode ended with it."""
+        engine = self.engine
+        wp.launch(_next_battle, dim=engine.lanes, device=engine.device,
+                  inputs=[self.agent._views, engine._batch, self.sheets, self.spare, self.trainers, self.last, self.hard, self.terminated,
+                          self.truncated, self.trainer, self.fresh, self.done])
+        if self.teams:
+            self.teams.fill(1, self.fresh)
+        engine.reset(self.fresh)
+        wp.launch(_new_battle, dim=engine.lanes, inputs=[self.fresh, self.pending, self.value], device=engine.device)
+        self.agent.follow(self.fresh)
+        self.opponent.follow(self.fresh)

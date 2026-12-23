@@ -161,14 +161,10 @@ class LeagueTeam(Teambuilder):
         )
         self._packed_team = None
 
-    def yield_team(self) -> str:
-        cache_key = (self.league.generation, self.trainer.name, self.battle_format)
-        if cache_key in LEAGUE_TEAM_CACHE:
-            return LEAGUE_TEAM_CACHE[cache_key]
-        with LEAGUE_TEAM_CACHE_LOCK:
-            if cache_key in LEAGUE_TEAM_CACHE:
-                return LEAGUE_TEAM_CACHE[cache_key]
-            team = [
+    def pack(self) -> str:
+        """The trainer's team in Showdown's packed format, not validated"""
+        return self.join_team(
+            [
                 TeambuilderPokemon(
                     species=pokemon.species,
                     item=pokemon.item,
@@ -184,7 +180,16 @@ class LeagueTeam(Teambuilder):
                 )
                 for pokemon in self.trainer.team
             ]
-            self._packed_team = self.join_team(team)
+        )
+
+    def yield_team(self) -> str:
+        cache_key = (self.league.generation, self.trainer.name, self.battle_format)
+        if cache_key in LEAGUE_TEAM_CACHE:
+            return LEAGUE_TEAM_CACHE[cache_key]
+        with LEAGUE_TEAM_CACHE_LOCK:
+            if cache_key in LEAGUE_TEAM_CACHE:
+                return LEAGUE_TEAM_CACHE[cache_key]
+            self._packed_team = self.pack()
             validate_team(self.battle_format, self._packed_team, self.showdown_path)
             LEAGUE_TEAM_CACHE[cache_key] = self._packed_team
         return self._packed_team
@@ -252,6 +257,7 @@ def _snapshot_team(battle, team_order) -> tuple[LeaguePokemonState, ...]:
     states = []
     for identifier, moves in team_order:
         pokemon = battle.team[identifier]
+        own_moves = pokemon._moves._base_moves  # `base_moves` holds the copied moves of a transformed Pokemon
         status = None
         if not pokemon.fainted and pokemon.status is not None:
             status = pokemon.status.name.lower()
@@ -262,7 +268,7 @@ def _snapshot_team(battle, team_order) -> tuple[LeaguePokemonState, ...]:
             LeaguePokemonState(
                 hp=pokemon.current_hp,
                 status=status,
-                move_pp=tuple(pokemon.base_moves[move].current_pp for move in moves),
+                move_pp=tuple(own_moves[move].current_pp for move in moves),
                 item=item,
             )
         )

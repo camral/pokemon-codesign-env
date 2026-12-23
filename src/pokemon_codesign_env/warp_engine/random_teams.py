@@ -684,11 +684,14 @@ def random_set(g: Gen, b: Batch, i: int, s: int, slot: int, mon: int, team: Team
         b[0].start_moves[s, slot, k, i] = -1
         if k < size:
             b[0].start_moves[s, slot, k, i] = g[0].move[g[0].moves[k, i], F.row]
+        b[0].start_pp[s, slot, k, i] = -1
+    b[0].start_hp[s, slot, i] = -1
+    b[0].start_status[s, slot, i] = 0
     b[0].start_species[s, slot, i] = species
     b[0].start_item[s, slot, i] = item
     b[0].start_ability[s, slot, i] = ability
     b[0].level[s, slot, i] = level
-    b[0].gender[s, slot, i] = g[0].mon[mon, N.gender]
+    b[0].start_gender[s, slot, i] = g[0].mon[mon, N.gender]
     b[0].happiness[s, slot, i] = 255
     b[0].raised[s, slot, i] = 0
     b[0].lowered[s, slot, i] = 0
@@ -765,9 +768,6 @@ def random_team(g: Gen, b: Batch, i: int, s: int):
     if size < TEAM:
         g[0].failed[i] = 1
     b[0].size[s, i] = size
-    for slot in range(size):  # Showdown draws these when the battle starts
-        if b[0].gender[s, slot, i] < 0:
-            b[0].gender[s, slot, i] = 1 + random(g, i, 2)
 
 
 @wp.kernel

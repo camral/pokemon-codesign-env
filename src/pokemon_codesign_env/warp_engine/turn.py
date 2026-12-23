@@ -945,14 +945,21 @@ def choose(b: Batch, i: int, first: int, second: int):
 def start_battle(b: Batch, i: int):
     """``start``: full health, then both leads enter."""
     for s in range(2):
+        for slot in range(b[0].size[s, i]):
+            b[0].gender[s, slot, i] = b[0].start_gender[s, slot, i]
+            if b[0].start_gender[s, slot, i] < 0:
+                b[0].gender[s, slot, i] = 1 + roll(b, i, 2)
+    for s in range(2):
         for slot in range(TEAM):
             b[0].species[s, slot, i] = b[0].start_species[s, slot, i]
             b[0].item[s, slot, i] = b[0].start_item[s, slot, i]
             b[0].base_ability[s, slot, i] = b[0].start_ability[s, slot, i]
             b[0].hp[s, slot, i] = b[0].max_hp[s, slot, i]
+            if b[0].start_hp[s, slot, i] >= 0:
+                b[0].hp[s, slot, i] = wp.min(b[0].start_hp[s, slot, i], b[0].max_hp[s, slot, i])
             b[0].status[s, slot, i] = 0
             b[0].status_time[s, slot, i] = 0
-            b[0].fainted[s, slot, i] = 0
+            b[0].fainted[s, slot, i] = int(slot < b[0].size[s, i] and b[0].hp[s, slot, i] == 0)
             b[0].knocked_off[s, slot, i] = 0
             b[0].order[s, slot, i] = slot
             for k in range(MOVES):
@@ -961,9 +968,13 @@ def start_battle(b: Batch, i: int):
                 b[0].pp[s, slot, k, i] = 0
                 if row >= 0:
                     b[0].pp[s, slot, k, i] = b[0].move[row, C.pp]
+                    if b[0].start_pp[s, slot, k, i] >= 0:
+                        b[0].pp[s, slot, k, i] = wp.min(b[0].start_pp[s, slot, k, i], b[0].move[row, C.pp])
         for c in range(b[0].on.shape[1]):
             b[0].on[s, c, i] = 0
         b[0].left[s, i] = b[0].size[s, i]
+        for slot in range(TEAM):
+            b[0].left[s, i] = b[0].left[s, i] - b[0].fainted[s, slot, i]
         b[0].request[s, i] = WAIT
         b[0].last_item[s, i] = 0
         b[0].in_play[s, i] = 0
@@ -987,6 +998,14 @@ def start_battle(b: Batch, i: int):
     b[0].mid_turn[i] = 1
     b[0].ended[i] = 0
     b[0].winner[i] = -1
+    for s in range(2):  # carried statuses begin anew before the leads enter
+        for slot in range(b[0].size[s, i]):
+            ill = b[0].start_status[s, slot, i]
+            if ill != 0 and b[0].fainted[s, slot, i] == 0:
+                b[0].status[s, slot, i] = ill
+                write(b, i, T.status, 16 * s + slot, 0, -1, 0, 0)
+                if ill == SLP:
+                    b[0].status_time[s, slot, i] = 2 + roll(b, i, 4)
     for s in range(2):
         clear_volatile(b, i, s, True, False)
         b[0].in_play[s, i] = 1

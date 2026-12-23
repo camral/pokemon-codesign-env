@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from gymnasium import spaces
-from poke_env.battle import Battle
+from poke_env.battle import Battle, Pokemon
 
 import pokemon_codesign_env.envs.pokemon_league_env as league_module
 from pokemon_codesign_env.configs import FormatConfig, TeamSearchConfig
@@ -227,3 +227,8 @@ def test_hard_mode_state_follows_the_team_sheet_and_reaches_showdown():
     assert first.startswith("|snorlax|") and first.endswith(",,pcg105k01k0g,,,")
     assert second.startswith("|gengar|") and second.endswith(",,pcg102sb0o,,,")
     assert league_module.CarriedTeam(carried).yield_team() == carried
+
+    order, magikarp = league_module._team_order(battle), Pokemon(gen=4, species="magikarp")
+    magikarp._add_move("splash")
+    battle.team["p1: Snorlax"].transform(magikarp)  # a battle can end while a Pokemon has the moves of another
+    assert league_module._snapshot_team(battle, order)[0].move_pp == (56, 16)

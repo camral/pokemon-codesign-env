@@ -17,7 +17,7 @@ STATS = ("atk", "def", "spa", "spd", "spe")
 BOOSTS = (*STATS, "accuracy", "evasion")
 STATUS = {"": 0, "brn": 1, "psn": 2, "tox": 3, "par": 4, "slp": 5, "frz": 6}
 CATEGORIES = {"Physical": 0, "Special": 1, "Status": 2}
-GENDERS = {"": 0, "N": 0, "M": 1, "F": 2}
+GENDERS = {"N": 0, "M": 1, "F": 2}  # an unset one is drawn when a battle starts
 MAX_SECONDARIES = 3  # King's Rock and Fling can add one to a move's own two
 
 # Conditions in kernel order. The statuses come first, in the order of STATUS.

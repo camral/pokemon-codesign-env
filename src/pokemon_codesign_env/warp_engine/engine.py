@@ -10,8 +10,8 @@ import warp as wp
 
 from .messages import ENDS, STARTS, Script
 from .rng import Seed
-from .state import MOVES, NUMBERS, STATE, TEAM, Batch, Battles
-from .tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATS, Tables
+from .state import MOVES, NUMBERS, STATE, TEAM, TEAMS, Batch, Battles
+from .tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATS, STATUS, Tables
 from .turn import MOVE, NO_ACTION, SWITCH, WAIT, choose, legal, start_battle  # noqa: F401
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
@@ -67,36 +67,39 @@ def _restart_ended(b: Batch, count: wp.array(dtype=int)):
 
 
 class Engine:
-    """A batch of battles. ``teams[lane][side]`` lists dicts of species, level, nature, ivs, evs and moves, and optionally ability, item, gender and
-    happiness (Showdown ids)."""
+    """A batch of battles. ``teams[lane][side]`` lists dicts of species, level, nature, ivs, evs and moves, and optionally ability, item, gender,
+    happiness (Showdown ids), and the hp, status and pp to start with. Fainted Pokemon come last."""
 
     def __init__(self, teams: list, seeds: np.ndarray, gen: int = 4, device=None):
         self.tables, self.device, self.lanes = Tables(gen), wp.get_device(device), len(teams)
         t, b = self.tables, Battles()
         for name in ("effect", "immune", "condition_immune", "hook", "spec", "listed", "kinds", "duration", "no_copy", "species_table",
                      "species_stats", "residual", "plate_forme", "metronome_pool"):
-            setattr(b, name, self._array(getattr(t, name)))
-        b.move, b.ability_table, b.item_table = self._array(t.moves), self._array(t.ability), self._array(t.item)
-        b.announced = self._array([(name in STARTS) + 2 * (name in ENDS) for name in CONDITIONS])
+            setattr(b, name, self.array(getattr(t, name)))
+        b.move, b.ability_table, b.item_table = self.array(t.moves), self.array(t.ability), self.array(t.item)
+        b.announced = self.array([(name in STARTS) + 2 * (name in ENDS) for name in CONDITIONS])
         for name in NUMBERS:
             setattr(b, name, t.no_type if name == "no_type" else t.type_id[name.capitalize()])
-        for name, value in self._team_arrays(teams).items():
-            setattr(b, name, self._array(value))
+        self.sheet_names = tuple(TEAMS)
+        for name, value in self.team_arrays(teams).items():
+            setattr(b, name, self.array(value))
         for name, shape in STATE.items():
             setattr(b, name, wp.zeros((*shape, self.lanes), dtype=int, device=self.device))
         b.seed = wp.array(np.asarray(seeds, dtype=np.uint32), dtype=Seed, device=self.device)
         self.teams, self.battles, self._batch = teams, b, wp.array([b], dtype=Battles, device=self.device)
         self.reset()
 
-    def _array(self, value):
+    def array(self, value):
         return wp.array(np.ascontiguousarray(value), dtype=int, device=self.device)
 
-    def _team_arrays(self, teams) -> dict[str, np.ndarray]:
-        t, shape = self.tables, (self.lanes, 2, TEAM)
-        out = {name: np.zeros(shape, np.int32) for name in ("level", "max_hp", "gender", "happiness", "hidden_type", "hidden_power", "start_ability",
-                                                            "raised", "lowered", "start_species", "start_item")}
-        out |= dict(size=np.zeros((self.lanes, 2), np.int32), spread=np.zeros((*shape, len(STATS)), np.int32),
-                    start_moves=np.full((*shape, MOVES), -1, np.int32))
+    def team_arrays(self, teams) -> dict[str, np.ndarray]:
+        t, count = self.tables, len(teams)
+        shape = (count, 2, TEAM)
+        out = {name: np.zeros(shape, np.int32) for name in ("level", "max_hp", "start_gender", "happiness", "hidden_type", "hidden_power",
+                                                            "start_ability", "raised", "lowered", "start_species", "start_item")}
+        out |= dict(size=np.zeros((count, 2), np.int32), spread=np.zeros((*shape, len(STATS)), np.int32),
+                    start_moves=np.full((*shape, MOVES), -1, np.int32), start_pp=np.full((*shape, MOVES), -1, np.int32),
+                    start_hp=np.full(shape, -1, np.int32), start_status=np.zeros(shape, np.int32))
         for lane, sides in enumerate(teams):
             for s, team in enumerate(sides):
                 out["size"][lane, s] = len(team)
@@ -105,7 +108,8 @@ class Engine:
                     species = t.species[mon["species"]]
                     plus, minus = t.natures[mon["nature"]]
                     kind, power = t.hidden_power(mon["ivs"])
-                    row = dict(level=mon["level"], max_hp=t.stats(mon)[0], gender=GENDERS[species["gender"] or mon.get("gender", "")],
+                    row = dict(level=mon["level"], max_hp=t.stats(mon)[0], 
+                               start_gender=GENDERS.get(mon.get("gender") or species["gender"], -1),
                                happiness=mon.get("happiness", 255), hidden_type=t.type_id[kind],
                                hidden_power=power, start_ability=ABILITY_IDS[mon.get("ability")
                                        or "noability"], raised=STATS.index(plus) + 1 if plus != minus else 0,
@@ -115,11 +119,15 @@ class Engine:
                         out[name][at] = value
                     out["spread"][at] = [mon["ivs"][stat] + mon["evs"][stat] // 4 for stat in STATS]
                     out["start_moves"][at][:len(mon["moves"])] = [MOVE_IDS[name] for name in mon["moves"]]
+                    out["start_hp"][at], out["start_status"][at] = mon.get("hp", -1), STATUS[mon.get("status", "")]
+                    out["start_pp"][at][:len(mon["moves"])] = mon.get("pp", -1)
         return {name: np.moveaxis(value, 0, -1) for name, value in out.items()}
 
     def reset(self, mask=None):
+        """Start the battles of ``mask``, or all, with the teams in place"""
         mask = np.ones(self.lanes, dtype=bool) if mask is None else mask
-        wp.launch(_start, dim=self.lanes, inputs=[self._batch, wp.array(mask, dtype=bool, device=self.device)], device=self.device)
+        mask = mask if isinstance(mask, wp.array) else wp.array(mask, dtype=bool, device=self.device)
+        wp.launch(_start, dim=self.lanes, inputs=[self._batch, mask], device=self.device)
 
     def step(self, actions: wp.array):
         """Play ``actions[side, lane]`` until each battle asks for another choice or ends. A battle with SKIP waits."""

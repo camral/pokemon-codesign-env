@@ -23,14 +23,18 @@ from poke_env.player.battle_order import SingleBattleOrder  # noqa: E402
 
 from pokemon_codesign_env.configs import FormatConfig  # noqa: E402
 from pokemon_codesign_env.envs.base import HumanVisibleSinglesEnv  # noqa: E402
+from pokemon_codesign_env.envs.pokemon_league_env import LEAGUE_STATE_PREFIX, STATUS_CODES, LeagueTeam  # noqa: E402
+from pokemon_codesign_env.envs.pokemon_league_env import _snapshot_team, get_pokemon_league  # noqa: E402
 from pokemon_codesign_env.observations import HumanVisibleBattleEncoder  # noqa: E402
 from pokemon_codesign_env.protocol import Gen4ProtocolAdapter  # noqa: E402
 from pokemon_codesign_env.spaces import species_are_trackable  # noqa: E402
-from pokemon_codesign_env.warp_engine import play  # noqa: E402
+from pokemon_codesign_env.warp_engine import league, play  # noqa: E402
 from pokemon_codesign_env.warp_engine.random_teams import RandomTeams  # noqa: E402
+from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
+from pokemon_codesign_env.warp_engine.turn import WAIT  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, ITEM_IDS, MOVE_IDS, STATUS, Tables  # noqa: E402
 from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,19 +48,37 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
     """Any species, move, ability and item. Few levels and spreads, so that speed ties are common."""
     def pick():
         item = rng.choice(pools["item"]) if rng.random() < 0.8 else ""
-        return dict(species=rng.choice(pools["species"]), level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
+        name = rng.choice(pools["species"])
+        return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
                     moves=rng.sample(pools["move"], rng.randint(1, 4)),
-                    ability=rng.choice(pools["ability"]), item=item, gender=rng.choice("MF"), happiness=rng.choice([255, 255, 0, 100]),
+                    ability=rng.choice(pools["ability"]), item=item, happiness=rng.choice([255, 255, 0, 100]),
+                    gender=tables.species[name]["gender"] or rng.choice(["M", "F", ""]),
                     ivs={stat: rng.choice([0, 31, rng.randrange(32)]) for stat in STATS}, evs={stat: rng.choice([0, 0, 85, 252]) for stat in STATS})
     return [pick() for _ in range(rng.randint(1, 6))]
+
+
+def carry_over(rng: random.Random, team: list[dict], tables: Tables) -> list[dict]:
+    """Give a team what is left of it after a battle, as a hard League does"""
+    for mon in team:
+        most = tables.stats(mon)[0]
+        mon["hp"], mon["status"] = rng.choice([0, most, rng.randint(1, most)]), rng.choice(["", *STATUS])
+        mon["pp"] = [rng.randint(0, int(tables.moves[MOVE_IDS[name], COLUMN["pp"]])) for name in mon["moves"]]
+        if mon["hp"] == 0:
+            mon["status"] = ""
+    if not any(mon["hp"] for mon in team):
+        team[0]["hp"] = 1
+    return sorted(team, key=lambda mon: mon["hp"] == 0)
 
 
 def packed(team: list[dict], tables: Tables) -> str:
     def one(mon):
         spread = [",".join(str(mon[key][stat]) for stat in STATS) for key in ("evs", "ivs")]
-        gender = tables.species[mon["species"]].get("gender") or mon["gender"]  # an unset gender would take a draw before the battle starts
-        return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], gender, spread[1], "",
-                         str(mon["level"]), str(mon["happiness"])])
+        return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"],
+                         spread[1], "", str(mon["level"]), str(mon["happiness"]) + (f",,{state(mon)},,," if "hp" in mon else "")])
+
+    def state(mon):
+        digits = lambda value, size: np.base_repr(value, 36).lower().zfill(size)  # noqa: E731
+        return LEAGUE_STATE_PREFIX + digits(mon["hp"], 3) + STATUS_CODES[mon["status"] or None] + "".join(digits(pp, 2) for pp in mon["pp"])
     return "]".join(map(one, team))
 
 
@@ -69,8 +91,8 @@ def random_battle_teams(seeds: list[str]) -> list[list[dict]]:
     done = subprocess.run(["node", "-e", GENERATE], cwd=SHOWDOWN, input=json.dumps(seeds), capture_output=True, text=True, check=True)
     move = lambda name: "hiddenpower" if name.startswith("hiddenpower") else name  # noqa: E731
     return [[dict(species=to_id_str(mon["species"]), level=mon["level"], nature="serious", moves=[move(name) for name in mon["moves"]],
-                  ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"] or "MF"[k % 2], happiness=255,
-                  ivs=mon["ivs"], evs=mon["evs"]) for k, mon in enumerate(team)] for team in json.loads(done.stdout)]
+                  ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"], happiness=255,
+                  ivs=mon["ivs"], evs=mon["evs"]) for mon in team] for team in json.loads(done.stdout)]
 
 
 def play_in_showdown(records: list[dict]) -> list[dict]:
@@ -224,6 +246,12 @@ class PokeEnv:
             except AssertionError:  # poke-env cannot offer a Mimic learned by Sketch: the player never answers, and the Showdown backend times out
                 self.stuck = True
 
+    def carry(self, request: str, team: list[dict]):
+        """``PokemonLeagueEnv._with_carried_pp``"""
+        for mon, asked in zip(team, json.loads(request)["side"]["pokemon"]):
+            for name, pp in zip(asked["moves"], mon.get("pp", ())):
+                self.battle.team[asked["ident"]].base_moves[Move.retrieve_id(name)]._current_pp = pp
+
     def observation(self) -> dict[str, np.ndarray]:
         mask = np.array(SinglesEnv.get_action_mask(self.battle), dtype=np.int8)
         if not mask.any():
@@ -300,7 +328,9 @@ def compare_rewards(players: list, observers: list, results: list[dict], decisio
         out = [wp.zeros(len(results), dtype=kind, device=device) for kind in (wp.float64, bool, bool)]
         wp.launch(play._pay, dim=len(results), inputs=[observer._views, observer.engine._batch, value, *out], device=device)
         paid.append([x.numpy() for x in out])
-    for lane, _, side, player in followed(players, results, decision):
+    for lane, result, side, player in followed(players, results, decision):
+        if result["states"][decision]["ended"] and not player.battle.finished:
+            continue  # poke-env dropped the update that ends the battle (e.g. Anger Point's `atk|12`): the Showdown backend would hang here
         got = tuple(x[lane].item() for x in paid[side])
         expected = (rewards.calc_reward(player.battle), *rewards.calc_term_trunc(player.battle))
         if got != expected:
@@ -336,6 +366,7 @@ def action(choice: str | None) -> int:
 
 # Moves, abilities, items and species that act on each other, which battles with random ones seldom bring together
 POOLS = {
+    "carried over": {},
     "random battles": {},
     "random": {},
     "ties": dict(ties=True),  # everyone is equally fast: each order is drawn
@@ -419,13 +450,8 @@ def test_random_teams_match_showdown():
     generator = RandomTeams(engine, seeds)
     generator.fill(side=1)
     assert not generator.generator.failed.numpy().any()
-    genders = engine.battles.gender.numpy()[1]
-    fixed = np.array([[GENDERS[engine.tables.species[mon["species"]]["gender"]] if engine.tables.species[mon["species"]]["gender"] else -1
-                       for mon in team] for team in teams]).T
-    assert np.where(fixed < 0, (genders == 1) | (genders == 2), genders == fixed).all()
     for name in TEAMS:
-        if name != "gender":
-            assert (getattr(engine.battles, name).numpy()[1] == getattr(expected.battles, name).numpy()[1]).all(), name
+        assert (getattr(engine.battles, name).numpy()[1] == getattr(expected.battles, name).numpy()[1]).all(), name
 
 
 @needs_showdown
@@ -438,10 +464,13 @@ def test_battles_match_showdown(pool, encoder):
     if pool == "random battles":
         made = random_battle_teams([seed() for _ in range(2 * BATTLES)])
         teams = list(map(list, zip(made[::2], made[1::2])))
+    if pool == "carried over":
+        teams = [[carry_over(rng, pair[0], tables), pair[1]] for pair in teams]
     if "ties" in POOLS[pool]:
         for mon in (mon for pair in teams for team in pair for mon in team):
             mon.update({key: teams[0][0][0][key] for key in ("species", "level", "ivs", "evs", "nature")})
-    results = play_in_showdown([dict(id=i, format="gen4customgame", seed=seed(), policySeed=seed(), withRequests=True,
+    battle_format = "gen4pokemonleague" if pool == "carried over" else "gen4customgame"
+    results = play_in_showdown([dict(id=i, format=battle_format, seed=seed(), policySeed=seed(), withRequests=True,
                                      teams=[packed(team, tables) for team in pair])
                                 for i, pair in enumerate(teams)])
     assert not [result["error"] for result in results if "error" in result]
@@ -462,8 +491,10 @@ def test_battles_match_showdown(pool, encoder):
             for observer in observers:
                 observer.follow()
         problems = compare(engine, results, decision) + compare_lines(engine, results, decision)
-        for _, result, side, player in followed(players, results, decision):
+        for lane, result, side, player in followed(players, results, decision):
             player.update(result["told"][decision], result["requests"][decision][side])
+            if decision == 0:
+                player.carry(result["requests"][0][side], engine.teams[lane][side])
         problems += compare_views(players, observers, results, decision) + compare_orders(players, observers, results, decision, rules)
         if decision:
             problems += compare_rewards(players, observers, results, decision, values, rewards)
@@ -473,5 +504,112 @@ def test_battles_match_showdown(pool, encoder):
     everyone = [player for pair in players if pair for player in pair]
     print(f"{sum(clear)} of {len(clear)} battles compared with poke-env, {sum(player.stuck for player in everyone)} players stuck, "
           f"{sum(len(player.errors) for player in everyone)} updates cut short")
+    # What a hard League would carry into the next battle
+    wp.launch(league._carry_over, dim=BATTLES, inputs=[observers[0]._views, engine._batch, league.blank(engine)], device=engine.device)
+    carried, expected = [], []
+    for lane, result in enumerate(results):
+        if players[lane] is None or players[lane][0].stuck or not players[lane][0].battle.finished:
+            continue
+        order = [(mon["ident"], tuple(Move.retrieve_id(name) for name in mon["moves"]))
+                 for mon in json.loads(result["requests"][0][0])["side"]["pokemon"]]
+        states = _snapshot_team(players[lane][0].battle, order)
+        ranked = sorted(zip(teams[lane][0], states), key=lambda pair: pair[1].hp == 0)
+        expected.append([(mon["species"], mon["level"], state.item or "", state.hp, state.status or "", list(state.move_pp))
+                         for mon, state in ranked])
+        carried.append(lane)
+    sheets = {name: getattr(engine.battles, name).numpy()[0]
+              for name in ("start_species", "level", "start_item", "start_hp", "start_status", "start_pp")}
+    names = (list(tables.species), None, {0: "", **{k: name for name, k in ITEM_IDS.items()}}, None, list(STATUS), None)
+    for lane, want in zip(carried, expected):
+        got = [tuple(value[slot, ..., lane] if table is None else table[value[slot, lane]] for value, table in zip(sheets.values(), names))
+               for slot in range(len(want))]
+        got = [(*mon[:5], mon[5].tolist()[:len(other[5])]) for mon, other in zip(got, want)]
+        assert got == want, f"battle {lane} carries {got}, the League {want}"
     winners = [{"Player 1": 0, "Player 2": 1}.get(result["winner"], -1) for result in results]
     assert engine.battles.winner.numpy().tolist() == winners
+
+
+def play_episodes(match, first, steps: int, rng) -> list[dict]:
+    """Play random actions. ``first`` has the seeds of the first battles and their random teams. Returns each finished battle: its lane, the seeds
+    and sheets it began with, the choices, the end and the total reward."""
+    engine, lanes = match.engine, match.engine.lanes
+    b, finished, open_battles = engine.battles, [], [None] * lanes
+
+    def begin(lane, seeds, team_seeds):
+        carried = {name: getattr(b, name).numpy()[0, ..., lane] for name in ("start_species", "start_item", "start_hp", "start_status", "start_pp")}
+        open_battles[lane] = dict(lane=lane, seed=seeds[lane], team_seed=team_seeds[lane], carried=carried, trainer=int(match.trainer.numpy()[lane]),
+                                  choices=[], reward=0.0)
+    for lane in range(lanes):
+        begin(lane, *first)
+    for _ in range(steps):
+        mask = match.agent.encode()["action_mask"].numpy()
+        actions = [rng.choice(np.flatnonzero(row)) if rng.random() < 0.95 else rng.integers(len(row)) for row in mask]
+        requests = b.request.numpy()
+        match.play(wp.array(np.array(actions), dtype=int, device=engine.device))
+        chosen, reward, ended = match.chosen.numpy(), match.reward.numpy(), b.ended.numpy()
+        for lane, battle in enumerate(open_battles):
+            battle["reward"] += reward[lane]
+            if chosen[0, lane] != play.SKIP:
+                battle["choices"].append({f"p{s + 1}": f"move {x + 1}" if x < MOVES else f"switch {x - MOVES + 1}"
+                                          for s, x in enumerate(chosen[:, lane].tolist()) if requests[s, lane] != WAIT})
+        for lane in np.flatnonzero(ended):
+            terminated, hp = bool(match.terminated.numpy()[lane]), b.hp.numpy()[..., lane]
+            finished.append(open_battles[lane] | dict(winner=int(b.winner.numpy()[lane]), terminated=terminated, hp=hp))
+        seeds, team_seeds = b.seed.numpy(), match.teams.generator.seed.numpy() if match.teams else np.zeros((lanes, 4))
+        match.restart()
+        done = match.done.numpy()
+        for lane in np.flatnonzero(ended):
+            next(x for x in reversed(finished) if x["lane"] == lane)["done"] = bool(done[lane])
+            begin(lane, seeds, team_seeds)
+    assert not b.problem.numpy().any()
+    return finished
+
+
+@needs_showdown
+@pytest.mark.parametrize("opponent, hard", [("random", None), ("max_base_power", None), ("simple_heuristics", False), ("simple_heuristics", True)])
+def test_episodes_replay_in_showdown(opponent, hard, encoder):
+    """Whole episodes of the environment, with restarts and Leagues, are battles that Showdown plays to the same end"""
+    lanes, tables = 48, Tables(4)
+    rng = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0)))
+    seeds = [",".join(map(str, seed)) for seed in rng.integers(0, 65536, (lanes, 4)).tolist()]
+    teams, trainers = random_battle_teams(seeds), None
+    if hard is not None:
+        teams = [[mon | dict(level=100) for mon in team] for team in teams]  # strong enough to win some battles
+        trainers = [read_sheet(LeagueTeam(get_pokemon_league(4), trainer).pack(), tables) for trainer in get_pokemon_league(4).trainers]
+    engine, lane_seeds = Engine([[team, team] for team in teams], rng.integers(0, 65536, (lanes, 4))), rng.integers(0, 2 ** 31, lanes)
+    battle_seeds = engine.battles.seed.numpy()
+    match = play.Match(engine, encoder, opponent, lane_seeds, trainers, bool(hard))
+    team_seeds = [np.random.SeedSequence(int(seed)).generate_state(5)[1:] & 0xFFFF for seed in lane_seeds]
+    battles = play_episodes(match, (battle_seeds, team_seeds), 400, rng)
+    assert len(battles) >= lanes
+
+    foes = [trainers[x["trainer"]] for x in battles] if trainers else random_battle_teams([",".join(map(str, x["team_seed"])) for x in battles])
+    records, statuses = [], list(STATUS)
+    for k, (battle, foe) in enumerate(zip(battles, foes)):
+        own, sheet, carried = {mon["species"]: mon for mon in teams[battle["lane"]]}, [], battle["carried"]
+        for slot in range(len(own)):
+            mon = dict(own[list(tables.species)[carried["start_species"][slot]]])
+            if carried["start_hp"][slot] >= 0:
+                item = {0: "", **{number: name for name, number in ITEM_IDS.items()}}[carried["start_item"][slot]]
+                mon |= dict(hp=int(carried["start_hp"][slot]), status=statuses[carried["start_status"][slot]], item=item,
+                            pp=carried["start_pp"][slot][:len(mon["moves"])].tolist())
+            sheet.append(mon)
+        assert ("hp" in sheet[0]) == bool(hard and battle["trainer"])
+        records.append(dict(id=k, format="gen4pokemonleague", seed=",".join(map(str, battle["seed"])), choices=battle["choices"],
+                            teams=[packed(sheet, tables), packed(foe, tables)]))
+    results = play_in_showdown(records)
+    for battle, result in zip(battles, results):
+        assert "error" not in result, result["error"]
+        assert result["ended"] and battle["winner"] == {"Player 1": 0, "Player 2": 1}.get(result["winner"], -1)
+        value, sides = 0.0, result["states"][-1]["sides"]
+        for s, side in enumerate(sides):
+            hp = [mon["hp"] for mon in side["mons"]]
+            assert battle["hp"][s][:len(hp)].tolist() == hp
+            value += (1 - 2 * s) * sum(mon["hp"] / mon["maxhp"] - 2 * (mon["hp"] == 0) for mon in side["mons"])
+        value += {0: 10, 1: -10, -1: 0}[battle["winner"]]
+        assert battle["reward"] == pytest.approx(value, abs=1e-9)
+        left = [any(mon["hp"] for mon in side["mons"]) for side in sides]
+        assert battle["terminated"] == (left[0] != left[1])
+        assert battle["done"] == (not trainers or not battle["terminated"] or battle["winner"] != 0 or battle["trainer"] == len(trainers) - 1)
+    reached = [battle["trainer"] for battle in battles]
+    print(f"{opponent}, hard={hard}: {len(battles)} battles, {sum(x['done'] for x in battles)} episodes, trainers {np.bincount(reached)}")

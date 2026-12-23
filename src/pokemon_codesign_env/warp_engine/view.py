@@ -1038,10 +1038,25 @@ def begin(v: Views, b: Batch, i: int):
             switch_out(v, i, s, k)
 
 
+@wp.func(inline=False)
+def carried_pp(v: Views, b: Batch, i: int):
+    """The PP that the player's own team starts with, which no message tells: a hard League hands them to poke-env"""
+    me = v[0].me
+    for k in range(b[0].size[me, i]):
+        for slot in range(MOVES):
+            pp = b[0].start_pp[me, k, slot, i]
+            if pp >= 0:
+                for n in range(v[0].moves_known[me, k, i]):
+                    if v[0].key[me, k, n, i] == b[0].start_moves[me, k, slot, i]:
+                        v[0].pp[me, k, n, i] = pp
+
+
 @wp.kernel
-def _follow(v: Views, b: Batch, fresh: wp.array(dtype=bool)):
+def _follow(v: Views, b: Batch, fresh: wp.array(dtype=bool), started: bool):
     """Take in what the last step, or a new battle's start, told the player"""
     i = wp.tid()
+    if started and not fresh[i]:
+        return
     if fresh[i]:
         begin(v, b, i)
     if b[0].log_length[i] > 0:
@@ -1050,6 +1065,8 @@ def _follow(v: Views, b: Batch, fresh: wp.array(dtype=bool)):
         read(v, b, i)
         if b[0].ended[i] == 0:
             request(v, b, i)
+    if fresh[i]:
+        carried_pp(v, b, i)
 
 
 # The observation
@@ -1103,7 +1120,8 @@ def encode_mon(v: Views, b: Batch, i: int, s: int, k: int, place: int, categoric
     put(categorical, i, at[P.type_1], type_id_of(v, i, s, k, 1))
     put(categorical, i, at[P.gender], wp.where(met, v[0].r_gender_id[b[0].gender[s, k, i]], 0))
     if own:
-        put(continuous, i, at[P.stat], share(b[0].max_hp[s, k, i], 1000))
+        if b[0].start_hp[s, k, i] != 0:  # poke-env never learns the maximum HP of a Pokemon that a hard League starts fainted
+            put(continuous, i, at[P.stat], share(b[0].max_hp[s, k, i], 1000))
         for stat in range(5):
             put(continuous, i, after(at[P.stat], 1 + stat), share(v[0].stat[k, stat, i], 1000))
     elif not met:
@@ -1249,10 +1267,11 @@ class Observer:
         self.follow(np.ones(lanes, dtype=bool))
 
     def follow(self, fresh=None):
-        """Read what the engine's last step told the player. ``fresh`` marks the battles that began with it."""
+        """Read what the engine's last step told the player, or with ``fresh`` only the start of those battles"""
+        started = fresh is not None
         fresh = np.zeros(self.engine.lanes, dtype=bool) if fresh is None else fresh
         fresh = fresh if isinstance(fresh, wp.array) else wp.array(fresh, dtype=bool, device=self.engine.device)
-        wp.launch(_follow, dim=self.engine.lanes, inputs=[self._views, self.engine._batch, fresh], device=self.engine.device)
+        wp.launch(_follow, dim=self.engine.lanes, inputs=[self._views, self.engine._batch, fresh, started], device=self.engine.device)
 
     def encode(self) -> dict[str, wp.array]:
         out = [self.categorical, self.continuous, self.binary, self.action_mask]

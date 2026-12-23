@@ -118,6 +118,7 @@ class Tables:
     def __init__(self, gen: int):
         data = _load(gen)
         self.gen, self.species, self.natures, self.abilities, self.items = gen, data["species"], data["natures"], data["abilities"], data["items"]
+        self.random = data["random"]  # what the generator of random teams needs
         self.type_id = {name: k for k, name in enumerate(data["types"])}
         self.move_names = {name: move["name"] for name, move in data["moves"].items()}
         self.no_type = len(self.type_id)

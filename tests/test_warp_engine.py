@@ -16,6 +16,7 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from poke_env.battle import Battle, Move, Pokemon  # noqa: E402
+from poke_env.data import to_id_str  # noqa: E402
 from poke_env.environment import SinglesEnv  # noqa: E402
 from poke_env.player import MaxBasePowerPlayer, Player, SimpleHeuristicsPlayer  # noqa: E402
 from poke_env.player.battle_order import SingleBattleOrder  # noqa: E402
@@ -26,8 +27,10 @@ from pokemon_codesign_env.observations import HumanVisibleBattleEncoder  # noqa:
 from pokemon_codesign_env.protocol import Gen4ProtocolAdapter  # noqa: E402
 from pokemon_codesign_env.spaces import species_are_trackable  # noqa: E402
 from pokemon_codesign_env.warp_engine import play  # noqa: E402
+from pokemon_codesign_env.warp_engine.random_teams import RandomTeams  # noqa: E402
+from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, CONDITIONS, ITEM_IDS, MOVE_IDS, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATUS, Tables  # noqa: E402
 from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +58,19 @@ def packed(team: list[dict], tables: Tables) -> str:
         return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], gender, spread[1], "",
                          str(mon["level"]), str(mon["happiness"])])
     return "]".join(map(one, team))
+
+
+GENERATE = """const { Teams } = require("./dist/sim/teams"), seeds = JSON.parse(require("fs").readFileSync(0));
+process.stdout.write(JSON.stringify(seeds.map(seed => Teams.generate("gen4randombattle", { seed }))))"""
+
+
+def random_battle_teams(seeds: list[str]) -> list[list[dict]]:
+    """The teams that Showdown generates for its random battles"""
+    done = subprocess.run(["node", "-e", GENERATE], cwd=SHOWDOWN, input=json.dumps(seeds), capture_output=True, text=True, check=True)
+    move = lambda name: "hiddenpower" if name.startswith("hiddenpower") else name  # noqa: E731
+    return [[dict(species=to_id_str(mon["species"]), level=mon["level"], nature="serious", moves=[move(name) for name in mon["moves"]],
+                  ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"] or "MF"[k % 2], happiness=255,
+                  ivs=mon["ivs"], evs=mon["evs"]) for k, mon in enumerate(team)] for team in json.loads(done.stdout)]
 
 
 def play_in_showdown(records: list[dict]) -> list[dict]:
@@ -320,6 +336,7 @@ def action(choice: str | None) -> int:
 
 # Moves, abilities, items and species that act on each other, which battles with random ones seldom bring together
 POOLS = {
+    "random battles": {},
     "random": {},
     "ties": dict(ties=True),  # everyone is equally fast: each order is drawn
     "ties and abilities": dict(ties=True, ability="unaware damp noguard trace speedboost baddreams intimidate snowwarning"),
@@ -389,13 +406,38 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
     return {kind: chosen[kind].split() if kind in chosen else names for kind, names in every.items()}
 
 
-@pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(), reason="needs Node and a built pokemon-showdown")
+needs_showdown = pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(),
+                                    reason="needs Node and a built pokemon-showdown")
+
+
+@needs_showdown
+def test_random_teams_match_showdown():
+    count = 2000
+    seeds = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0))).integers(0, 65536, (count, 4))
+    teams = random_battle_teams([",".join(map(str, seed)) for seed in seeds.tolist()])
+    expected, engine = Engine([[team, team] for team in teams], seeds), Engine([[teams[0], teams[0]]] * count, seeds)
+    generator = RandomTeams(engine, seeds)
+    generator.fill(side=1)
+    assert not generator.generator.failed.numpy().any()
+    genders = engine.battles.gender.numpy()[1]
+    fixed = np.array([[GENDERS[engine.tables.species[mon["species"]]["gender"]] if engine.tables.species[mon["species"]]["gender"] else -1
+                       for mon in team] for team in teams]).T
+    assert np.where(fixed < 0, (genders == 1) | (genders == 2), genders == fixed).all()
+    for name in TEAMS:
+        if name != "gender":
+            assert (getattr(engine.battles, name).numpy()[1] == getattr(expected.battles, name).numpy()[1]).all(), name
+
+
+@needs_showdown
 @pytest.mark.parametrize("pool", POOLS)
 def test_battles_match_showdown(pool, encoder):
     rng, tables = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(4)
     pools = pools_of(tables, POOLS[pool])
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]
+    if pool == "random battles":
+        made = random_battle_teams([seed() for _ in range(2 * BATTLES)])
+        teams = list(map(list, zip(made[::2], made[1::2])))
     if "ties" in POOLS[pool]:
         for mon in (mon for pair in teams for team in pair for mon in team):
             mon.update({key: teams[0][0][0][key] for key in ("species", "level", "ivs", "evs", "nature")})

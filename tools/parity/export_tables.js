@@ -56,10 +56,31 @@ for (const move of dex.moves.all().filter(entry => real(entry) && !entry.placeho
 	moves[move.id] = { num: move.num, name: move.name, ...facts, flags: { ...move.flags, ...lists }, handlers: handlers(move), hooks: hooks(move) };
 }
 const species = {};
-for (const mon of dex.species.all().filter(real)) {
+const every = dex.species.all().filter(real);
+for (const mon of [...every, ...every.flatMap(entry => (entry.cosmeticFormes || []).map(name => dex.species.get(name)).filter(real))]) {
 	species[mon.id] = { name: mon.name, num: mon.num, types: mon.types, baseStats: mon.baseStats, gender: mon.gender, forme: mon.forme,
                     baseSpecies: mon.baseSpecies,
 		weight: mon.weighthg, abilities: Object.values(mon.abilities).map(name => dex.abilities.get(name).id), ...(mon.maxHP && { maxHP: mon.maxHP }) };
+}
+/** The data of the random team generator. What its MoveCounter counts for each move is asked of the generator itself. */
+function randomTeams() {
+	const { Teams } = require(path.join(path.resolve(process.argv[2] || 'pokemon-showdown'), 'dist/sim/teams'));
+	const teams = Teams.getGenerator(`gen${gen}randombattle`), mons = {}, used = {};
+	for (const [id, { level, sets }] of Object.entries(teams.randomSets)) {
+		const mon = dex.species.get(id), items = mon.requiredItems || [];
+		if (items.length > 1 || mon.requiredMove || mon.battleOnly) throw new Error(`The random team generator is not ready for ${id}`);
+		mons[id] = { level, item: items.length ? dex.items.get(items[0]).id : '', cosmetic: (mon.cosmeticFormes || []).map(name => dex.toID(name)),
+			sets: sets.map(set => ({ ...set, abilities: set.abilities.map(name => dex.toID(name)) })) };
+		for (const move of sets.flatMap(set => set.movepool)) used[move] = true;
+	}
+	for (const id of Object.keys(used)) {
+		const move = dex.moves.get(id), counter = teams.queryMoves(new Set([id]), dex.species.get('ditto'), '', []);
+		const counts = Object.fromEntries(['skilllink', 'recoil', 'setup', 'hazards', 'recovery'].map(key => [key, counter.get(key)]));
+		used[id] = { type: move.type, category: move.category, power: !!(move.basePower || move.basePowerCallback), priority: move.priority,
+			damaging: !!(move.damage || move.damageCallback), counts };
+	}
+	return { mons, moves: used, noStab: teams.noStab, priorityPokemon: teams.priorityPokemon, statusMoves: teams.cachedStatusMoves,
+		hiddenIvs: Object.fromEntries(dex.types.all().map(type => [type.name, type.HPivs || {}])) };
 }
 const abilities = {};
 for (const ability of dex.abilities.all().filter(entry => real(entry) || entry.id === 'noability')) {
@@ -83,4 +104,4 @@ for (const id of named) {
 }
 const types = Object.fromEntries(dex.types.all().filter(real).map(type => [type.name, type.damageTaken]));
 const natures = Object.fromEntries(dex.natures.all().map(nature => [nature.id, [nature.plus || null, nature.minus || null]]));
-process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures }) + '\n');
+process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures, ...(gen === 4 && { random: randomTeams() }) }) + '\n');

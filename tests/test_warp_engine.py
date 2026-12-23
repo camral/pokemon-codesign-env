@@ -35,7 +35,7 @@ from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.turn import WAIT  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, ITEM_IDS, MOVE_IDS  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, GENERATIONS, ITEM_IDS, MOVE_IDS  # noqa: E402
 from pokemon_codesign_env.warp_engine.tables import SPECIES, STATUS, Tables  # noqa: E402
 from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
@@ -468,7 +468,7 @@ def engine_for_teams(seeds: np.ndarray, gen: int) -> Engine:
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen", [4, 6, 7, 8, 9])
+@pytest.mark.parametrize("gen", GENERATIONS)
 def test_random_teams_match_showdown(gen):
     count = 2000
     seeds = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0))).integers(0, 65536, (count, 4))

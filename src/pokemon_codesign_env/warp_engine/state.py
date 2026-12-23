@@ -26,7 +26,7 @@ ATK, DEF, SPA, SPD, SPE, ACCURACY, EVASION = (BOOSTS.index(name) for name in ("a
 C = type("C", (), COLUMN)  # C.power is the column of a move's power
 IC = type("IC", (), {name: k for k, name in enumerate(ITEM_COLUMNS)})  # columns of the item table
 AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain",
-                                                       "suppresses_weather"))})
+                                                       "suppresses_weather", "answers"))})
 FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
 FIELD_COUNT = len(FIELD_CONDITIONS)
 FX = type("FX", (), dict(confused=CONFUSED, recoil=RECOIL, drain=DRAIN, move=MOVE_EFFECT))
@@ -61,6 +61,8 @@ STATE = dict(
     # 1 + type), its weight, and 1 + the move that made the Pokemon move next (Round)
     times_attacked=(2, TEAM), ate_berry=(2, TEAM), raised_now=(2,), lowered_now=(2,), extra_type=(2,), weight=(2,), called_up=(2,),
     # Per side: how many have fainted in all, and whether one did this turn and in the last. ``last_success`` is the move that last worked this turn
+    # Abilities that act once per battle and have done so (bits by Pokemon); what Opportunist will copy: 256 * its place + the stages
+    spent=(2, TEAM), gain=(2, 7),
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
@@ -68,7 +70,7 @@ STATE = dict(
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
     # Conditions
     on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)), data=(2, len(CONDITIONS)), extra=(2, len(CONDITIONS)), by=(2,
-            len(CONDITIONS)), weather=(), terrain=(), priority_now=(), last_item=(2,), used_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
+            len(CONDITIONS)), weather=(), terrain=(), priority_now=(), boosted_now=(), external_now=(), last_item=(2,), used_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
     # The move in use: a copy of its row, its user and target. ``moving`` is 0 when there is none
     # ``absent`` is 1 + the slot of a user that has left (Future Sight). ``call`` is a move that a move or condition calls: row, user, caller, how
     # the calling move goes on
@@ -77,6 +79,7 @@ STATE = dict(
     # Battle
     turn=(), mid_turn=(), ended=(), winner=(), clock=(), bench_source=(), problem=(), faints=(), faint_side=(4,), faint_source=(4,),
     faint_effect=(4,),
+    exit_hp=(2,),  # the HP before the end of the turn or before entering, for Emergency Exit
     # Queued actions: order, priority (tenths), speed, side, slot, argument
     queue=(6, QUEUE), queue_length=(),
     # Handlers of the end-of-turn event: effect, order, priority, speed, subOrder, side, the condition's ``on``
@@ -174,6 +177,11 @@ def held(b: Batch, i: int, s: int) -> int:
 @wp.func
 def gender(b: Batch, i: int, s: int) -> int:
     return b[0].gender[s, b[0].order[s, 0, i], i]
+
+
+@wp.func
+def set_mv(b: Batch, i: int, column: int, value: int):
+    b[0].mv[column, i] = value
 
 
 @wp.func
@@ -335,11 +343,17 @@ def ignores_ability(b: Batch, i: int, s: int) -> bool:
 
 
 @wp.func
-def suppressed(b: Batch, i: int, s: int, ability: int) -> bool:
-    """Whether the move in use ignores this ability (Mold Breaker)."""
-    if b[0].ability_table[ability, AC.breakable] == 0 or b[0].moving[i] == 0 or b[0].mv[C.ignore_ability, i] == 0:
+def breaking(b: Batch, i: int, s: int) -> bool:
+    """``suppressingAbility``: whether the move in use ignores the abilities of side ``s`` (Mold Breaker)"""
+    if b[0].moving[i] == 0 or b[0].mv[C.ignore_ability, i] == 0:
         return False
     return b[0].in_play[b[0].user[i], i] != 0 and (b[0].user[i] != s or b[0].gen < 8)
+
+
+@wp.func
+def suppressed(b: Batch, i: int, s: int, ability: int) -> bool:
+    """Whether the move in use ignores this ability"""
+    return b[0].ability_table[ability, AC.breakable] != 0 and breaking(b, i, s)
 
 
 @wp.func

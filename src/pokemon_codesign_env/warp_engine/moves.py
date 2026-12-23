@@ -120,11 +120,12 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
                 if mv(b, i, C.sleep_usable) == 0:
                     return FALSE
         elif effect == V.frz:
-            if b[0].gen > 4 and mv(b, i, C.defrost) != 0:
+            melts = mv(b, i, C.defrost) != 0 and (row != M.burnup or has_type(b, i, u, b[0].fire))
+            if b[0].gen > 4 and melts:
                 continue
             if roll(b, i, 5) == 0:
                 cure_status(b, i, u)
-            elif mv(b, i, C.defrost) == 0:
+            elif not melts:
                 say(b, i, T.cant, u, what=effect)
                 return FALSE
         elif effect == A.truant:
@@ -135,6 +136,12 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
                 return FALSE
             if b[0].gen > 4:
                 add_volatile(b, i, u, V.truant, u, effect)
+        elif effect == A.gorillatactics:
+            locked = b[0].ability_data[u, i] - 1
+            if locked >= 0 and row != locked and row != M.struggle:
+                write_move(b, i, T.move, u, row, -1, 0)
+                fail(b, i, u)
+                return FALSE
         elif effect == V.choicelock:
             if b[0].item_table[held(b, i, u), IC.choice] == 0:
                 drop(b, i, u, V.choicelock)
@@ -433,13 +440,24 @@ def modify_code(b: Batch, i: int, u: int, t: int):
 
 
 @wp.func
-def normalize(b: Batch, i: int):
-    """Normalize from Gen 5: a ``ModifyType`` handler that leaves some moves alone, and in Gens 5 and 6 a ``ModifyMove`` handler that does not"""
+def change_move_type(b: Batch, i: int, ability: int):
+    """Abilities that change the type of moves from Gen 5: ``ModifyType`` handlers that leave some moves alone. In Gens 5 and 6 Normalize also has a
+    ``ModifyMove`` handler, which does not."""
     row = mv(b, i, C.row)
+    if ability == A.liquidvoice:
+        if mv(b, i, C.sound) != 0:
+            set_mv(b, i, C.type, b[0].water)
+        return
     if row == M.struggle:
         return
     kept = (row == M.hiddenpower or row == M.judgment or row == M.multiattack or row == M.naturalgift or row == M.revelationdance
             or row == M.technoblast or row == M.terrainpulse or row == M.weatherball)
+    if ability != A.normalize:
+        if not kept and mv(b, i, C.type) == b[0].normal:
+            set_mv(b, i, C.typed_by, ability)
+            set_mv(b, i, C.type, wp.where(ability == A.aerilate, b[0].flying, wp.where(ability == A.pixilate, b[0].fairy,
+                                                                                    wp.where(ability == A.refrigerate, b[0].ice, b[0].electric))))
+        return
     if not kept:
         set_mv(b, i, C.typed_by, A.normalize)
     if not kept or (b[0].gen < 7 and b[0].move[row, C.type] != b[0].normal):
@@ -451,8 +469,9 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
     """The ``ModifyMove`` event: False if the Pokemon cannot use the move after all"""
     ability = b[0].ability[u, i] + 0
     works = not ignores_ability(b, i, u)
-    if ability == A.normalize and works and b[0].gen > 4:
-        normalize(b, i)
+    changes = ability == A.normalize or ability == A.aerilate or ability == A.pixilate or ability == A.refrigerate or ability == A.galvanize
+    if (changes or ability == A.liquidvoice) and works and b[0].gen > 4:
+        change_move_type(b, i, ability)
     elif ability == A.normalize and works and mv(b, i, C.row) != M.struggle:
         set_mv(b, i, C.type, b[0].normal)
     if has(b, i, 0, V.iondeluge):
@@ -465,6 +484,8 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
         touch(b, i, V.gravity)
     if (has(b, i, 0, V.iondeluge) and mv(b, i, C.type) == b[0].normal) or (has(b, i, u, V.electrify) and mv(b, i, C.row) != M.struggle):
         set_mv(b, i, C.type, b[0].electric)
+        if ability == A.normalize and works and b[0].gen < 7 and b[0].move[mv(b, i, C.row), C.type] != b[0].normal:
+            set_mv(b, i, C.type, b[0].normal)
     if status(b, i, u) == FRZ and mv(b, i, C.defrost) != 0:
         say(b, i, T.cured_move, u, cause=FX.move + mv(b, i, C.row))
         b[0].status[u, active(b, i, u), i] = 0
@@ -479,8 +500,24 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
         return False
     if b[0].gen > 4 and b[0].item_table[held(b, i, u), IC.choice] != 0 and not ignores_item(b, i, u):
         add_volatile(b, i, u, V.choicelock, u, held(b, i, u))
-    if works and ability == A.moldbreaker:
+    if works and ability == A.gorillatactics and b[0].ability_data[u, i] == 0 and mv(b, i, C.row) != M.struggle:
+        b[0].ability_data[u, i] = 1 + mv(b, i, C.row)
+    if works and (ability == A.moldbreaker or ability == A.teravolt or ability == A.turboblaze
+                  or (ability == A.myceliummight and mv(b, i, C.category) == 2)):
         set_mv(b, i, C.ignore_ability, 1)
+    elif works and ability == A.infiltrator:
+        set_mv(b, i, C.infiltrates, 1)
+    elif works and ability == A.longreach:
+        set_mv(b, i, C.contact, 0)
+    elif works and ability == A.unseenfist and mv(b, i, C.contact) != 0:
+        set_mv(b, i, C.protect, 0)
+    elif works and ability == A.sheerforce and mv(b, i, C.secondaries) > 0 and mv(b, i, C.sheer_boost) == 0:
+        set_mv(b, i, C.sheer, 1)
+        set_mv(b, i, C.secondaries, 0)
+        set_mv(b, i, C.main_self_volatile, 0)
+        for stat in range(7):
+            set_mv(b, i, C.main_self_atk + stat, 0)
+        set_mv(b, i, C.kingsrock, int(mv(b, i, C.category) != 2))  # a move that made others flinch may do so again
     elif works and ability == A.skilllink:
         set_mv(b, i, C.min_hits, mv(b, i, C.max_hits))
         set_mv(b, i, C.multiaccuracy, 0)
@@ -491,9 +528,10 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
     if works and ability == A.serenegrace and mv(b, i, C.row) != wp.where(b[0].gen == 4, M.chatter, wp.where(b[0].gen == 5, M.secretpower, -1)):
         for k in range(mv(b, i, C.secondaries)):
             set_mv(b, i, C.chance_0 + k, 2 * mv(b, i, C.chance_0 + k))
-    if works and b[0].gen > 5 and (ability == A.keeneye or (ability == A.illuminate and b[0].gen > 8)):
+        set_mv(b, i, C.self_chance, 2 * mv(b, i, C.self_chance))
+    if works and b[0].gen > 5 and (ability == A.keeneye or ability == A.mindseye or (ability == A.illuminate and b[0].gen > 8)):
         set_mv(b, i, C.ignore_evasion, 1)
-    if works and ability == A.scrappy and mv(b, i, C.ignores_immunity) == 0:
+    if works and (ability == A.scrappy or ability == A.mindseye) and mv(b, i, C.ignores_immunity) == 0:
         set_mv(b, i, C.ignores_immunity, 2)
     return True
 
@@ -588,17 +626,24 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
         if waits:
             start_charging(b, i, u, t, row)
             return False
-    if b[0].ability[u, i] == A.damp or b[0].ability[1 - u, i] == A.damp:
+    guard = b[0].ability[1 - u, i] + 0
+    if b[0].ability[u, i] == A.damp or guard == A.damp or guard == A.dazzling or guard == A.queenlymajesty or guard == A.armortail:
         h = collect(b, i, EV.TryMove, u, t)
         h = sort(b, i, h)  # two equally fast holders are put in a random order
         for k in range(h.n):
             s = holder_of(h, k)
-            blast = row == M.explosion or row == M.selfdestruct or row == M.mindblown or row == M.mistyexplosion
-            if effect_of(h, k) != A.damp or not blast or hp(b, i, s) == 0:
+            effect = effect_of(h, k)
+            stops = False
+            if effect == A.damp:
+                stops = row == M.explosion or row == M.selfdestruct or row == M.mindblown or row == M.mistyexplosion
+            elif effect == A.dazzling or effect == A.queenlymajesty or effect == A.armortail:
+                reached = mv(b, i, C.target) == 0 or row == M.perishsong or row == M.flowershield or row == M.rototiller
+                stops = reached and mv(b, i, C.priority) > 0
+            if not stops or hp(b, i, s) == 0:
                 continue
-            if not skipped(b, i, A.damp, s):
+            if not skipped(b, i, effect, s):
                 note(b, i, STILL)
-                say(b, i, T.damp, s, what=FX.move + row, by=u)
+                say(b, i, T.damp, s, what=FX.move + row, by=u, cause=effect)
                 return False
     if has(b, i, u, V.powder) and mv(b, i, C.type) == b[0].fire:
         say(b, i, T.active, u, what=FX.move + M.powder)
@@ -627,11 +672,48 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
     return True
 
 
+@wp.func
+def hurt_ability(b: Batch, i: int, u: int, t: int):
+    """The ``AfterMoveSecondary`` event for Berserk, Anger Shell and Pickpocket"""
+    ATK; DEF; SPA; SPD; SPE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if ignores_ability(b, i, t):
+        return
+    ability = b[0].ability[t, i]
+    if ability == A.berserk or ability == A.angershell:
+        b[0].ability_data[t, i] = 0
+        taken = mv(b, i, C.total_damage)
+        if taken == 0:
+            return
+        if mv(b, i, C.max_hits) == 1:
+            taken = b[0].damage_taken[t, user_slot(b, i, u), i]
+        if 2 * hp(b, i, t) <= max_hp(b, i, t) and 2 * (hp(b, i, t) + taken) > max_hp(b, i, t):
+            if ability == A.berserk:
+                boost_one(b, i, t, SPA, 1, t, ability)
+            else:
+                change = Stages()
+                change[ATK] = 1
+                change[SPA] = 1
+                change[SPE] = 1
+                change[DEF] = -1
+                change[SPD] = -1
+                boost(b, i, t, change, t, ability, False)
+    elif ability == A.pickpocket and mv(b, i, C.contact) != 0 and b[0].absent[i] == 0:
+        if held(b, i, t) != 0 or b[0].switch_flag[t, i] != 0 or b[0].force_switch[t, i] != 0 or b[0].switch_flag[u, i] == 1:
+            return
+        item = take_item(b, i, u, t)
+        if item > 0:
+            if not set_item(b, i, t, item):
+                b[0].item[u, active(b, i, u), i] = item
+            else:
+                say(b, i, T.lost_silent, u, what=item, by=u, cause=ability)
+                say(b, i, T.got, t, what=item, by=u, cause=ability)
+
+
 @wp.func(inline=False)
 def after_secondary(b: Batch, i: int, t: int):
     """The ``AfterMoveSecondary`` event: Focus Sash in Gen 4, Color Change and thawing from Gen 5"""
     if b[0].gen > 4:
-        if mv(b, i, C.whole) == 0 or hp(b, i, t) == 0:
+        if mv(b, i, C.whole) == 0 or hp(b, i, t) == 0 or (mv(b, i, C.sheer) != 0 and has_ability(b, i, b[0].user[i], A.sheerforce)):
             return
         if mv(b, i, C.thaws_target) != 0 and status(b, i, t) == FRZ:
             cure_status(b, i, t)
@@ -640,6 +722,8 @@ def after_secondary(b: Batch, i: int, t: int):
             if not has_type(b, i, t, kind):
                 if set_type(b, i, t, kind):
                     say(b, i, T.typechange, t, value=kind, cause=A.colorchange)
+        if b[0].user[i] != t:
+            hurt_ability(b, i, b[0].user[i], t)
         return
     if has(b, i, t, V.focussash) and hp(b, i, t) > 0:
         if data(b, i, t, V.focussash) != 0:
@@ -650,18 +734,33 @@ def after_secondary(b: Batch, i: int, t: int):
 @wp.func(inline=False)
 def after_self(b: Batch, i: int, u: int, total: int):
     """The ``AfterMoveSecondarySelf`` event: Life Orb and Shell Bell"""
+    if mv(b, i, C.sheer) != 0 and has_ability(b, i, u, A.sheerforce):
+        return
     if mv(b, i, C.row) == M.fellstinger and (fainted(b, i, 1 - u) or hp(b, i, 1 - u) == 0):
         boost_one(b, i, u, ATK, wp.where(b[0].gen == 6, 2, 3), u, move_effect(b, i))
+    before = hp(b, i, u)
+    stolen = False
+    if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and b[0].switch_flag[u, i] != 1 and mv(b, i, C.row) != M.fling and mv(b, i, C.category) != 2:
+        t = 1 - u
+        item = take_item(b, i, t, u)
+        if item > 0:
+            stolen = set_item(b, i, u, item)
+            if stolen:
+                say(b, i, T.got, u, what=item, by=t, cause=A.magician)
+            else:
+                b[0].item[t, active(b, i, t), i] = item
     if b[0].gen > 4:
-        orb = has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and b[0].force_switch[u, i] == 0
+        orb = not stolen and has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and b[0].force_switch[u, i] == 0
         if orb and not (b[0].gen == 5 and mv(b, i, C.ohko) != 0):
             damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
     if has(b, i, u, V.lifeorb):
         damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
         if hp(b, i, u) > 0:
             drop(b, i, u, V.lifeorb)
-    if has_item(b, i, u, I.shellbell) and total > 0 and b[0].force_switch[u, i] == 0:
+    if has_item(b, i, u, I.shellbell) and total > 0 and b[0].force_switch[u, i] == 0 and not stolen:
         heal_from(b, i, u, total // 8, 1 - u, I.shellbell)
+    if b[0].aim[i] != u and mv(b, i, C.category) != 2:
+        emergency_exit(b, i, u, before)
 
 
 @wp.func
@@ -736,6 +835,8 @@ def hit_loop(b: Batch, i: int, u: int, t: int) -> int:
         write(b, i, T.ohko, -1, 0, -1, 0, 0)
     each_update(b, i)
     after_secondary(b, i, t)
+    if hp(b, i, t) > 0 and not (mv(b, i, C.sheer) != 0 and has_ability(b, i, u, A.sheerforce)):
+        emergency_exit(b, i, t, b[0].hurt_this_turn[t, i] + total)
     return TRUE
 
 
@@ -789,6 +890,12 @@ def hit_steps_modern(b: Batch, i: int, u: int, t: int) -> int:
         if not type_step(b, i, t):
             return FALSE
     if (mv(b, i, C.powder) != 0 and b[0].gen > 5 and t != u and has_type(b, i, t, b[0].grass)) or not works_on(b, i, u, t):
+        say(b, i, T.immune, t)
+        return FALSE
+    if b[0].gen > 6 and mv(b, i, C.boosted) != 0 and t != u and has_type(b, i, t, b[0].dark) and has_ability(b, i, u, A.prankster):
+        inflicts = mv(b, i, C.main_status)
+        if inflicts == 0 or not type_shields(b, i, t, CB + inflicts - 1):
+            hint(b, i, HINT.prankster, 0)
         say(b, i, T.immune, t)
         return FALSE
     if not hits_modern(b, i, u, t):
@@ -853,6 +960,12 @@ def try_hit(b: Batch, i: int, u: int, t: int) -> int:
     answer = snatched(b, i, u, t)
     if answer != TRUE:
         return answer
+    if mv(b, i, C.target) == 4 and b[0].gen > 4 and mv(b, i, C.reflectable) != 0 and mv(b, i, C.bounced) == 0 and hp(b, i, t) > 0:
+        if b[0].gen == 5 or not semi_invulnerable(b, i, t):  # the ``TryHitSide`` event
+            if has(b, i, t, V.magiccoat):
+                return call_move(b, i, mv(b, i, C.row), t, BY_MAGIC_COAT, FROM_FAILURE)
+            if has_ability(b, i, t, A.magicbounce) and not suppressed(b, i, t, A.magicbounce):
+                return call_move(b, i, mv(b, i, C.row), t, BY_MAGIC_BOUNCE, FROM_FAILURE)
     if mv(b, i, C.target) >= 2:
         result = spread_hit(b, i, u, t)
         return wp.where(truthy(result) or result == 0 or result == CALL, result, FALSE)
@@ -888,6 +1001,10 @@ def caller_effect(caller: int) -> int:
         return I.quickclaw
     if caller == BY_MAGIC_COAT:
         return V.magiccoat
+    if caller == BY_MAGIC_BOUNCE:
+        return A.magicbounce
+    if caller == BY_DANCER:
+        return A.dancer
     if caller == BY_LOCK:
         return V.lockedmove
     if caller == BY_SNATCH:
@@ -911,7 +1028,11 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     load_move(b, i, row)
     set_mv(b, i, C.priority, b[0].priority_now[i])
     set_mv(b, i, C.caller, caller)
-    set_mv(b, i, C.bounced, int(caller == BY_MAGIC_COAT))
+    set_mv(b, i, C.bounced, int(caller == BY_MAGIC_COAT or caller == BY_MAGIC_BOUNCE))
+    if caller == BY_MAGIC_COAT:
+        set_mv(b, i, C.boosted, b[0].extra[u, V.magiccoat - CB, i])
+    elif caller != BY_MAGIC_BOUNCE:
+        set_mv(b, i, C.boosted, b[0].boosted_now[i])
     set_mv(b, i, C.ignore_ability, wp.where(caller >= 0, int(kicker), mv(b, i, C.ignores_ability)))
     target = mv(b, i, C.target)
     t = wp.where(target != 0 and target != 4, u, foe)
@@ -929,7 +1050,8 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
         write_move(b, i, T.move, u, row, -1, caller_effect(caller))
         no_target(b, i, u)
         return FALSE
-    write_move(b, i, T.move, u, row, ref(b, i, t), caller_effect(caller))
+    # Mirror Move names the foe as the target, even of a move for the whole field
+    write_move(b, i, T.move, u, row, ref(b, i, wp.where(caller == M.mirrormove and target == 2 and b[0].gen > 4, foe, t)), caller_effect(caller))
     pressure(b, i, u, foe, caller)
     if not try_move(b, i, u, t):
         return FALSE
@@ -951,14 +1073,17 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     if hp(b, i, u) == 0:
         faint(b, i, u, u, move_effect(b, i))
     if result == FALSE:
+        before = hp(b, i, u)
         if mv(b, i, C.crash) != 0:
             crash(b, i, u, t)
         elif row == M.skydrop:
             if has(b, i, u, V.twoturnmove):
                 if b[0].turns[u, V.twoturnmove - CB, i] == 1:
                     stop_charging(b, i, u)
-        elif row == M.steelbeam or row == M.mindblown:
+        elif (row == M.steelbeam or row == M.mindblown) and mv(b, i, C.max_hits) == 1:
             damage(b, i, u, (max_hp(b, i, u) + 1) // 2, u, move_effect(b, i), False)
+        if t != u and mv(b, i, C.category) != 2:
+            emergency_exit(b, i, u, before)
         return FALSE
     if mv(b, i, C.futuremove) == 0:
         after_self(b, i, u, mv(b, i, C.total_damage))
@@ -1059,17 +1184,19 @@ def after_move(b: Batch, i: int, u: int):
                 drop(b, i, u, V.lockedmove)
                 if tired:
                     add_volatile(b, i, u, V.confusion, u, V.lockedmove)
+        elif effect == A.opportunist:
+            copy_gains(b, i, s)
         elif effect < CB and b[0].gen == 4:
             add_volatile(b, i, u, V.choicelock, u, effect)
 
 
 @wp.func(inline=False)
-def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
-    """``runMove``"""
+def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: bool) -> int:
+    """``runMove`` but for its end. 0 if the Pokemon could not move, 1 if it did, 2 if it danced. A move is ``external`` if Dancer copies it."""
     t = 1 - u
     row = int(chosen)
     b[0].move_actions[u, i] = b[0].move_actions[u, i] + 1
-    if has(b, i, u, V.encore) and row != M.struggle and row >= 0:
+    if has(b, i, u, V.encore) and row != M.struggle and row >= 0 and not external:
         row = data(b, i, u, V.encore) + 0
     load_move(b, i, row)
     aimed = mv(b, i, C.target)
@@ -1081,28 +1208,32 @@ def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
         move_aborted(b, i, u, t)
         clear_active_move(b, i, True)
         b[0].result[u, i] = result
-        return
+        return 0
     if row == M.bide and has(b, i, u, V.bide):
         clear_active_move(b, i, True)
         b[0].result[u, i] = FALSE
-        return
+        return 0
     if row == M.focuspunch and b[0].gen > 4 and has(b, i, u, V.focuspunch) and data(b, i, u, V.focuspunch) != 0:
         say(b, i, T.cant, u, what=V.focuspunch, value=row)
         clear_active_move(b, i, True)
         b[0].result[u, i] = FALSE
-        return
+        return 0
     if mv(b, i, C.cantusetwice) != 0 and b[0].last_move[u, i] == row:
         add_volatile(b, i, u, V.cantusetwice, u, 0)
     source = int(caller)
-    if locked_move(b, i, u) == -1:
+    free = external and not has(b, i, u, V.lockedmove)
+    if external:
+        source = BY_DANCER
+    elif locked_move(b, i, u) == -1:
         if deduct_pp(b, i, u, row, 1) == 0 and row != M.struggle:
             say(b, i, T.cant, u, value=row)
             clear_active_move(b, i, True)
             b[0].result[u, i] = FALSE
-            return
+            return 0
     else:
         source = BY_LOCK
-    b[0].last_move[u, i] = row
+    if not external:
+        b[0].last_move[u, i] = row
     result = use_move(b, i, row, u, source)
     b[0].last_success[i] = wp.where(result == TRUE, mv(b, i, C.row), -1)
     breaks = mv(b, i, C.ignore_ability) + 0
@@ -1110,13 +1241,35 @@ def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
     if mv(b, i, C.cantusetwice) != 0:
         if remove(b, i, u, V.cantusetwice):
             hint(b, i, HINT.again, move_effect(b, i))
+    if free:
+        drop(b, i, u, V.lockedmove)
+    if b[0].gen > 4:
+        return wp.where(result == TRUE and mv(b, i, C.dance) != 0, 2, 1)
     faint_messages(b, i, False, True)
     check_win(b, i)
-    if b[0].gen > 4:
-        return
     load_move(b, i, row)
     set_mv(b, i, C.ignore_ability, breaks)  # Mold Breaker still counts when the target is dragged out
     b[0].moving[i] = 1
+    return 1
+
+
+@wp.func(inline=False)
+def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
+    """``runMove``, and Dancer's copy of a dance"""
+    done = run_move_once(b, i, u, chosen, caller, False)
+    if done == 0 or b[0].gen == 4:
+        return
+    foe = 1 - u
+    if done == 2 and has_ability(b, i, foe, A.dancer) and not semi_invulnerable(b, i, foe):
+        row = mv(b, i, C.row) + 0
+        faint_messages(b, i, False, True)
+        if b[0].ended[i] == 0 and not fainted(b, i, foe):
+            say(b, i, T.active, foe, what=A.dancer)
+            b[0].external_now[i] = 1
+            run_move_once(b, i, foe, row, 0, True)
+            b[0].external_now[i] = 0
+    faint_messages(b, i, False, True)
+    check_win(b, i)
 
 
 @wp.func
@@ -1124,6 +1277,7 @@ def land_modern(b: Batch, i: int, u: int, t: int, row: int, slot: int):
     """From Gen 5 the damage is worked out as the move lands"""
     load_move(b, i, row)
     set_mv(b, i, C.ignores_immunity, 0)
+    set_mv(b, i, C.ignore_ability, 0)
     b[0].absent[i] = 0
     if active(b, i, u) != slot or b[0].in_play[u, i] == 0:
         b[0].absent[i] = 1 + slot

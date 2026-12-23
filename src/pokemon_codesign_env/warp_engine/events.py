@@ -14,6 +14,7 @@ from .tables import EV, KIND, PREFIXES
 ON, ALLY, ANY, FOE, SOURCE, SIDE, FIELD = range(PREFIXES)
 ABILITY, ITEM, VOLATILE, SIDED, FIELDED, STATUSED = (KIND[name] for name in ("ability", "item", "volatile", "side", "field", "status"))
 MOST = 12
+USE_MOVE, FIRST_MOVE = 200, 2  # Showdown's order of a move in the queue, and that of one which Instruct or Shell Trap has put before everything else
 Row = wp.types.vector(length=MOST, dtype=int)
 Change = wp.types.vector(length=2, dtype=int)  # an event's value and its modifier in 4096ths
 
@@ -152,7 +153,7 @@ def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
     if hp(b, i, foe) > 0:
         h = add_pokemon(b, i, h, base + FOE, foe)
         h = add_pokemon(b, i, h, base + ANY, foe)
-    if source >= 0 and b[0].absent[i] == 0:
+    if source >= 0 and (b[0].absent[i] == 0 or b[0].user[i] != source):
         h = add_pokemon(b, i, h, base + SOURCE, source)
     if ((b[0].kinds[base + ON] | b[0].kinds[base + ANY]) & SIDED) != 0:
         for s in range(2):
@@ -291,8 +292,22 @@ def seen_stat(b: Batch, i: int, s: int, k: int) -> int:
 
 
 @wp.func
-def base_power_factor(b: Batch, i: int, effect: int, prefix: int, user: int, target: int, kind: int) -> int:
+def will_move(b: Batch, i: int, s: int) -> int:
+    """``willMove``: the place in the queue of a Pokemon's move, or -1"""
+    slot = active(b, i, s)
+    if b[0].fainted[s, slot, i] != 0:
+        return -1
+    for k in range(b[0].queue_length[i]):
+        kind = b[0].queue[0, k, i]
+        if (kind == USE_MOVE or kind == FIRST_MOVE) and b[0].queue[3, k, i] == s and b[0].queue[4, k, i] == slot:
+            return k
+    return -1
+
+
+@wp.func
+def base_power_factor(b: Batch, i: int, effect: int, holder: int, user: int, target: int, kind: int) -> int:
     """The ``BasePower`` handlers of abilities: the factor in 4096ths, 0 for none"""
+    BRN; PSN; TOX  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if (effect == A.blaze and kind == b[0].fire or effect == A.overgrow and kind == b[0].grass or effect == A.torrent and kind == b[0].water
         or effect == A.swarm and kind == b[0].bug):
         if 3 * hp(b, i, user) <= max_hp(b, i, user):
@@ -317,6 +332,49 @@ def base_power_factor(b: Batch, i: int, effect: int, prefix: int, user: int, tar
             return 5120
     elif effect == A.normalize:
         return wp.where(mv(b, i, C.typed_by) == effect, 4915, 0)
+    elif effect == A.aerilate or effect == A.pixilate or effect == A.refrigerate or effect == A.galvanize:
+        return wp.where(mv(b, i, C.typed_by) == effect, wp.where(b[0].gen == 6, 5325, 4915), 0)
+    elif effect == A.analytic:
+        return wp.where(will_move(b, i, 1 - user) < 0, 5325, 0)
+    elif effect == A.darkaura or effect == A.fairyaura:
+        if user == target or mv(b, i, C.category) == 2 or kind != wp.where(effect == A.darkaura, b[0].dark, b[0].fairy):
+            return 0
+        first = mv(b, i, C.aura) - 1  # only one of two auras counts
+        if first >= 0:
+            if not has_ability(b, i, first, effect):
+                first = -1
+        if first < 0:
+            set_mv(b, i, C.aura, 1 + holder)
+            first = holder
+        return wp.where(first == holder, wp.where(mv(b, i, C.aura_break) != 0, 3072, 5448), 0)
+    elif effect == A.battery:  # only for a Future Sight whose user has left
+        return wp.where(b[0].absent[i] != 0 and mv(b, i, C.category) == 1, 5325, 0)
+    elif effect == A.powerspot:
+        return wp.where(b[0].absent[i] != 0, 5325, 0)
+    elif effect == A.steelyspirit:
+        return wp.where(kind == b[0].steel, 6144, 0)
+    elif effect == A.flareboost:
+        return wp.where(status(b, i, user) == BRN and mv(b, i, C.category) == 1, 6144, 0)
+    elif effect == A.toxicboost:
+        return wp.where((status(b, i, user) == PSN or status(b, i, user) == TOX) and mv(b, i, C.category) == 0, 6144, 0)
+    elif effect == A.megalauncher:
+        return wp.where(mv(b, i, C.pulse) != 0, 6144, 0)
+    elif effect == A.strongjaw:
+        return wp.where(mv(b, i, C.bite) != 0, 6144, 0)
+    elif effect == A.sharpness:
+        return wp.where(mv(b, i, C.slicing) != 0, 6144, 0)
+    elif effect == A.punkrock:
+        return wp.where(mv(b, i, C.sound) != 0, 5325, 0)
+    elif effect == A.toughclaws:
+        return wp.where(mv(b, i, C.contact) != 0, 5325, 0)
+    elif effect == A.supremeoverlord:
+        fallen = b[0].ability_data[user, i] + 0
+        if fallen > 0:
+            return wp.where(fallen == 1, 4506, wp.where(fallen == 2, 4915, wp.where(fallen == 3, 5325, wp.where(fallen == 4, 5734, 6144))))
+    elif effect == A.sheerforce:
+        return wp.where(mv(b, i, C.sheer) != 0 or mv(b, i, C.sheer_boost) != 0, 5325, 0)
+    elif effect == A.sandforce:
+        return wp.where(weather(b, i) == V.sandstorm and (kind == b[0].rock or kind == b[0].ground or kind == b[0].steel), 5325, 0)
     return 0
 
 
@@ -434,7 +492,7 @@ def own_power_factor(b: Batch, i: int, row: int, u: int, t: int) -> int:
 
 
 @wp.func
-def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, by_effect: int, kind: int) -> int:
+def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int, by_effect: int, kind: int) -> int:
     """The handlers of ``ModifyAtk``, ``ModifySpA``, ``ModifyDef``, ``ModifySpD`` and ``ModifySpe`` that multiply. ``by_effect`` is 1 when a move's
     damage asks."""
     number = b[0].species_table[b[0].forme[s, i], 0]
@@ -448,6 +506,12 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, by_effect: 
             return wp.where(weather(b, i) == V.sunnyday, 8192, 0)
         if effect == A.swiftswim:
             return wp.where(weather(b, i) == V.raindance, 8192, 0)
+        if effect == A.sandrush:
+            return wp.where(weather(b, i) == V.sandstorm, 8192, 0)
+        if effect == A.slushrush:
+            return wp.where(weather(b, i) == V.hail or weather(b, i) == V.snowscape, 8192, 0)
+        if effect == A.surgesurfer:
+            return wp.where(b[0].terrain[i] == V.electricterrain, 8192, 0)
         if effect == A.quickfeet:
             return wp.where(ill, 6144, 0)
         if effect == A.slowstart:
@@ -467,6 +531,30 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, by_effect: 
         return wp.where(3 * hp(b, i, s) <= max_hp(b, i, s), 6144, 0)
     if effect == V.flashfire:
         return wp.where(kind == b[0].fire and has_ability(b, i, s, A.flashfire), 6144, 0)
+    if (effect == A.dragonsmaw and kind == b[0].dragon) or (effect == A.rockypayload and kind == b[0].rock) or (effect == A.steelworker and kind == b[0].steel):
+        return 6144
+    if effect == A.transistor:
+        return wp.where(kind == b[0].electric, wp.where(b[0].gen == 8, 6144, 5325), 0)
+    if effect == A.defeatist:
+        return wp.where(2 * hp(b, i, s) <= max_hp(b, i, s), 2048, 0)
+    if effect == A.gorillatactics:
+        return 6144
+    if effect == A.furcoat:
+        return 8192
+    if effect == A.grasspelt:
+        return wp.where(b[0].terrain[i] == V.grassyterrain, 6144, 0)
+    if effect == A.hadronengine:
+        return wp.where(b[0].terrain[i] == V.electricterrain, 5461, 0)
+    if effect == A.orichalcumpulse:
+        return wp.where(weather(b, i) == V.sunnyday, 5461, 0)
+    if effect == A.stakeout:
+        return wp.where(b[0].active_turns[1 - s, i] == 0, 8192, 0)
+    if effect == A.purifyingsalt:
+        return wp.where(kind == b[0].ghost, 2048, 0)
+    if effect == A.waterbubble:  # its own attacks, and those of others at it
+        return wp.where(s == target, wp.where(kind == b[0].water, 8192, 0), wp.where(kind == b[0].fire, 2048, 0))
+    if effect == A.swordofruin or effect == A.tabletsofruin or effect == A.vesselofruin or effect == A.beadsofruin:
+        return wp.where(has_ability(b, i, target, effect), 0, 3072)
     if effect == A.thickfat:
         return wp.where(kind == b[0].fire or kind == b[0].ice, 2048, 0)
     if effect == A.heatproof:
@@ -561,7 +649,7 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
                 if not has(b, i, source, V.substitute) and not has(b, i, target, V.lifeorb):
                     put(b, i, target, V.lifeorb, 1)
             else:
-                factor = base_power_factor(b, i, effect, prefix_of(h, k), target, source, kind) + item_power_factor(b, i, effect, target, kind)
+                factor = base_power_factor(b, i, effect, s, target, source, kind) + item_power_factor(b, i, effect, target, kind)
         elif event == EV.ModifyDamagePhase1:
             if effect == V.flashfire:
                 factor = wp.where(kind == b[0].fire, 6144, 0)
@@ -600,7 +688,7 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
             else:
                 now = b[0].species_table[b[0].start_species[target, active(b, i, target), i], 5]
         else:
-            factor = attack_factor(b, i, event, effect, s, int(source >= 0), kind)
+            factor = attack_factor(b, i, event, effect, s, target, int(source >= 0), kind)
             if event == EV.ModifySpe and effect == V.par and factor == 0:
                 continue
         if factor != 0:
@@ -677,6 +765,15 @@ def next_active(first: int, k: int) -> int:
 # Immunities
 
 
+@wp.func
+def type_shields(b: Batch, i: int, s: int, condition: int) -> bool:
+    """Whether a type of this Pokemon keeps a condition away"""
+    c = condition - CB
+    if condition == V.tox:
+        c = V.psn - CB
+    return b[0].condition_immune[c, type_of(b, i, s, 0)] + b[0].condition_immune[c, type_of(b, i, s, 1)] + b[0].condition_immune[c, type_of(b, i, s, 2)] > 0
+
+
 @wp.func(inline=False)
 def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
     """``runStatusImmunity`` for a condition or weather by its effect id"""
@@ -685,8 +782,7 @@ def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
     immune = condition
     if condition == V.tox:
         immune = V.psn
-    if b[0].condition_immune[immune - CB, type_of(b, i, s, 0)] + b[0].condition_immune[immune - CB, type_of(b, i, s, 1)] + (
-            b[0].condition_immune[immune - CB, type_of(b, i, s, 2)]) > 0:
+    if type_shields(b, i, s, immune):
         return True
     h = collect(b, i, EV.Immunity, s, -1)
     if h.n == 0:
@@ -696,7 +792,9 @@ def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
         effect = effect_of(h, k)
         if skipped(b, i, effect, holder_of(h, k)):
             continue
-        if immune == V.sandstorm and (effect == A.sandveil or effect == V.dig or effect == V.dive):
+        if immune == V.sandstorm and (effect == A.sandveil or effect == A.sandforce or effect == A.sandrush or effect == V.dig or effect == V.dive):
+            return True
+        if effect == A.overcoat and (immune == V.sandstorm or immune == V.hail or (immune == V.powder and b[0].gen > 5)):
             return True
         if immune == V.hail and (effect == A.snowcloak or effect == A.icebody or effect == V.dig or effect == V.dive):
             return True

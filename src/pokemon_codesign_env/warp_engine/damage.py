@@ -20,11 +20,6 @@ COLUMNS, OWN_COLUMNS = len(COLUMN), COLUMN["hit"]
 
 
 @wp.func
-def set_mv(b: Batch, i: int, column: int, value: int):
-    b[0].mv[column, i] = value
-
-
-@wp.func
 def load_move(b: Batch, i: int, row: int):
     """``getActiveMove``. A negative row is a move without data: -1 for hitting oneself, -2 for recharging."""
     for column in range(COLUMNS):
@@ -142,7 +137,7 @@ def stage_accuracy(b: Batch, i: int, u: int, t: int) -> wp.float64:
 
 
 @wp.func
-def accuracy_factor(b: Batch, i: int, t: int, effect: int) -> int:
+def accuracy_factor(b: Batch, i: int, u: int, t: int, effect: int, holder: int) -> int:
     """The ``ModifyAccuracy`` handlers from Gen 5: the factor in 4096ths, 0 for none"""
     if effect == A.compoundeyes:
         return 5325
@@ -162,6 +157,8 @@ def accuracy_factor(b: Batch, i: int, t: int, effect: int) -> int:
         return wp.where(will_move(b, i, t) < 0, 4915, 0)
     if effect == V.gravity:
         return 6840
+    if effect == A.victorystar:
+        return wp.where(holder == u, 4506, 0)
     return 0
 
 
@@ -195,8 +192,12 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
             remove(b, i, u, V.micleberry)
         if sure:
             continue
+        if effect == A.wonderskin:
+            if mv(b, i, C.category) == 2:
+                value = wp.float64(50.0)
+            continue
         if b[0].gen > 4:
-            factor = accuracy_factor(b, i, t, effect)
+            factor = accuracy_factor(b, i, u, t, effect, holder)
             if factor != 0:
                 modifier = chain(modifier, factor)
             continue
@@ -355,7 +356,12 @@ def hits(b: Batch, i: int, u: int, t: int) -> bool:
 @wp.func
 def weight_of(b: Batch, i: int, s: int) -> int:
     """``getWeight``, in hectograms"""
-    return wp.max(b[0].weight[s, i], 1)
+    weight = b[0].weight[s, i] + 0
+    if has_ability(b, i, s, A.heavymetal) and not suppressed(b, i, s, A.heavymetal):
+        weight *= 2
+    elif has_ability(b, i, s, A.lightmetal) and not suppressed(b, i, s, A.lightmetal):
+        weight = weight // 2
+    return wp.max(weight, 1)
 
 
 @wp.func
@@ -536,7 +542,7 @@ def move_power(b: Batch, i: int, u: int, t: int) -> int:
     if row == M.smellingsalts:
         return wp.where(status(b, i, t) == PAR, 2 * power, power)
     if row == M.wakeupslap:
-        return wp.where(status(b, i, t) == SLP, 2 * power, power)
+        return wp.where(status(b, i, t) == SLP or has_ability(b, i, t, A.comatose), 2 * power, power)
     if row == M.frustration:
         return wp.max((255 - b[0].happiness[u, active(b, i, u), i]) * 10 // 25, 1)
     if row == M.return_:
@@ -631,6 +637,8 @@ def crit(b: Batch, i: int, u: int, t: int) -> bool:
         ratio = 5
     if here and has_ability(b, i, u, A.superluck):
         ratio += 1
+    elif here and has_ability(b, i, u, A.merciless) and (status(b, i, t) == PSN or status(b, i, t) == TOX):
+        ratio = 5
     item = held(b, i, u)
     if here and not ignores_item(b, i, u):
         number = b[0].species_table[b[0].forme[u, i], 0]
@@ -702,8 +710,21 @@ def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
         if skipped(b, i, effect, s):
             continue
         factor = int(0)
-        if effect == A.filter or effect == A.solidrock:
+        if effect == A.filter or effect == A.solidrock or effect == A.prismarmor:
             factor = wp.where(strong > 0, 3072, 0)
+        elif effect == A.neuroforce:
+            factor = wp.where(strong > 0, 5120, 0)
+        elif effect == A.multiscale or effect == A.shadowshield:
+            factor = wp.where(hp(b, i, t) >= max_hp(b, i, t), 2048, 0)
+        elif effect == A.icescales:
+            factor = wp.where(mv(b, i, C.category) == 1, 2048, 0)
+        elif effect == A.punkrock:
+            factor = wp.where(mv(b, i, C.sound) != 0, 2048, 0)
+        elif effect == A.fluffy:
+            factor = wp.where(mv(b, i, C.type) == b[0].fire, 8192, 4096) // wp.where(mv(b, i, C.contact) != 0, 2, 1)
+        elif effect == A.ripen:  # it ate a Berry against this very hit
+            factor = wp.where(b[0].ability_data[s, i] != 0, 2048, 0)
+            b[0].ability_data[s, i] = 0
         elif effect == A.sniper:
             factor = wp.where(mv(b, i, C.crit) != 0, 6144, 0)
         elif effect == A.tintedlens:
@@ -737,7 +758,7 @@ def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
             kind = b[0].item_table[effect, IC.resists]
             reached = not has(b, i, t, V.substitute) or mv(b, i, C.bypasssub) != 0 or (mv(b, i, C.infiltrates) != 0 and b[0].gen > 5)
             if kind == mv(b, i, C.type) and kind != b[0].no_type and (strong > 0 or effect == I.chilanberry) and reached:
-                if eat_item(b, i, t):
+                if eat_item(b, i, t, u):
                     say(b, i, T.weakened, t, what=effect)
                     factor = 2048
         if factor != 0:
@@ -826,12 +847,16 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
     if not here:
         up = 0
         strength = spread_stat(b, i, u, slot, b[0].species[u, slot, i], attack_stat)
-    attack = staged(strength, boost_event(b, i, u, attack_stat, up))
+    if here:
+        up = boost_event(b, i, u, attack_stat, up)
+    attack = staged(strength, up)
     defense = staged(room_stat(b, i, t, defense_stat), boost_event(b, i, t, defense_stat, down))
     attack = power_event(b, i, wp.where(physical, EV.ModifyAtk, EV.ModifySpA), u, t, attack)
     defense = power_event(b, i, wp.where(defense_stat == DEF, EV.ModifyDef, EV.ModifySpD), t, u, defense)
     level = b[0].level[u, slot, i]
     value = int(wp.int64(2 * level // 5 + 2) * wp.int64(power) * wp.int64(attack) // wp.int64(wp.max(defense, 1)) // wp.int64(50)) + 2
+    if mv(b, i, C.bond) != 0 and mv(b, i, C.hit) > 1:
+        value = modify(value, wp.where(b[0].gen > 6, 1024, 2048))
     value = power_event(b, i, EV.WeatherModifyDamage, u, t, value)
     if critical:
         value = wp.where(b[0].gen < 6, 2 * value, value * 3 // 2)

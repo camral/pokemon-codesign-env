@@ -484,6 +484,49 @@ POOLS = {
     "newer turns": dict(ability="moldbreaker runaway static sturdy noguard", item="leftovers quickclaw laggingtail sitrusberry custapberry focussash",
                         move="instruct shedtail partingshot chillyreception beakblast shelltrap revivalblessing explosion memento tackle closecombat earthquake surf "
                              "quickattack counter mirrorcoat pursuit uturn batonpass substitute protect encore spore spikes gigaimpact hail swordsdance relicsong"),
+    "newer damage": dict(ability="aerilate analytic aurabreak darkaura defeatist dragonsmaw fairyaura flareboost fluffy furcoat galvanize grasspelt icescales merciless "
+                                 "multiscale neuroforce pixilate prismarmor punkrock refrigerate rockypayload sandforce sharpness steelworker steelyspirit strongjaw "
+                                 "toughclaws toxicboost transistor waterbubble megalauncher stakeout moldbreaker normalize battery powerspot",
+                         item="leftovers toxicorb flameorb lifeorb expertbelt",
+                         move="tackle hypervoice bodyslam darkpulse crunch thief moonblast dazzlinggleam drainingkiss outrage dragonpulse stoneedge rockslide earthquake "
+                              "ironhead flashcannon thunderbolt thunderfang surf aquatail flamethrower firepunch shadowball nightslash airslash aurasphere toxic "
+                              "grassyterrain sandstorm uturn doublehit psyshock foulplay weatherball iondeluge electrify futuresight"),
+    "newer move abilities": dict(ability="sheerforce infiltrator longreach unseenfist prankster galewings triage quickdraw myceliummight victorystar wonderskin heavymetal "
+                                         "lightmetal liquidvoice sandrush slushrush surgesurfer moldbreaker serenegrace stench magicguard",
+                                 item="lifeorb kingsrock razorfang shellbell quickclaw custapberry laggingtail widelens zoomlens leftovers",
+                                 move="tackle bodyslam airslash ironhead rapidspin mortalspin ceaselessedge stoneaxe firepunch flamecharge poweruppunch triattack secretpower "
+                                      "electroshot scald sparklingaria hypervoice boomburst protect substitute reflect lightscreen auroraveil hail sandstorm "
+                                      "electricterrain thunderwave toxic taunt leechseed bravebird aircutter tailwind roost defog recover drainpunch heavyslam lowkick "
+                                      "grassknot quickattack fakeout encore soak confuseray uturn skillswap magiccoat snatch metronome dragondarts fling"),
+    "newer guards": dict(ability="magicbounce bulletproof eartheater goodasgold overcoat sapsipper wellbakedbody dazzling queenlymajesty armortail telepathy friendguard "
+                                 "moldbreaker prankster damp simple contrary soundproof levitate",
+                         item="leftovers sitrusberry",
+                         move="spikes stealthrock toxicspikes stickyweb toxic thunderwave willowisp leechseed growl taunt encore torment roar whirlwind defog spore stunspore "
+                              "sleeppowder powder shadowball energyball aurasphere earthquake energyball vinewhip flamethrower quickattack extremespeed suckerpunch "
+                              "perishsong flowershield rototiller fakeout magiccoat fly dig bounce phantomforce rapidspin explosion mindblown skillswap hail sandstorm"),
+    "newer hurt abilities": dict(ability="berserk angershell cottondown cursedbody electromorphosis windpower gooey tanglinghair innardsout ironbarbs justified "
+                                         "lingeringaroma mummy perishbody rattled stamina steamengine thermalexchange toxicdebris wanderingspirit watercompaction "
+                                         "weakarmor emergencyexit wimpout poisontouch toxicchain pickpocket magician moxie chillingneigh grimneigh beastboost "
+                                         "soulheart parentalbond sheerforce moldbreaker levitate",
+                                 item="leftovers sitrusberry lifeorb shellbell oranberry choicescarf",
+                                 move="tackle bodyslam darkpulse crunch surf flamethrower thunderbolt shadowball leechlife uturn doublekick bulletseed closecombat "
+                                      "airslash hurricane tailwind explosion toxic spikes toxicspikes futuresight highjumpkick suckerpunch dragondarts aircutter "
+                                      "icywind secretpower skillswap substitute recover hyperspacehole naturesmadness curse outrage"),
+    "newer stage abilities": dict(ability="contrary mirrorarmor defiant competitive opportunist guarddog rattled intimidate bigpecks fullmetalbody mindseye flowerveil "
+                                          "intrepidsword dauntlessshield supersweetsyrup moody windrider ripen simple clearbody moldbreaker emergencyexit "
+                                          "regenerator imposter infiltrator",
+                                  item="leftovers liechiberry salacberry apicotberry whiteherb mentalherb",
+                                  move="swordsdance shellsmash growl screech closecombat overheat stickyweb partingshot octolock swagger flatter curse shiftgear "
+                                       "uturn batonpass roar whirlwind tailwind mist substitute superpower icywind psychup topsyturvy courtchange tackle "
+                                       "skillswap memento irondefense spectralthief metronome defog"),
+    "newer status abilities": dict(species="snorlax venusaur ferrothorn pecharunt miltank tyranitar", ability="comatose purifyingsalt waterbubble thermalexchange "
+                                           "pastelveil sweetveil flowerveil aromaveil corrosion poisonpuppeteer synchronize insomnia screencleaner cheekpouch cudchew "
+                                           "ripen harvest unnerve asoneglastrier asonespectrier protean libero gorillatactics dancer supremeoverlord swordofruin "
+                                           "tabletsofruin beadsofruin vesselofruin moldbreaker poisontouch curiousmedicine",
+                                   item="lumberry sitrusberry oranberry chilanberry occaberry leppaberry leftovers choiceband berryjuice liechiberry",
+                                   move="toxic willowisp spore yawn thunderwave rest sleeptalk snore dreameater hex wakeupslap nightmare poisonjab attract taunt "
+                                        "encore torment disable swordsdance quiverdance petaldance fierydance teeterdance flamethrower surf tackle fling bugbite "
+                                        "stuffcheeks reflect lightscreen auroraveil hail sunnyday uturn skillswap gastroacid explosion"),
     "newer effects": dict(move="alluringvoice burningjealousy direclaw anchorshot spiritshackle eeriespell clearsmog fellstinger steelbeam mindblown "
                                "firstimpression clangoroussoul filletaway upperhand thunderclap axekick supercellslam bloodmoon gigatonhammer psychicnoise "
                                "recover swordsdance quickattack protect uturn dragondarts populationbomb"),
@@ -491,7 +534,20 @@ POOLS = {
 
 
 # What came after Gen 4 and the engine knows by now
-NEWER = dict(species="", ability="", item="terrainextender heavydutyboots", move="""
+NEWER = dict(species="", ability="""
+    aerilate analytic armortail aurabreak battery bulletproof darkaura dazzling defeatist dragonsmaw eartheater fairyaura flareboost fluffy friendguard furcoat
+    galewings galvanize goodasgold grasspelt heavymetal icescales infiltrator lightmetal liquidvoice longreach magicbounce megalauncher merciless multiscale
+    myceliummight neuroforce overcoat pixilate powerspot prankster prismarmor propellertail punkrock queenlymajesty quickdraw refrigerate rockypayload
+    sandforce sandrush sapsipper shadowshield sharpness sheerforce slushrush stakeout stalwart steelworker steelyspirit strongjaw surgesurfer telepathy
+    toughclaws toxicboost transistor triage unseenfist victorystar waterbubble wellbakedbody wonderskin
+    angershell aromaveil asoneglastrier asonespectrier beadsofruin beastboost berserk bigpecks cheekpouch chillingneigh comatose competitive contrary
+    corrosion costar cottondown cudchew curiousmedicine cursedbody dancer dauntlessshield defiant electromorphosis emergencyexit flowerveil fullmetalbody
+    gooey gorillatactics grimneigh guarddog harvest healer hospitality imposter innardsout intrepidsword ironbarbs justified libero lingeringaroma magician
+    mindseye mirrorarmor moody moxie mummy opportunist parentalbond pastelveil perishbody pickpocket poisonpuppeteer poisontouch powerofalchemy protean
+    purifyingsalt rattled receiver regenerator ripen sandspit screencleaner seedsower soulheart stamina steamengine supersweetsyrup supremeoverlord
+    sweetveil swordofruin symbiosis tabletsofruin tanglinghair thermalexchange toxicchain toxicdebris unnerve vesselofruin wanderingspirit
+    watercompaction weakarmor wimpout windpower windrider
+""", item="terrainextender heavydutyboots", move="""
     accelerock acidspray acrobatics afteryou alluringvoice anchorshot appleacid aquacutter aquastep armorcannon aromaticmist astralbarrage aurawheel
     axekick babydolleyes barbbarrage behemothbash behemothblade bitterblade bittermalice bleakwindstorm bloodmoon blueflare bodypress boltbeak
     boltstrike boomburst branchpoke breakingswipe brutalswing bulldoze burningjealousy celebrate chillingwater chipaway chloroblast circlethrow

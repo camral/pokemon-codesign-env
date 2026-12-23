@@ -169,7 +169,7 @@ def lay_hazards(b: Batch, i: int, s: int):
             if since > done and since < oldest:
                 oldest = since
                 hazard = c
-        if hazard == 0 or hp(b, i, s) == 0:
+        if hazard == 0 or (hp(b, i, s) == 0 and b[0].gen > 4):  # in Gen 4 a Poison type that Spikes felled still absorbs Toxic Spikes
             return
         done = oldest
         entry_hazard(b, i, s, hazard)
@@ -215,9 +215,13 @@ def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
                     if (ability == A.airlock or ability == A.cloudnine) and not ignores_ability(b, i, s):
                         say(b, i, T.ability, s, what=ability)
                     start_ability(b, i, s)
+                    if ability == A.imposter and not ignores_ability(b, i, s):
+                        transform(b, i, s, 1 - s, ability)
                     faint_messages(b, i, False, True)
                     if b[0].ended[i] != 0:
                         return
+            if priority == -3:
+                copy_gains(b, i, s)
             item = items[s]
             if hp(b, i, s) == 0 or held(b, i, s) != item or b[0].item_order[s, i] != orders[s] or ignores_item(b, i, s):
                 continue
@@ -277,6 +281,8 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         if has_ability(b, i, s, A.naturalcure) and status(b, i, s) != 0:
             say(b, i, T.cured_natural, s)
             clear_status(b, i, s)
+        elif has_ability(b, i, s, A.regenerator):
+            b[0].hp[s, old, i] = wp.min(hp(b, i, s) + max_hp(b, i, s) // 3, max_hp(b, i, s))
         end_ability(b, i, s)
         cancel_actions(b, i, s, old)
         if move >= 0 and b[0].gen == 4:
@@ -575,11 +581,35 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
 
 
 @wp.func
+def moody(b: Batch, i: int, s: int):
+    """Two stages up in one stat, one down in another"""
+    change = Stages()
+    chosen = int(-1)
+    for step in range(2):
+        by = wp.where(step == 0, 2, -1)
+        able = int(0)
+        for stat in range(wp.where(b[0].gen < 8, 7, 5)):
+            able += int(stat != chosen and (b[0].boosts[s, stat, i] < 6 if by > 0 else b[0].boosts[s, stat, i] > -6))
+        if able == 0:
+            continue
+        pick = int(roll(b, i, able))
+        for stat in range(wp.where(b[0].gen < 8, 7, 5)):
+            if stat != chosen and (b[0].boosts[s, stat, i] < 6 if by > 0 else b[0].boosts[s, stat, i] > -6):
+                if pick == 0:
+                    chosen = stat
+                    change[stat] = by
+                    pick = -1
+                    break
+                pick -= 1
+    boost(b, i, s, change, s, A.moody, False)
+
+
+@wp.func
 def residual_holder(b: Batch, i: int, s: int, effect: int):
     """``onResidual`` of abilities and items"""
     full = max_hp(b, i, s)
     if effect == A.baddreams:
-        if hp(b, i, s) > 0 and hp(b, i, 1 - s) > 0 and status(b, i, 1 - s) == SLP:
+        if hp(b, i, s) > 0 and hp(b, i, 1 - s) > 0 and (status(b, i, 1 - s) == SLP or has_ability(b, i, 1 - s, A.comatose)):
             damage(b, i, 1 - s, max_hp(b, i, 1 - s) // 8, s, effect, False)
     elif effect == A.hydration:
         if weather(b, i) == V.raindance and status(b, i, s) != 0:
@@ -592,11 +622,35 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
                 cure_status(b, i, s)
     elif effect == A.pickup:
         item = b[0].last_item[1 - s, i] + 0
-        if held(b, i, s) == 0 and item != 0 and b[0].used_item[1 - s, i] != 0:
+        if held(b, i, s) == 0 and item != 0 and b[0].used_item[1 - s, i] != 0 and not (b[0].gen > 4 and fainted(b, i, 1 - s)):
             roll(b, i, 1)
             b[0].last_item[1 - s, i] = 0
             say(b, i, T.got, s, what=item, cause=effect)
             set_item(b, i, s, item)
+    elif effect == A.cudchew:
+        count = b[0].ability_data[s, i] - 1
+        if count > 0 and hp(b, i, s) > 0:
+            b[0].ability_data[s, i] = count
+            if count % 4 == 0:
+                berry = count // 4
+                say(b, i, T.active, s, what=effect)
+                say(b, i, T.eaten, s, what=berry)
+                eat_effect(b, i, s, berry, -1)
+                b[0].ate_berry[s, active(b, i, s), i] = 1
+                b[0].ability_data[s, i] = 0
+    elif effect == A.harvest:
+        grows = weather(b, i) == V.sunnyday or weather(b, i) == V.desolateland
+        if not grows:
+            grows = roll(b, i, 2) < 1
+        berry = b[0].last_item[s, i] + 0
+        if grows and hp(b, i, s) > 0 and held(b, i, s) == 0 and is_berry(b, berry):
+            set_item(b, i, s, berry)
+            b[0].last_item[s, i] = 0
+            say(b, i, T.got, s, what=berry, cause=effect)
+    elif effect == A.moody:
+        moody(b, i, s)
+    elif effect == A.opportunist:
+        copy_gains(b, i, s)
     elif effect == A.speedboost:
         if b[0].active_turns[s, i] != 0:
             boost_one(b, i, s, SPE, 1, s, effect)
@@ -680,8 +734,9 @@ def residual(b: Batch, i: int):
                 if b[0].turns[s, c, i] != 0:
                     b[0].turns[s, c, i] = b[0].turns[s, c, i] - 1
                     if b[0].turns[s, c, i] == 0:
+                        timed = b[0].gen == 5 and b[0].extra[s, c, i] == M.futuresight  # this one move ends by its duration, not by a handler
                         expire(b, i, s, effect)
-                        if effect == V.futuremove and b[0].gen > 4:
+                        if effect == V.futuremove and b[0].gen > 4 and not timed:
                             faint_messages(b, i, False, True)
                         if b[0].ended[i] != 0:
                             return
@@ -735,6 +790,9 @@ def disable_moves(b: Batch, i: int, s: int):
                     drop(b, i, s, V.choicelock)
             elif not ignores_item(b, i, s):
                 disable_others(b, i, s, row)
+        elif effect == A.gorillatactics:
+            if b[0].ability_data[s, i] != 0 and not ignores_ability(b, i, s):
+                disable_others(b, i, s, b[0].ability_data[s, i] - 1)
         elif effect == V.encore:
             if known(b, i, s, data(b, i, s, V.encore)):
                 disable_others(b, i, s, data(b, i, s, V.encore))
@@ -753,7 +811,7 @@ def disable_moves(b: Batch, i: int, s: int):
                 elif effect == V.throatchop:
                     off = b[0].move[row, C.sound] != 0
                 elif effect == V.taunt:
-                    off = b[0].move[row, C.category] == 2
+                    off = b[0].move[row, C.category] == 2 and (row != M.mefirst or b[0].gen == 4)
                 elif effect == V.torment:
                     off = row == b[0].last_move[s, i] and row != M.struggle
                 elif effect == V.imprison:
@@ -933,6 +991,9 @@ def finish_action(b: Batch, i: int, kind: int):
         return
     if b[0].gen > 4:
         each_update(b, i)
+        for s in range(2):
+            emergency_exit(b, i, s, b[0].exit_hp[s, i])
+            b[0].exit_hp[s, i] = 0
     asked = int(0)
     for s in range(2):
         if b[0].switch_flag[s, i] != 0:
@@ -978,8 +1039,8 @@ def before_turn(b: Batch, i: int):
         k = will_move(b, i, s)
         if ready and k >= 0 and will_move(b, i, 1 - s) >= 0:
             a = queued(b, i, k)
-            speed = action_speed(b, i, s)
-            b[0].speed[s, i] = speed
+            b[0].speed[s, i] = action_speed(b, i, s)
+            speed = action_speed(b, i, s)  # worked out twice, as in ``bring_in``
             insert_action(b, i, Action(CUSTAP, a[1] + 1, speed, s, a[4], a[5]))
 
 
@@ -1039,13 +1100,19 @@ def run_action(b: Batch, i: int, a: Action):
     kind = a[0]
     s = a[3]
     slot = a[4]
+    for side in range(2):
+        b[0].exit_hp[side, i] = wp.where(kind == RESIDUAL or (kind == RUN_SWITCH and side == s), hp(b, i, side), 0)
     if kind == USE_MOVE or kind == FIRST_MOVE or kind == BEFORE_MOVE or kind == CHARGE_MOVE:
         if active(b, i, s) != slot or b[0].in_play[s, i] == 0:
             return
         if kind == USE_MOVE or kind == FIRST_MOVE:
             b[0].priority_now[i] = whole_priority(a[1]) // 10
-            run_move(b, i, s, a[5], b[0].called_up[s, i] - 1)
+            row = a[5]
+            if row >= 0:  # by Prankster
+                b[0].boosted_now[i] = int(b[0].move[row, C.category] == 2 and b[0].priority_now[i] == b[0].move[row, C.priority] + 1)
+            run_move(b, i, s, row, b[0].called_up[s, i] - 1)
             b[0].priority_now[i] = 0
+            b[0].boosted_now[i] = 0
         else:
             row = a[5]
             add_volatile(b, i, s, readiness(row), s, FX.move + row)

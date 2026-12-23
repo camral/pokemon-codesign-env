@@ -50,7 +50,7 @@ TEXT = dict(
     notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",
     immune_ohko="|-immune|{who}|[ohko]", immune_confusion="|-immune|{who}|confusion{from_}", immune_oblivious="|-immune|{who}|[from] Oblivious",
     supereffective="|-supereffective|{who}", resisted="|-resisted|{who}", crit="|-crit|{who}", ohko="|-ohko", hitcount="|-hitcount|{who}|{value}",
-    cant="|cant|{who}|{reason}{using}", damp="|cant|{who}|ability: Damp|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
+    cant="|cant|{who}|{reason}{using}", damp="|cant|{who}{because}|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
     prepare_early="|-prepare|{who}|{what}|[premajor]", instructed="|-singleturn|{who}|move: Instruct|[of] {other}", tea="|-fieldactivate|move: Teatime",
     haunted="|-activate|{who}|move: Poltergeist|{what}", prepare_at="|-prepare|{who}|{what}|{other}", sky_drop_end="|-end|{who}|Sky Drop", sky_drop_ends="|-end|{who}|Sky Drop|[interrupt]",
     too_heavy="|-fail|{who}|{full}|[heavy]", octolock_end="|-end|{who}|Octolock|[partiallytrapped]|[silent]",
@@ -58,13 +58,15 @@ TEXT = dict(
     mimic="|-start|{who}|Mimic|{move}", leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|{full}|{move}|{number}",
     broken="|-activate|{who}|{full}|[broken]", protected="|-activate|{who}|Protect", sub_hit="|-activate|{who}|Substitute|[damage]",
     magnitude="|-activate|{who}|move: Magnitude|{magnitude}", beat_up="|-activate|{who}|move: Beat Up|[of] {name}",
-    skill_swap="|-activate|{who}|Skill Swap|||[of] {other}", pay_day="|-fieldactivate|move: Pay Day", perish_song="|-fieldactivate|move: Perish Song",
+    skill_swap="|-activate|{who}|Skill Swap|||[of] {other}", block="|-block|{who}|{full}{of_}", as_one="|-ability|{who}|As One",
+    mummified="|-activate|{who}|{full}|{other}|[ability] {old}", fallen="|-start|{who}|fallen{value}|[silent]", fallen_end="|-end|{who}|fallen{fallen}|[silent]",
+    charged="|-start|{who}|Charge|{move}{from_}", start_cursed="|-start|{who}|Disable|{cursed}|[from] ability: Cursed Body|[of] {other}", pay_day="|-fieldactivate|move: Pay Day", perish_song="|-fieldactivate|move: Perish Song",
     ability="|-ability|{who}|{what}", new_ability="|-ability|{who}|{what}|{old}{from_}{of_}",
     used="|-enditem|{who}|{what}", eaten="|-enditem|{who}|{what}|[eat]", weakened="|-enditem|{who}|{what}|[weaken]",
     lost="|-enditem|{who}|{what}{from_}{of_}", lost_silent="|-enditem|{who}|{what}|[silent]{from_}{of_}",
     stolen="|-enditem|{who}|{what}|[from] stealeat|[move] {move}|[of] {other}", got="|-item|{who}|{what}{from_}{of_}",
     warned="|-activate|{who}|{full}|{move}|[of] {other}", frisked="|-item|{who}|{what}|[from] ability: Frisk|[of] {other}",
-    frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}",
+    frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}{from_}",
     forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}")
 MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
@@ -91,9 +93,10 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "Physical Shell Side Arm", "Special Shell Side Arm",
          "{what}'s BP doubled on grounded target.", "{what} uses Def boosts when Wonder Room is active.",
          "Normal-type moves become Electric-type after using {what}.", "Mat Block only works on your first turn out.",
-         "Psychic Terrain doesn't affect airborne Pok\u00e9mon.")
+         "Psychic Terrain doesn't affect airborne Pok\u00e9mon.", "Since gen 7, Dark is immune to Prankster moves.",
+         "In Gen 8, Court Change Sticky Web counts as lowering your own Speed, and {what} only affects stats lowered by foes.")
 HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid",
-                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne"))})
+                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
@@ -221,8 +224,17 @@ class _Fields(dict):
     def get_slot(self):
         return self.get_move() + (f" {self.script.types[self.b]}" if self.b >= 0 else "")
 
+    def get_cursed(self):
+        return self.get_move() + (f" {self.script.types[self.reason_ - 1]}" if self.reason_ else "")
+
+    def get_fallen(self):
+        return str(self.number_) if self.number_ else "undefined"
+
     def get_from(self):
         return f"|[from] {self._full(self.reason_)}" if self.reason_ else ""
+
+    def get_because(self):
+        return f"|{self._full(self.reason_)}"
 
     def get_by(self):
         return f"|[from] {self._name(self.reason_)}" if self.reason_ else ""
@@ -330,7 +342,7 @@ class _Fields(dict):
         return f"{self.get_species()}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}"
 
     def get_kept(self):
-        return ("", "|Attack", "|accuracy")[self.number_]
+        return ("", "|Attack", "|accuracy", "|Defense")[self.number_]
 
     def get_reason(self):
         return CANT[self.effect][0]

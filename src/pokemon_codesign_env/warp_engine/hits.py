@@ -16,7 +16,7 @@ from .tables import EFFECT_SIZE, EV, MAX_SECONDARIES, PREFIXES
 CALL = -6
 FROM_HIT, FROM_FAILURE = 1, 2  # how the calling move goes on: its onHit worked, or it was stopped
 # What makes a Pokemon use a move, if not another move (0 and up) or its own choice (-1)
-BY_QUICK_CLAW, BY_MAGIC_COAT, BY_LOCK, BY_SNATCH, BY_PURSUIT = -2, -3, -4, -5, -6
+BY_QUICK_CLAW, BY_MAGIC_COAT, BY_LOCK, BY_SNATCH, BY_PURSUIT, BY_MAGIC_BOUNCE, BY_DANCER = -2, -3, -4, -5, -6, -7, -8
 ALWAYS = 1000  # the chance of a secondary without one
 BLOWN_AWAY = wp.types.vector(length=9, dtype=int)(V.reflect, V.lightscreen, V.auroraveil, V.safeguard, V.mist, V.spikes, V.toxicspikes, V.stealthrock,
                                                   V.stickyweb)
@@ -70,6 +70,11 @@ def add_side(b: Batch, i: int, s: int, condition: int, source: int) -> int:
     b[0].by[s, c, i] = 16 * source + active(b, i, source)
     b[0].data[s, c, i] = 1
     say(b, i, T.start, s, what=condition)
+    if condition == V.tailwind:  # the ``SideConditionStart`` event
+        if has_ability(b, i, s, A.windrider):
+            boost_one(b, i, s, ATK, 1, s, A.windrider)
+        elif has_ability(b, i, s, A.windpower):
+            add_volatile(b, i, s, V.charge, s, A.windpower)
     return TRUE
 
 
@@ -89,10 +94,8 @@ def add_slot(b: Batch, i: int, s: int, condition: int, source: int) -> int:
     turns = int(b[0].duration[condition - CB])
     if condition == V.wish:
         turns = 2
-        if b[0].turn[i] % 256 == 0 and (b[0].gen > 7 or b[0].turn[i] == 256):
+        if b[0].turn[i] == 256:  # Showdown says that the wish will never come true, but Custom Games do not wrap the turn count around
             hint(b, i, HINT.wish, b[0].turn[i])
-            if b[0].gen > 7:  # the turn count wraps around, and the wish never comes true
-                turns = 0
     put(b, i, s, condition, turns)
     b[0].by[s, condition - CB, i] = active(b, i, source)
     b[0].data[s, condition - CB, i] = max_hp(b, i, source) // 2
@@ -179,6 +182,8 @@ def add_secondary(b: Batch, i: int, chance: int, new_status: int, volatile: int)
         b[0].problem[i] = 2
         return
     set_mv(b, i, C.chance_0 + k, chance)
+    for column in range(EFFECT_SIZE):  # Sheer Force leaves the effects it took away
+        set_mv(b, i, C.sec0_status + k * EFFECT_SIZE + column, 0)
     set_mv(b, i, C.sec0_status + k * EFFECT_SIZE, new_status)
     set_mv(b, i, C.sec0_volatile + k * EFFECT_SIZE, volatile)
     set_mv(b, i, C.secondaries, k + 1)
@@ -194,6 +199,8 @@ def prepare_fling(b: Batch, i: int, u: int) -> int:
     set_mv(b, i, C.power, b[0].item_table[item, IC.fling_power])
     if b[0].item_table[item, IC.berry] != 0 or item == I.mentalherb or item == I.whiteherb:
         set_mv(b, i, C.item, item)
+        if has_ability(b, i, u, A.cudchew):
+            eaten(b, i, u, item, u, False)
     elif b[0].item_table[item, IC.fling_status] != 0 or b[0].item_table[item, IC.fling_volatile] != 0:
         add_secondary(b, i, ALWAYS, b[0].item_table[item, IC.fling_status], b[0].item_table[item, IC.fling_volatile])
     add_volatile(b, i, u, V.fling, u, FX.move + M.fling)
@@ -259,8 +266,32 @@ def prepare(b: Batch, i: int, u: int) -> int:
 
 
 @wp.func(inline=False)
+def prepare_ability(b: Batch, i: int, u: int):
+    """The ``PrepareHit`` event for the user's ability: Protean, Libero and Parental Bond"""
+    if b[0].absent[i] != 0 or ignores_ability(b, i, u) or mv(b, i, C.futuremove) != 0:
+        return
+    ability = b[0].ability[u, i]
+    if ability == A.protean or ability == A.libero:
+        kind = mv(b, i, C.type) + 0
+        if mv(b, i, C.bounced) != 0 or mv(b, i, C.caller) == BY_SNATCH or mv(b, i, C.calls) != 0 or kind >= b[0].no_type or only_type(b, i, u, kind):
+            return
+        if b[0].gen > 8 and b[0].ability_data[u, i] != 0:
+            return
+        if set_type(b, i, u, kind):
+            b[0].ability_data[u, i] = 1
+            say(b, i, T.typechange, u, value=kind, cause=ability)
+    elif ability == A.parentalbond:
+        if mv(b, i, C.category) != 2 and mv(b, i, C.max_hits) == 1 and mv(b, i, C.row) != M.beatup and mv(b, i, C.noparentalbond) == 0 and mv(b, i, C.charge) == 0:
+            set_mv(b, i, C.min_hits, 2)
+            set_mv(b, i, C.max_hits, 2)
+            set_mv(b, i, C.bond, 1)
+
+
+@wp.func(inline=False)
 def snatched(b: Batch, i: int, u: int, t: int) -> int:
     """The ``PrepareHit`` event: Snatch steals the move"""
+    if b[0].gen > 5:
+        prepare_ability(b, i, u)
     if not has(b, i, 0, V.snatch) and not has(b, i, 1, V.snatch):
         return TRUE
     h = collect(b, i, EV.PrepareHit, u, t)
@@ -269,7 +300,11 @@ def snatched(b: Batch, i: int, u: int, t: int) -> int:
     h = sort(b, i, h)
     if mv(b, i, C.snatch) == 0:
         return TRUE
-    s = holder_of(h, 0)
+    s = int(holder_of(h, 0))
+    for k in range(h.n):
+        if effect_of(h, k) == V.snatch:
+            s = holder_of(h, k)
+            break
     if b[0].gen > 4 and mv(b, i, C.caller) == BY_SNATCH:
         return TRUE
     drop(b, i, s, V.snatch)
@@ -293,7 +328,7 @@ def future_sight(b: Batch, i: int, u: int, t: int) -> int:
         set_mv(b, i, C.type, b[0].no_type)
         amount = get_damage(b, i, u, t, False)
         set_mv(b, i, C.type, kind)
-    put(b, i, t, V.futuremove, wp.where(b[0].gen > 7 and b[0].turn[i] > 254, 0, 3))
+    put(b, i, t, V.futuremove, 3)
     if b[0].turn[i] >= 253:
         hint(b, i, HINT.overflow, 0)
     b[0].data[t, V.futuremove - CB, i] = amount
@@ -441,7 +476,7 @@ def attempt(b: Batch, i: int, u: int, t: int) -> int:
             return FALSE
         return wp.where(b[0].damaged_this_turn[u, slot, i] != 0, TRUE, FALSE)
     if row == M.sleeptalk or row == M.snore:
-        return wp.where(status(b, i, u) == SLP, TRUE, FALSE)
+        return wp.where(status(b, i, u) == SLP or has_ability(b, i, u, A.comatose), TRUE, FALSE)
     if row == M.suckerpunch or row == M.thunderclap:
         k = will_move(b, i, t)
         works = False
@@ -462,7 +497,7 @@ def attempt(b: Batch, i: int, u: int, t: int) -> int:
     if row == M.stockpile:
         return wp.where(has(b, i, u, V.stockpile) and data(b, i, u, V.stockpile) >= 3, FALSE, TRUE)
     if row == M.rest:
-        if status(b, i, u) == SLP:
+        if status(b, i, u) == SLP or has_ability(b, i, u, A.comatose):
             return FALSE
         if hp(b, i, u) == max_hp(b, i, u):
             say(b, i, T.fail_heal, u)
@@ -483,7 +518,7 @@ def works_on(b: Batch, i: int, u: int, t: int) -> bool:
     if row == M.attract or row == M.captivate:
         return opposite(b, i, u, t)
     if row == M.dreameater:
-        return status(b, i, t) == SLP and not (b[0].gen == 4 and has(b, i, t, V.substitute))
+        return (status(b, i, t) == SLP or has_ability(b, i, t, A.comatose)) and not (b[0].gen == 4 and has(b, i, t, V.substitute))
     if row == M.endeavor:
         return hp(b, i, u) < hp(b, i, t)
     if row == M.octolock:
@@ -749,7 +784,7 @@ def guarded(b: Batch, i: int, u: int, t: int, guard: int) -> int:
 @wp.func(inline=False)
 def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
     """The ``TryHit`` event for target ``t``: TRUE, NULL if something stops the move, or CALL for Magic Coat"""
-    NULL  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    FROM_FAILURE; NULL  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     h = Handlers()
     h = add_pokemon(b, i, h, EV.TryHit * PREFIXES + ON, t)
     h = add_conditions(b, i, h, EV.TryHit * PREFIXES + ON, t, 0, 1)
@@ -793,6 +828,9 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
                 if b[0].gen == 4:
                     drop(b, i, t, V.magiccoat)
                 return call_move(b, i, row, t, BY_MAGIC_COAT, FROM_FAILURE)
+        elif effect == A.magicbounce:
+            if t != u and mv(b, i, C.bounced) == 0 and mv(b, i, C.reflectable) != 0 and not semi_invulnerable(b, i, t):
+                return call_move(b, i, row, t, BY_MAGIC_BOUNCE, FROM_FAILURE)
         elif effect == A.sturdy:
             if mv(b, i, C.ohko) != 0:
                 say(b, i, T.immune, t, cause=effect)
@@ -832,12 +870,23 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
                     if boost_one(b, i, t, SPA, 1, t, effect) != TRUE:
                         say(b, i, T.immune, t, cause=effect)
                     return NULL
+            elif effect == A.sapsipper or effect == A.wellbakedbody or effect == A.windrider:
+                if (effect == A.sapsipper and kind == b[0].grass) or (effect == A.wellbakedbody and kind == b[0].fire) or (
+                        effect == A.windrider and mv(b, i, C.wind) != 0):
+                    if boost_one(b, i, t, wp.where(effect == A.wellbakedbody, DEF, ATK), wp.where(effect == A.wellbakedbody, 2, 1), t, effect) != TRUE:
+                        say(b, i, T.immune, t, cause=effect)
+                    return NULL
+            elif (effect == A.bulletproof and mv(b, i, C.bullet) != 0) or (effect == A.goodasgold and mv(b, i, C.category) == 2) or (
+                    effect == A.overcoat and mv(b, i, C.powder) != 0 and not has_type(b, i, t, b[0].grass)):
+                say(b, i, T.immune, t, cause=effect)
+                return NULL
             elif effect == A.motordrive:
                 if kind == b[0].electric:
                     if boost_one(b, i, t, SPE, 1, t, effect) != TRUE:
                         say(b, i, T.immune, t, cause=effect)
                     return NULL
-            elif (effect == A.voltabsorb and kind == b[0].electric) or ((effect == A.waterabsorb or effect == A.dryskin) and kind == b[0].water):
+            elif (effect == A.voltabsorb and kind == b[0].electric) or ((effect == A.waterabsorb or effect == A.dryskin) and kind == b[0].water) or (
+                    effect == A.eartheater and kind == b[0].ground):
                 if heal_from(b, i, t, max_hp(b, i, t) // 4, u, effect) <= 0:
                     say(b, i, T.immune, t, cause=effect)
                 return NULL
@@ -1140,7 +1189,7 @@ def copy_crit_volatiles(b: Batch, i: int, u: int, t: int, row: int):
 
 
 @wp.func
-def transform(b: Batch, i: int, u: int, t: int) -> int:
+def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
     """``transformInto``"""
     if fainted(b, i, t) or b[0].transformed[t, i] != 0:
         return FALSE
@@ -1177,7 +1226,7 @@ def transform(b: Batch, i: int, u: int, t: int) -> int:
     for stat in range(7):
         b[0].boosts[u, stat, i] = b[0].boosts[t, stat, i]
     copy_crit_volatiles(b, i, u, t, M.transform)
-    say(b, i, T.transform, u, by=t)
+    say(b, i, T.transform, u, by=t, cause=cause)
     if b[0].gen > 4:
         old = b[0].ability[u, i] + 0
         end_ability(b, i, u)
@@ -1231,9 +1280,9 @@ def swap_abilities(b: Batch, i: int, u: int, t: int) -> int:
     b[0].ability[t, i] = own
     b[0].ability_data[u, i] = 0
     b[0].ability_data[t, i] = 0
-    if hp(b, i, t) > 0:
+    if hp(b, i, t) > 0 or b[0].gen > 4:
         start_ability(b, i, t)
-    if hp(b, i, u) > 0:
+    if hp(b, i, u) > 0 or b[0].gen > 4:
         start_ability(b, i, u)
     return UNDEF
 
@@ -1340,6 +1389,8 @@ def fling_item(b: Batch, i: int, u: int, t: int, item: int):
             say(b, i, T.restored, t)
     elif not ignores_item(b, i, t):
         eat_effect(b, i, t, item, u)
+    if is_berry(b, item):
+        eaten(b, i, t, item, u, False)
     if b[0].item_table[item, IC.eaten] != 0:
         b[0].ate_berry[t, active(b, i, t), i] = 1
 
@@ -1643,7 +1694,7 @@ def status_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
     if row == M.trick or row == M.switcheroo:
         return swap_items(b, i, u, t)
     if row == M.transform:
-        return transform(b, i, u, t)
+        return transform(b, i, u, t, 0)
     if row == M.skillswap:
         return swap_abilities(b, i, u, t)
     if row == M.roleplay:
@@ -1844,6 +1895,7 @@ def hit_code(b: Batch, i: int, u: int, t: int) -> int:
                 say(b, i, T.stolen, t, what=item, by=u, value=row)
                 if not ignores_item(b, i, u):
                     eat_effect(b, i, u, item, u)
+                eaten(b, i, u, item, u, True)
                 if b[0].item_table[item, IC.eaten] != 0:
                     b[0].ate_berry[u, active(b, i, u), i] = 1
     elif row == M.payday:
@@ -2058,7 +2110,94 @@ def recoil_berry(b: Batch, i: int, u: int, t: int, effect: int):
     if b[0].gen > 6 and hp(b, i, u) == 0:
         return
     if eat_item(b, i, t):
-        damage(b, i, u, max_hp(b, i, u) // 8, t, effect, b[0].gen < 7)
+        damage(b, i, u, max_hp(b, i, u) // wp.where(has_ability(b, i, t, A.ripen), 4, 8), t, effect, b[0].gen < 7)
+
+
+@wp.func(inline=False)
+def newer_answer(b: Batch, i: int, u: int, t: int, effect: int, amount: int):
+    """The ``DamagingHit`` handlers of abilities that came after Gen 4"""
+    PSN; TOX; DEF; SPE; ATK  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    kind = mv(b, i, C.type)
+    category = mv(b, i, C.category)
+    touches = mv(b, i, C.contact) != 0 and b[0].absent[i] == 0
+    if effect == A.poisontouch or effect == A.toxicchain:  # the attacker's
+        if has_ability(b, i, t, A.shielddust) or has_item(b, i, t, I.covertcloak) or (effect == A.poisontouch and not touches):
+            return
+        if roll(b, i, 10) < 3:
+            try_status(b, i, t, wp.where(effect == A.poisontouch, PSN, TOX), u, effect)
+    elif effect == A.cottondown:
+        if hp(b, i, u) > 0 or not fainted(b, i, u):
+            say(b, i, T.ability, t, what=effect)
+            slow = Stages()
+            slow[SPE] = -1
+            boost(b, i, u, slow, t, effect, True)
+    elif effect == A.gooey or effect == A.tanglinghair:
+        if touches:
+            say(b, i, T.ability, t, what=effect)
+            slow = Stages()
+            slow[SPE] = -1
+            boost(b, i, u, slow, t, effect, True)
+    elif effect == A.cursedbody:
+        if not has(b, i, u, V.disable) and mv(b, i, C.futuremove) == 0 and mv(b, i, C.row) != M.struggle:
+            if roll(b, i, 10) < 3:
+                add_volatile(b, i, u, V.disable, t, effect)
+    elif effect == A.electromorphosis:
+        add_volatile(b, i, t, V.charge, t, effect)
+    elif effect == A.windpower:
+        if mv(b, i, C.wind) != 0:
+            add_volatile(b, i, t, V.charge, t, effect)
+    elif effect == A.innardsout:
+        if hp(b, i, t) == 0 and b[0].absent[i] == 0:
+            damage(b, i, u, amount + mv(b, i, C.total_damage), t, effect, False)
+    elif effect == A.ironbarbs:
+        if touches:
+            damage(b, i, u, max_hp(b, i, u) // 8, t, effect, b[0].gen < 7)
+    elif effect == A.justified:
+        if kind == b[0].dark:
+            boost_one(b, i, t, ATK, 1, u, effect)
+    elif effect == A.lingeringaroma or effect == A.mummy:
+        old = b[0].ability[u, i] + 0
+        if touches and hp(b, i, u) > 0 and old != effect and b[0].ability_table[old, AC.cantsuppress] == 0:
+            end_ability(b, i, u)
+            say(b, i, T.mummified, t, what=effect, by=u, value=old)
+            b[0].ability[u, i] = effect
+            b[0].ability_data[u, i] = 0
+    elif effect == A.perishbody:
+        if touches and not has(b, i, u, V.perishsong):
+            say(b, i, T.ability, t, what=effect)
+            add_volatile(b, i, u, V.perishsong, t, effect)
+            add_volatile(b, i, t, V.perishsong, t, effect)
+    elif effect == A.rattled:
+        if kind == b[0].dark or kind == b[0].bug or kind == b[0].ghost:
+            boost_one(b, i, t, SPE, 1, u, effect)
+    elif effect == A.sandspit:
+        set_weather(b, i, V.sandstorm, t, True)
+    elif effect == A.seedsower:
+        set_terrain(b, i, V.grassyterrain, t, effect)
+    elif effect == A.stamina:
+        boost_one(b, i, t, DEF, 1, u, effect)
+    elif effect == A.steamengine:
+        if kind == b[0].water or kind == b[0].fire:
+            boost_one(b, i, t, SPE, 6, u, effect)
+    elif effect == A.thermalexchange:
+        if kind == b[0].fire:
+            boost_one(b, i, t, ATK, 1, u, effect)
+    elif effect == A.toxicdebris:
+        if category == 0 and (not has(b, i, u, V.toxicspikes) or data(b, i, u, V.toxicspikes) < 2):
+            say(b, i, T.active, t, what=effect)
+            add_side(b, i, u, V.toxicspikes, t)
+    elif effect == A.wanderingspirit:
+        if touches:
+            swap_abilities(b, i, u, t)
+    elif effect == A.watercompaction:
+        if kind == b[0].water:
+            boost_one(b, i, t, DEF, 2, u, effect)
+    elif effect == A.weakarmor:
+        if category == 0:
+            change = Stages()
+            change[DEF] = -1
+            change[SPE] = wp.where(b[0].gen < 7, 1, 2)
+            boost(b, i, t, change, t, effect, False)
 
 
 @wp.func
@@ -2067,6 +2206,8 @@ def damaging_hit_event(b: Batch, i: int, u: int, t: int, amount: int):
     PAR; PSN; SLP  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     h = Handlers()
     h = add_pokemon(b, i, h, EV.DamagingHit * PREFIXES + ON, t)
+    if b[0].absent[i] == 0 and b[0].gen > 4:
+        h = add_pokemon(b, i, h, EV.DamagingHit * PREFIXES + SOURCE, u)
     if h.n == 0:
         return
     if h.n > 1:
@@ -2078,9 +2219,11 @@ def damaging_hit_event(b: Batch, i: int, u: int, t: int, amount: int):
         effect = effect_of(h, k)
         if effect == V.frz and status(b, i, t) != FRZ:
             continue
-        if skipped(b, i, effect, t):
+        if skipped(b, i, effect, holder_of(h, k)):
             continue
-        if effect == V.frz:
+        if effect < ITEM_BASE and b[0].ability_table[effect, AC.answers] != 0:
+            newer_answer(b, i, u, t, effect, amount)
+        elif effect == V.frz:
             if kind == b[0].fire and category != 2:
                 cure_status(b, i, t)
         elif effect == V.counter or effect == V.mirrorcoat:
@@ -2144,7 +2287,10 @@ def after_hit_code(b: Batch, i: int, u: int, t: int):
     row = mv(b, i, C.row)
     slot = active(b, i, t)
     if row == M.rapidspin or row == M.mortalspin:
-        spin(b, i, u)
+        if mv(b, i, C.sheer) == 0:
+            spin(b, i, u)
+    elif (row == M.ceaselessedge or row == M.stoneaxe) and mv(b, i, C.sheer) != 0:
+        return
     elif row == M.ceaselessedge or row == M.stoneaxe or row == M.icespinner:
         leave_behind(b, i, u, row)
     elif row == M.knockoff and b[0].gen > 4:
@@ -2180,6 +2326,7 @@ def after_hit_code(b: Batch, i: int, u: int, t: int):
 def recoil(b: Batch, i: int, u: int, done: int):
     """``applyRecoilDamage``, which rounds from Gen 5"""
     if b[0].gen > 4:
+        before = hp(b, i, u)
         if mv(b, i, C.struggle) != 0:
             direct_damage(b, i, u, (max_hp(b, i, u) + 2) // 4, T.struggled)
         elif mv(b, i, C.own_recoil) != 0:
@@ -2187,6 +2334,7 @@ def recoil(b: Batch, i: int, u: int, done: int):
         elif mv(b, i, C.recoil_num) != 0:
             half = mv(b, i, C.recoil_den)
             damage(b, i, u, wp.max((2 * done * mv(b, i, C.recoil_num) + half) // (2 * half), 1), u, FX.recoil, False)
+        emergency_exit(b, i, u, before)
         return
     if mv(b, i, C.struggle) != 0:
         direct_damage(b, i, u, max_hp(b, i, u) // 4, T.struggled)
@@ -2215,10 +2363,13 @@ def hit_substitute_modern(b: Batch, i: int, u: int, t: int) -> int:
         den = 100 * mv(b, i, C.drain_den)
         heal(b, i, u, (taken * mv(b, i, C.drain_num) + den - 1) // den, t, FX.drain)
     row = mv(b, i, C.row)
+    sheer = mv(b, i, C.sheer) != 0
     if (row == M.rapidspin or row == M.mortalspin) and hp(b, i, u) > 0:
-        spin(b, i, u)
+        if not sheer:
+            spin(b, i, u)
     elif (row == M.ceaselessedge or row == M.stoneaxe or row == M.icespinner) and hp(b, i, u) > 0:
-        leave_behind(b, i, u, row)
+        if not sheer:
+            leave_behind(b, i, u, row)
     elif row == M.steelroller:
         clear_terrain(b, i)
     elif row == M.coreenforcer:
@@ -2344,6 +2495,9 @@ def secondary_code(b: Batch, i: int, u: int, t: int):
 @wp.func
 def secondaries(b: Batch, i: int, u: int, t: int, real: bool):
     """``secondaries``. ``real`` is false when a Substitute took the hit."""
+    if real and mv(b, i, C.secondaries) > 0 and b[0].ability[t, i] == A.shielddust and b[0].ability[u, i] == A.parentalbond:
+        if b[0].absent[i] == 0 and b[0].speed[u, i] == b[0].speed[t, i]:  # both have a handler for them
+            roll(b, i, 2)
     dusted = real and has_ability(b, i, t, A.shielddust) and not suppressed(b, i, t, A.shielddust)
     for k in range(MAX_SECONDARIES):
         if k >= mv(b, i, C.secondaries):
@@ -2356,6 +2510,8 @@ def secondaries(b: Batch, i: int, u: int, t: int, real: bool):
         chance = mv(b, i, C.chance_0 + k)
         if (own or any_stage(change)) and b[0].gen < 9:
             chance = chance % 256
+        if mv(b, i, C.bond) != 0 and mv(b, i, C.hit) < 2 and mv(b, i, C.row) == M.secretpower and mv(b, i, C.main_volatile + offset) != V.flinch:
+            continue
         if roll(b, i, 100) >= chance:
             continue
         if real:
@@ -2415,6 +2571,8 @@ def main_effects(b: Batch, i: int, u: int, t: int, dealt: int, real: bool) -> wp
         volatile = mv(b, i, C.main_volatile)
         if volatile != 0:
             did = combine(did, add_volatile(b, i, t, volatile, u, effect))
+            if volatile == V.magiccoat:
+                b[0].extra[t, V.magiccoat - CB, i] = mv(b, i, C.boosted)
         side = mv(b, i, C.side)
         if side != 0:
             did = combine(did, add_side(b, i, t, side, u))
@@ -2459,6 +2617,20 @@ def main_effects(b: Batch, i: int, u: int, t: int, dealt: int, real: bool) -> wp
     return wp.vec2i(combine(dealt, did), anything)
 
 
+@wp.func
+def break_auras(b: Batch, i: int, u: int, t: int):
+    """Aura Break, in the ``TryPrimaryHit`` event"""
+    if b[0].ability[0, i] != A.aurabreak and b[0].ability[1, i] != A.aurabreak:
+        return
+    h = collect(b, i, EV.TryPrimaryHit, t, u)
+    if h.n > 1:
+        h = sort(b, i, h)
+    for k in range(h.n):
+        if effect_of(h, k) == A.aurabreak and u != t and mv(b, i, C.category) != 2:
+            if not skipped(b, i, A.aurabreak, holder_of(h, k)):
+                set_mv(b, i, C.aura_break, 1)
+
+
 @wp.func(inline=False)
 def spread_hit(b: Batch, i: int, u: int, t: int) -> int:
     """``spreadMoveHit`` for the move itself: an amount of damage, TRUE, NULL (nothing failed, nothing happened), FALSE, or CALL.
@@ -2476,7 +2648,10 @@ def spread_hit(b: Batch, i: int, u: int, t: int) -> int:
             return FALSE
     dealt = int(TRUE)
     real = True
-    if not fieldwide and (u != t or b[0].absent[i] != 0) and mv(b, i, C.bypasssub) == 0 and has(b, i, t, V.substitute):
+    if not fieldwide:
+        break_auras(b, i, u, t)
+    if not fieldwide and (u != t or b[0].absent[i] != 0) and mv(b, i, C.bypasssub) == 0 and has(b, i, t, V.substitute) and (
+            mv(b, i, C.infiltrates) == 0 or b[0].gen < 6):
         if hit_substitute(b, i, u, t) == NULL:
             if mv(b, i, C.self_switch) != 0 and has_self(b, i) and hp(b, i, u) > 0:
                 switch_out_flag(b, i, u)
@@ -2532,9 +2707,12 @@ def spread_hit(b: Batch, i: int, u: int, t: int) -> int:
     if real:
         set_mv(b, i, C.whole, 1)
         if dealt >= 0 and b[0].gen > 4:
+            before = hp(b, i, u)
             damaging_hit_event(b, i, u, t, dealt)
             if hp(b, i, u) > 0:
                 after_hit_code(b, i, u, t)
+            if hp(b, i, u) > 0 and b[0].absent[i] == 0:
+                emergency_exit(b, i, u, before)
         elif dealt >= 0:
             if hp(b, i, u) > 0:
                 after_hit_code(b, i, u, t)
@@ -2546,6 +2724,9 @@ def spread_hit(b: Batch, i: int, u: int, t: int) -> int:
 def drags_out(b: Batch, i: int, s: int) -> bool:
     """The ``DragOut`` event"""
     if sky_dropped(b, i, s):
+        return False
+    if has_ability(b, i, s, A.guarddog) and not suppressed(b, i, s, A.guarddog):
+        say(b, i, T.active, s, what=A.guarddog)
         return False
     if has_ability(b, i, s, A.suctioncups) and not suppressed(b, i, s, A.suctioncups):
         say(b, i, T.active, s, what=A.suctioncups)

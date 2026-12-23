@@ -59,7 +59,7 @@ EVENTS = ("Accuracy", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf
           "ModifyAccuracy", "ModifyAtk", "ModifyBoost",
           "ModifyCritRatio", "ModifyDamage", "ModifyDamagePhase1", "ModifyDamagePhase2", "ModifyDef", "ModifyMove", "ModifySTAB", "ModifySpA",
           "ModifySpD", "ModifySpe", "MoveAborted", "PrepareHit",
-          "Residual", "SetStatus", "SwitchIn", "TrapPokemon", "TryAddVolatile", "TryBoost", "TryHeal", "TryHit", "TryMove", "Update", "Weather", "WeatherChange",
+          "Residual", "SetStatus", "SwitchIn", "TrapPokemon", "TryAddVolatile", "TryBoost", "TryHeal", "TryHit", "TryMove", "TryPrimaryHit", "Update", "Weather", "WeatherChange",
           "WeatherModifyDamage")
 FALSE_SWIPE_ROW = 1  # its place among the orders of handlers
 LAST = 1 << 30  # Showdown runs handlers without an order after those with one
@@ -80,16 +80,21 @@ MOVE_COLUMNS = ["row", "power", "accuracy", "priority", "type", "category", "bas
                 "recoil_num", "recoil_den", "heal_num", "heal_den", "selfdestruct", "ohko", "fixed_damage", "struggle", "crash", "breaks_protect",
                 "will_crit", "ignore_defense", "ignore_evasion", "attack_stat", "defense_stat", "foe_attacks", "power_hook", "thaws_target",
                 "ignores_ability", "newer", "own_recoil", "steals_boosts", "calls", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
-                "weather", "field", "side", "slot", "wide", "personal",
+                "weather", "field", "side", "slot", "wide", "personal", "sheer_boost",
                 "force_switch", "self_switch", "sleep_usable", "number", *FLAGS, "secondaries", *(f"chance_{k}" for k in range(MAX_SECONDARIES)),
                 *(f"{part}_{name}" for part in ("main", *(f"sec{k}" for k in range(MAX_SECONDARIES))) for name in _EFFECT)]
 # What a move gathers while it is used
 ACTIVE_COLUMNS = ["hit", "total_damage", "crit", "type_mod", "ignore_ability", "bounced", "caller", "infiltrates", "self_dropped", "allies", "item",
-                  "cents", "skips_hit", "crashing", "whole", "typed_by"]
+                  "cents", "skips_hit", "crashing", "whole", "typed_by", "sheer", "aura", "aura_break", "boosted", "bond"]
 COLUMN = {name: k for k, name in enumerate([*MOVE_COLUMNS, *ACTIVE_COLUMNS])}
 
 # Moves with a secondary effect that is code
 SECONDARY_CODE = ("triattack", "alluringvoice", "anchorshot", "burningjealousy", "direclaw", "eeriespell", "spiritshackle", "throatchop")
+
+# Abilities after Gen 4 that answer a hit (``newer_answer`` in hits.py)
+ANSWERS = ("cottondown", "cursedbody", "electromorphosis", "gooey", "innardsout", "ironbarbs", "justified", "lingeringaroma", "mummy", "perishbody",
+           "poisontouch", "rattled", "sandspit", "seedsower", "stamina", "steamengine", "tanglinghair", "thermalexchange", "toxicchain", "toxicdebris",
+           "wanderingspirit", "watercompaction", "weakarmor", "windpower")
 
 _KNOWN = {"num", "name", "handlers", "hooks", "basePower", "accuracy", "priority", "type", "category", "pp", "noPPBoosts", "critRatio", "target",
           "flags", "ignoreImmunity", "multihit", "drain", "recoil",
@@ -257,10 +262,10 @@ class Tables:
 
     def _abilities_and_items(self):
         flags = ("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain")
-        self.ability = np.zeros((CONDITION_BASE, len(flags) + 1), np.int32)
+        self.ability = np.zeros((CONDITION_BASE, len(flags) + 2), np.int32)
         for name, k in ABILITY_IDS.items():
             if name in self.abilities:
-                self.ability[k] = [*(flag in self.abilities[name]["flags"] for flag in flags), self.abilities[name]["suppressWeather"]]
+                self.ability[k] = [*(flag in self.abilities[name]["flags"] for flag in flags), self.abilities[name]["suppressWeather"], name in ANSWERS]
         # Per item: berry, choice, plate type, ignores Klutz, Natural Gift power and type, Fling power and status or volatile, boosted type and
         # power, held item cannot be taken, resisted type
         self.item = np.zeros((CONDITION_BASE, len(ITEM_COLUMNS)), np.int32)
@@ -303,7 +308,7 @@ class Tables:
                     fixed_damage=-1 if move.get("damage") == "level" else move.get("damage", 0),
                     struggle=move.get("struggleRecoil", False), crash=move.get("hasCrashDamage", False), breaks_protect=move.get("breaksProtect",
                             False),
-                    personal=move["target"] == "self", wide=move["target"] in ("allAdjacent", "allAdjacentFoes"), weather=CONDITION_IDS.get(move.get("weather", "").lower(), 0), field=CONDITION_IDS.get(move.get("pseudoWeather", "") + "field" * (name in SPORTS and self.gen > 5), 0), side=CONDITION_IDS.get(move.get("sideCondition"), 0),
+                    sheer_boost=name in ("electroshot", "orderup"), personal=move["target"] == "self", wide=move["target"] in ("allAdjacent", "allAdjacentFoes"), weather=CONDITION_IDS.get(move.get("weather", "").lower(), 0), field=CONDITION_IDS.get(move.get("pseudoWeather", "") + "field" * (name in SPORTS and self.gen > 5), 0), side=CONDITION_IDS.get(move.get("sideCondition"), 0),
                     slot=CONDITION_IDS.get(move.get("slotCondition", "").lower().replace(" ", ""), 0), force_switch=move.get("forceSwitch",
                             False), self_switch="selfSwitch" in move,
                     sleep_usable=move.get("sleepUsable", False), number=move["num"], **{flag: flag in flags for flag in FLAGS})

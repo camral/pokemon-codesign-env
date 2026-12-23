@@ -1272,7 +1272,7 @@ def start_battle(b: Batch, i: int):
         b[0].speed[s, i] = 0
         b[0].ability_data[s, i] = 0
         b[0].skip_switch_out[s, i] = 0
-        b[0].total_fainted[s, i] = 0
+        b[0].total_fainted[s, i] = b[0].size[s, i] - b[0].left[s, i]  # those that the League carried over
         b[0].fainted_now[s, i] = 0
         b[0].fainted_before[s, i] = 0
         b[0].called_up[s, i] = 0

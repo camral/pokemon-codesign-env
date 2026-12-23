@@ -20,14 +20,45 @@ Change = wp.types.vector(length=2, dtype=int)  # an event's value and its modifi
 
 @wp.struct
 class Handlers:
+    """The handlers of an event. ``what`` packs the effect (12 bits), its side (1), the prefix of its callback (3) and its row in ``spec``.
+
+    Kept small, because every event copies it several times.
+    """
     n: int
-    effect: Row
-    holder: Row
-    prefix: Row
-    order: Row
-    priority: Row
+    what: Row
     speed: Row
-    sub: Row
+
+
+@wp.func
+def effect_of(h: Handlers, k: int) -> int:
+    return h.what[k] & 4095
+
+
+@wp.func
+def holder_of(h: Handlers, k: int) -> int:
+    return (h.what[k] >> 12) & 1
+
+
+@wp.func
+def prefix_of(h: Handlers, k: int) -> int:
+    return (h.what[k] >> 13) & 7
+
+
+@wp.func
+def spec_of(b: Batch, h: Handlers, k: int, part: int) -> int:
+    """The order (0), priority (1) or subOrder (2) of a handler"""
+    return b[0].spec[h.what[k] >> 16, part]
+
+
+@wp.func
+def add_row(b: Batch, i: int, h: Handlers, row: int, prefix: int, effect: int, holder: int, speed: int) -> Handlers:
+    if h.n >= MOST:
+        b[0].problem[i] = 1
+        return h
+    h.what[h.n] = effect | (holder << 12) | (prefix << 13) | (row << 16)
+    h.speed[h.n] = speed
+    h.n = h.n + 1
+    return h
 
 
 @wp.func
@@ -35,47 +66,19 @@ def add_handler(b: Batch, i: int, h: Handlers, callback: int, effect: int, holde
     row = b[0].hook[callback, effect]
     if row == 0:
         return h
-    k = h.n
-    if k >= MOST:
-        b[0].problem[i] = 1
-        return h
-    h.effect[k] = effect
-    h.holder[k] = holder
-    h.prefix[k] = callback % PREFIXES
-    h.order[k] = b[0].spec[row, 0]
-    h.priority[k] = b[0].spec[row, 1]
-    h.speed[k] = speed
-    h.sub[k] = b[0].spec[row, 2]
-    h.n = k + 1
-    return h
+    return add_row(b, i, h, row, callback % PREFIXES, effect, holder, speed)
 
 
 @wp.func
 def swap(h: Handlers, j: int, k: int) -> Handlers:
     if j == k:
         return h
-    t = Row()
-    t[0] = h.effect[j]
-    t[1] = h.holder[j]
-    t[2] = h.prefix[j]
-    t[3] = h.order[j]
-    t[4] = h.priority[j]
-    t[5] = h.speed[j]
-    t[6] = h.sub[j]
-    h.effect[j] = h.effect[k]
-    h.holder[j] = h.holder[k]
-    h.prefix[j] = h.prefix[k]
-    h.order[j] = h.order[k]
-    h.priority[j] = h.priority[k]
+    what = h.what[j] + 0
+    speed = h.speed[j] + 0
+    h.what[j] = h.what[k]
     h.speed[j] = h.speed[k]
-    h.sub[j] = h.sub[k]
-    h.effect[k] = t[0]
-    h.holder[k] = t[1]
-    h.prefix[k] = t[2]
-    h.order[k] = t[3]
-    h.priority[k] = t[4]
-    h.speed[k] = t[5]
-    h.sub[k] = t[6]
+    h.what[k] = what
+    h.speed[k] = speed
     return h
 
 
@@ -90,7 +93,7 @@ def add_conditions(b: Batch, i: int, h: Handlers, callback: int, s: int, speed: 
             h = add_handler(b, i, h, callback, effect, s, speed)
             j = int(h.n - 1)
             while j > first:
-                if b[0].on[s, h.effect[j - 1] - CB, i] <= b[0].on[s, h.effect[j] - CB, i]:
+                if b[0].on[s, effect_of(h, j - 1) - CB, i] <= b[0].on[s, effect_of(h, j) - CB, i]:
                     break
                 h = swap(h, j, j - 1)
                 j -= 1
@@ -156,15 +159,15 @@ def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
 
 
 @wp.func
-def order_of(h: Handlers, j: int, k: int) -> int:
+def order_of(b: Batch, h: Handlers, j: int, k: int) -> int:
     """``comparePriority``: negative if ``j`` goes first"""
-    if h.order[j] != h.order[k]:
-        return wp.where(h.order[j] < h.order[k], -1, 1)
-    if h.priority[j] != h.priority[k]:
-        return h.priority[k] - h.priority[j]
+    if spec_of(b, h, j, 0) != spec_of(b, h, k, 0):
+        return wp.where(spec_of(b, h, j, 0) < spec_of(b, h, k, 0), -1, 1)
+    if spec_of(b, h, j, 1) != spec_of(b, h, k, 1):
+        return spec_of(b, h, k, 1) - spec_of(b, h, j, 1)
     if h.speed[j] != h.speed[k]:
         return h.speed[k] - h.speed[j]
-    return h.sub[j] - h.sub[k]
+    return spec_of(b, h, j, 2) - spec_of(b, h, k, 2)
 
 
 @wp.func(inline=False)
@@ -175,7 +178,7 @@ def sort(b: Batch, i: int, h: Handlers) -> Handlers:
         best = int(done)
         ties = int(1)
         for k in range(done + 1, h.n):
-            delta = order_of(h, best, k)
+            delta = order_of(b, h, best, k)
             if delta > 0:
                 best = k
                 ties = 1
@@ -188,7 +191,7 @@ def sort(b: Batch, i: int, h: Handlers) -> Handlers:
         while place < done + ties:
             if place != done:
                 k += 1
-                while order_same(h, done, k) == 0:
+                while order_same(b, h, done, k) == 0:
                     k += 1
             h = swap(h, place, k)
             place += 1
@@ -200,21 +203,23 @@ def sort(b: Batch, i: int, h: Handlers) -> Handlers:
 
 
 @wp.func
-def order_same(h: Handlers, j: int, k: int) -> int:
-    return int(order_of(h, j, k) == 0)
+def order_same(b: Batch, h: Handlers, j: int, k: int) -> int:
+    return int(order_of(b, h, j, k) == 0)
 
 
 @wp.func(inline=False)
-def sort_stable(h: Handlers, by_speed: bool) -> Handlers:
+def sort_stable(b: Batch, h: Handlers, by_speed: bool) -> Handlers:
     """The orders without draws: ``compareLeftToRightOrder``, and ``compareRedirectOrder`` for events that stop at the first answer"""
     for k in range(1, h.n):
         j = int(k)
         while j > 0:
             earlier = False
             if by_speed:
-                earlier = h.priority[j] > h.priority[j - 1] or (h.priority[j] == h.priority[j - 1] and h.speed[j] > h.speed[j - 1])
+                gap = spec_of(b, h, j, 1) - spec_of(b, h, j - 1, 1)
+                earlier = gap > 0 or (gap == 0 and h.speed[j] > h.speed[j - 1])
             else:
-                earlier = h.order[j] < h.order[j - 1] or (h.order[j] == h.order[j - 1] and h.priority[j] > h.priority[j - 1])
+                gap = spec_of(b, h, j - 1, 0) - spec_of(b, h, j, 0)
+                earlier = gap > 0 or (gap == 0 and spec_of(b, h, j, 1) > spec_of(b, h, j - 1, 1))
             if not earlier:
                 break
             h = swap(h, j, j - 1)
@@ -247,8 +252,8 @@ def boost_event(b: Batch, i: int, s: int, stat: int, stage: int) -> int:
         h = sort(b, i, h)
     value = int(stage)
     for k in range(h.n):
-        effect = h.effect[k]
-        holder = h.holder[k]
+        effect = effect_of(h, k)
+        holder = holder_of(h, k)
         if skipped(b, i, effect, holder):
             continue
         if effect == A.simple:
@@ -376,30 +381,22 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
     own = mv(b, i, C.row)
     if event == EV.BasePower and b[0].moving[i] != 0 and (own == M.brine or own == M.facade or own == M.solarbeam):
         # The move's own handler comes first in the list
-        k = h.n
-        h.effect[k] = FX.move + own
-        h.holder[k] = target
-        h.prefix[k] = ON
-        h.order[k] = b[0].spec[0, 0]
-        h.priority[k] = 0
-        h.speed[k] = b[0].speed[target, i]
-        h.sub[k] = 0
-        h.n = k + 1
-        for j in range(k, 0, -1):
+        h = add_row(b, i, h, 0, ON, FX.move + own, target, b[0].speed[target, i])
+        for j in range(h.n - 1, 0, -1):
             h = swap(h, j, j - 1)
     if h.n == 0:
         return value
     if h.n > 1:
         if event == EV.WeatherModifyDamage:
-            h = sort_stable(h, True)
+            h = sort_stable(b, h, True)
         else:
             h = sort(b, i, h)
     modifier = int(4096)
     now = int(value)
     kind = mv(b, i, C.type)
     for k in range(h.n):
-        effect = h.effect[k]
-        s = h.holder[k]
+        effect = effect_of(h, k)
+        s = holder_of(h, k)
         if effect < FX.move:
             if skipped(b, i, effect, s):
                 continue
@@ -433,7 +430,7 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
                 if not has(b, i, source, V.substitute) and not has(b, i, target, V.lifeorb):
                     put(b, i, target, V.lifeorb, 1)
             else:
-                factor = base_power_factor(b, i, effect, h.prefix[k], target, source, kind) + item_power_factor(b, i, effect, target, kind)
+                factor = base_power_factor(b, i, effect, prefix_of(h, k), target, source, kind) + item_power_factor(b, i, effect, target, kind)
         elif event == EV.ModifyDamagePhase1:
             if effect == V.flashfire:
                 factor = wp.where(kind == b[0].fire, 6144, 0)
@@ -550,8 +547,8 @@ def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
         return False
     h = sort(b, i, h)
     for k in range(h.n):
-        effect = h.effect[k]
-        if skipped(b, i, effect, h.holder[k]):
+        effect = effect_of(h, k)
+        if skipped(b, i, effect, holder_of(h, k)):
             continue
         if immune == V.sandstorm and (effect == A.sandveil or effect == V.dig or effect == V.dive):
             return True

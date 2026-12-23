@@ -48,6 +48,7 @@ EVENTS = ("Accuracy", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf
           "ModifySpD", "ModifySpe", "MoveAborted", "PrepareHit",
           "Residual", "SetStatus", "SwitchIn", "TrapPokemon", "TryAddVolatile", "TryHeal", "TryHit", "TryMove", "Update", "Weather", "WeatherChange",
           "WeatherModifyDamage")
+FALSE_SWIPE_ROW = 1  # its place among the orders of handlers
 LAST = 1 << 30  # Showdown runs handlers without an order after those with one
 KIND = dict(ability=1, item=2, volatile=4, side=8, field=16, status=32)
 
@@ -150,10 +151,13 @@ class Tables:
 
     def _hooks(self, data: dict):
         self.hook = np.zeros((len(EVENTS) * PREFIXES, MOVE_EFFECT), np.int32)
-        self.kinds, spec = np.zeros(len(EVENTS) * PREFIXES, np.int32), [(LAST, 0, 0)]
+        self.kinds, spec = np.zeros(len(EVENTS) * PREFIXES, np.int32), [(LAST, 0, 0),
+                (LAST, -20, 0)]  # first the rows of handlers that moves have themselves
         lists = [[] for _ in range(len(EVENTS) * PREFIXES)]
         groups = [("ability", ABILITY_IDS, data["abilities"], 7), ("item", ITEM_IDS, data["items"], 8),
                   ("condition", CONDITION_IDS, data["conditions"], 2)]
+        places = ((STATUS, ("status", 0)), (VOLATILES, ("volatile", 2)), (SIDE_CONDITIONS, ("side", 4)), (SLOT_CONDITIONS, ("slot", 3)),
+                  (FIELD_CONDITIONS, ("field", 2)), (WEATHERS, ("field", 5)))
         for kind, ids, entries, default in groups:
             for name, effect in ids.items():
                 for hook, (order, priority, sub) in entries.get(name, {"hooks": {}})["hooks"].items():
@@ -162,10 +166,7 @@ class Tables:
                         continue
                     group = kind
                     if kind == "condition":
-                        group, default = next((value for names, value in ((STATUS, ("status", 0)), (VOLATILES, ("volatile", 2)),
-                                (SIDE_CONDITIONS, ("side", 4)), (SLOT_CONDITIONS, ("slot", 3)),
-                                                                          (FIELD_CONDITIONS, ("field", 2)), (WEATHERS,
-                                                                                  ("field", 5))) if name in names))
+                        group, default = next(value for names, value in places if name in names)
                     self.hook[callback, effect] = len(spec)
                     spec.append((order or LAST, priority, sub or (9 if name == "stall" and kind == "ability" else default)))
                     self.kinds[callback] |= KIND.get(group, 0)
@@ -179,7 +180,8 @@ class Tables:
             for name, effect in ids.items():
                 order, priority, sub, acts = entries.get(name, {}).get("residual", (0, 0, 0, 0))
                 default = {"ability": 7, "item": 8}.get(kind) or (
-                    2 * (name in VOLATILES) + 4 * (name in SIDE_CONDITIONS) + 3 * (name in SLOT_CONDITIONS) + 5 * (name in FIELD_CONDITIONS + WEATHERS))
+                    2 * (name in VOLATILES) + 4 * (name in SIDE_CONDITIONS) + 3 * (name in SLOT_CONDITIONS) + 5 * (name in FIELD_CONDITIONS
+                            + WEATHERS))
                 self.residual[effect] = order or LAST, priority, sub or default, acts
         # The volatiles and side conditions with each callback, so that an event looks only at those
         self.listed = np.zeros((len(lists), max(map(len, lists)) + 1), np.int32)

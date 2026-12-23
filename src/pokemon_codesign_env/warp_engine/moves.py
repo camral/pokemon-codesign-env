@@ -68,8 +68,8 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
     row = mv(b, i, C.row)
     slot = active(b, i, u)
     for k in range(h.n):
-        effect = h.effect[k]
-        s = h.holder[k]
+        effect = effect_of(h, k)
+        s = holder_of(h, k)
         if effect >= CB and effect <= V.frz:
             if status(b, i, u) != effect - CB + 1:
                 continue
@@ -153,7 +153,7 @@ def move_aborted(b: Batch, i: int, u: int, t: int):
     if hp(b, i, u) == 0:
         return
     for k in range(h.n):
-        effect = h.effect[k]
+        effect = effect_of(h, k)
         if effect == V.twoturnmove:
             stop_charging(b, i, u)
         elif effect == V.charge:
@@ -598,8 +598,8 @@ def after_move(b: Batch, i: int, u: int):
     if h.n > 1:
         h = sort(b, i, h)
     for k in range(h.n):
-        effect = h.effect[k]
-        s = h.holder[k]
+        effect = effect_of(h, k)
+        s = holder_of(h, k)
         if skipped(b, i, effect, s):
             continue
         if effect == I.whiteherb:
@@ -620,7 +620,8 @@ def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
     if has(b, i, u, V.encore) and row != M.struggle and row >= 0:
         row = data(b, i, u, V.encore) + 0
     load_move(b, i, row)
-    if mv(b, i, C.target) == 1:
+    aimed = mv(b, i, C.target)
+    if aimed != 0 and aimed != 4:  # at the user, its side or the whole field
         t = u
     set_active_move(b, i, u, t)
     result = before_move(b, i, u, t)

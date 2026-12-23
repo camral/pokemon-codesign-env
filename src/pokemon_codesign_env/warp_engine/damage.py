@@ -148,8 +148,8 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
     modifier = int(4096)
     value = wp.float64(accuracy)
     for k in range(h.n):
-        effect = h.effect[k]
-        holder = h.holder[k]
+        effect = effect_of(h, k)
+        holder = holder_of(h, k)
         if holder < 2:
             if skipped(b, i, effect, holder):
                 continue
@@ -196,8 +196,8 @@ def accuracy_event(b: Batch, i: int, u: int, t: int) -> bool:
     h = sort(b, i, h)
     sure = int(0)
     for k in range(h.n):
-        effect = h.effect[k]
-        holder = h.holder[k]
+        effect = effect_of(h, k)
+        holder = holder_of(h, k)
         if skipped(b, i, effect, holder):
             continue
         if effect == A.noguard:
@@ -438,8 +438,8 @@ def second_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
         h = sort(b, i, h)
     total = wp.float64(value)
     for k in range(h.n):
-        effect = h.effect[k]
-        if skipped(b, i, effect, h.holder[k]):
+        effect = effect_of(h, k)
+        if skipped(b, i, effect, holder_of(h, k)):
             continue
         if effect == I.lifeorb:
             if mv(b, i, C.futuremove) == 0:
@@ -463,8 +463,8 @@ def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
     row = mv(b, i, C.row)
     strong = mv(b, i, C.type_mod)
     for k in range(h.n):
-        effect = h.effect[k]
-        s = h.holder[k]
+        effect = effect_of(h, k)
+        s = holder_of(h, k)
         if skipped(b, i, effect, s):
             continue
         factor = int(0)

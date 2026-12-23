@@ -172,6 +172,11 @@ POOLS = {
     "charging": dict(item="powerherb lifeorb shellbell metronome",
                      move="fly dig dive bounce shadowforce earthquake surf gust thunder solarbeam skullbash razorwind gravity lockon swift "
                           "twister whirlpool magnitude"),
+    "magnet rise": dict(ability="unburden arenatrap shadowtag magnetpull noguard levitate", item="salacberry oranberry powerherb toxicorb",
+                        move="magnetrise dig dive bounce toxic confuseray meanlook lockon leechseed bind taunt attract spore charge"),
+    "white herbs": dict(ties=True, item="whiteherb", ability="intimidate klutz simple", move="overheat closecombat growl uturn embargo trick batonpass roar"),
+    "confused": dict(ability="unaware simple tangledfeet", item="persimberry",
+                     move="swagger flatter confuseray mist reflect haze harden recover spikes sunnyday perishsong swordsdance acupressure helpinghand"),
     "in a row": dict(move="outrage petaldance uproar rollout iceball furycutter magnitude present triplekick stockpile swallow spitup charge "
                           "thunderbolt spore minimize stomp"),
     "pp": dict(item="leppaberry", move="sketch lunardance mimic transform trumpcard spite grudge stomp minimize"),

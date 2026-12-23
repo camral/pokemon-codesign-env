@@ -8,7 +8,7 @@ import warp as wp
 
 from .events import *  # noqa: F403
 from .state import *  # noqa: F403
-from .tables import EV
+from .tables import EV, FALSE_SWIPE_ROW
 
 # Showdown's action orders, which also name the action
 INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, RUN_SWITCH, SWITCH_OUT, USE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 101, 103, 200, 201, 300
@@ -305,8 +305,8 @@ def try_heal(b: Batch, i: int, s: int, source: int, effect: int, amount: int) ->
     value = int(amount)
     drains = effect == FX.drain or effect == V.leechseed
     for k in range(h.n):
-        handler = h.effect[k]
-        if skipped(b, i, handler, h.holder[k]):
+        handler = effect_of(h, k)
+        if skipped(b, i, handler, holder_of(h, k)):
             continue
         if handler == I.bigroot and (drains or effect == V.ingrain or effect == V.aquaring):
             value = value * 13 // 10
@@ -341,23 +341,15 @@ def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int
     """The ``Damage`` event"""
     h = collect(b, i, EV.Damage, s, source)
     if effect == FX.move + M.falseswipe:
-        k = h.n
-        h.effect[k] = effect
-        h.holder[k] = s
-        h.prefix[k] = ON
-        h.order[k] = b[0].spec[0, 0]
-        h.priority[k] = -20
-        h.speed[k] = b[0].speed[s, i]
-        h.sub[k] = 0
-        h.n = k + 1
+        h = add_row(b, i, h, FALSE_SWIPE_ROW, ON, effect, s, b[0].speed[s, i])
     if h.n == 0:
         return amount
     h = sort(b, i, h)
     value = int(amount)
     for k in range(h.n):
-        handler = h.effect[k]
+        handler = effect_of(h, k)
         if handler < FX.move:
-            if skipped(b, i, handler, h.holder[k]):
+            if skipped(b, i, handler, holder_of(h, k)):
                 continue
         fatal = value >= hp(b, i, s)
         if handler == A.magicguard:
@@ -501,6 +493,7 @@ def after_use_item(b: Batch, i: int, s: int, item: int):
     b[0].last_item[s, i] = item
     b[0].item[s, active(b, i, s), i] = 0
     if has_ability(b, i, s, A.unburden) and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
+        condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
         put(b, i, s, V.unburden, 0)
 
 
@@ -551,6 +544,7 @@ def can_take(b: Batch, i: int, s: int, source: int, item: int) -> bool:
             if ability == A.stickyhold and (source != s or (b[0].moving[i] != 0 and mv(b, i, C.row) == M.knockoff)):
                 return False
             if ability == A.unburden and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
+                condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
                 put(b, i, s, V.unburden, 0)
     return own_take(b, i, item)
 
@@ -707,6 +701,8 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
         return attract(b, i, s, source)
     if has(b, i, s, volatile):
         return restart_volatile(b, i, s, volatile, source)
+    if condition_immune(b, i, s, volatile):
+        return FALSE
     if volatile_refused(b, i, s, volatile, source, effect):
         return NULL
     c = volatile - CB
@@ -753,6 +749,7 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
     elif volatile == V.disable or volatile == V.encore or volatile == V.choicelock:
         b[0].data[s, c, i] = b[0].last_move[s, i]
         if volatile == V.encore and b[0].last_move[s, i] == M.pursuit and not has(b, i, s, V.pursuit):
+            condition_immune(b, i, s, V.pursuit)
             put(b, i, s, V.pursuit, 1)
     elif volatile == V.lockedmove:
         b[0].extra[s, c, i] = 2 + roll(b, i, 2)
@@ -894,8 +891,8 @@ def status_refused(b: Batch, i: int, s: int, new: int, source: int, effect: int)
         return TRUE
     h = sort(b, i, h)
     for k in range(h.n):
-        handler = h.effect[k]
-        if skipped(b, i, handler, h.holder[k]):
+        handler = effect_of(h, k)
+        if skipped(b, i, handler, holder_of(h, k)):
             continue
         if (handler == A.insomnia or handler == A.vitalspirit) and new == SLP:
             return FALSE
@@ -1151,7 +1148,7 @@ def update(b: Batch, i: int, s: int):
     h = sort(b, i, h)
     ill = status(b, i, s)
     for k in range(h.n):
-        effect = h.effect[k]
+        effect = effect_of(h, k)
         if skipped(b, i, effect, s):
             continue
         ill = status(b, i, s)

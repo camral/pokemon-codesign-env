@@ -190,7 +190,7 @@ def snatched(b: Batch, i: int, u: int, t: int) -> int:
     h = sort(b, i, h)
     if mv(b, i, C.snatch) == 0:
         return TRUE
-    s = h.holder[0]
+    s = holder_of(h, 0)
     drop(b, i, s, V.snatch)
     if s != u and has_ability(b, i, u, A.pressure):
         deduct_pp(b, i, s, M.snatch, 1)
@@ -390,11 +390,11 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
     if h.n == 0:
         return TRUE
     if h.n > 1:
-        h = sort_stable(h, False)
+        h = sort_stable(b, h, False)
     row = mv(b, i, C.row)
     kind = mv(b, i, C.type)
     for k in range(h.n):
-        effect = h.effect[k]
+        effect = effect_of(h, k)
         if skipped(b, i, effect, t):
             continue
         if effect == V.protect:
@@ -755,7 +755,9 @@ def trap(b: Batch, i: int, u: int, t: int) -> int:
     """Block, Mean Look and Spider Web: the trap lasts while the user stays"""
     if hp(b, i, t) == 0 or hp(b, i, u) == 0 or has(b, i, t, V.trapped):
         return FALSE
+    condition_immune(b, i, t, V.trapped)
     put(b, i, t, V.trapped, 0)
+    condition_immune(b, i, u, V.trapper)
     put(b, i, u, V.trapper, 0)
     return TRUE
 
@@ -935,6 +937,7 @@ def hit_code(b: Batch, i: int, u: int, t: int) -> int:
                 drop(b, i, t, condition)
     elif row == M.lockon or row == M.mindreader:
         if hp(b, i, u) > 0:
+            condition_immune(b, i, u, V.lockon)
             put(b, i, u, V.lockon, 2)
             b[0].by[u, V.lockon - CB, i] = active(b, i, t)
     elif row == M.block or row == M.meanlook or row == M.spiderweb:
@@ -989,7 +992,7 @@ def hit_event(b: Batch, i: int, u: int, t: int):
         h = sort(b, i, h)
     harmful = mv(b, i, C.category) != 2
     for k in range(h.n):
-        effect = h.effect[k]
+        effect = effect_of(h, k)
         if skipped(b, i, effect, t):
             continue
         if effect == A.angerpoint:
@@ -1033,12 +1036,12 @@ def damaging_hit_event(b: Batch, i: int, u: int, t: int, amount: int):
     if h.n == 0:
         return
     if h.n > 1:
-        h = sort_stable(h, False)
+        h = sort_stable(b, h, False)
     kind = mv(b, i, C.type)
     category = mv(b, i, C.category)
     touch = mv(b, i, C.contact) != 0
     for k in range(h.n):
-        effect = h.effect[k]
+        effect = effect_of(h, k)
         if effect == V.frz and status(b, i, t) != FRZ:
             continue
         if skipped(b, i, effect, t):

@@ -317,7 +317,7 @@ def weather_event(b: Batch, i: int, s: int):
         h = sort(b, i, h)
     full = max_hp(b, i, s)
     for k in range(h.n):
-        effect = h.effect[k]
+        effect = effect_of(h, k)
         if weather_suppressed(b, i) or skipped(b, i, effect, s):
             continue
         if effect == V.sandstorm or effect == V.hail:
@@ -539,7 +539,7 @@ def disable_moves(b: Batch, i: int, s: int):
     if h.n > 1:
         h = sort(b, i, h)
     for j in range(h.n):
-        effect = h.effect[j]
+        effect = effect_of(h, j)
         if effect == V.choicelock:
             row = data(b, i, s, V.choicelock)
             if b[0].item_table[held(b, i, s), IC.choice] == 0 or not known(b, i, s, row):
@@ -567,16 +567,14 @@ def disable_moves(b: Batch, i: int, s: int):
                 elif effect == V.torment:
                     off = row == b[0].last_move[s, i] and row != M.struggle
                 elif effect == V.imprison:
-                    off = known(b, i, h.holder[j], row) and row != M.struggle
+                    off = known(b, i, holder_of(h, j), row) and row != M.struggle
                 if off:
                     b[0].slot_disabled[s, k, i] = 1
 
 
 @wp.func
 def trap_check(b: Batch, i: int, s: int):
-    """The ``TrapPokemon`` and ``MaybeTrapPokemon`` events"""
-    b[0].trapped[s, i] = 0
-    b[0].maybe_trapped[s, i] = 0
+    """The ``TrapPokemon`` and ``MaybeTrapPokemon`` events. ``trapped`` is 2 when only an ability of the foe traps, which the player is not told."""
     foe = 1 - s
     for event in range(2):
         h = collect(b, i, wp.where(event == 0, EV.TrapPokemon, EV.MaybeTrapPokemon), s, -1)
@@ -584,29 +582,35 @@ def trap_check(b: Batch, i: int, s: int):
             h = sort(b, i, h)
         caught = int(0)
         for k in range(h.n):
-            effect = h.effect[k]
-            if skipped(b, i, effect, h.holder[k]):
+            effect = effect_of(h, k)
+            if skipped(b, i, effect, holder_of(h, k)):
                 continue
+            by = int(0)
             if effect == I.shedshell:
                 caught = 0
             elif effect == A.arenatrap:
                 if grounded(b, i, s, False):
-                    caught = 1
+                    by = 2
             elif effect == A.magnetpull:
                 if has_type(b, i, s, b[0].steel):
-                    caught = 1
+                    by = 2
             elif effect == A.shadowtag:
                 if not has_ability(b, i, s, A.shadowtag):
-                    caught = 1
+                    by = 2
             elif effect == V.partiallytrapped:
                 if active(b, i, foe) == b[0].by[s, effect - CB, i] and b[0].in_play[foe, i] != 0:
-                    caught = 1
+                    by = 1
             else:  # Ingrain, Mean Look
-                caught = 1
+                by = 1
+            if by != 0 and event == 0:
+                if condition_immune(b, i, s, V.trapped):
+                    by = 0
+            if by == 1 or (by == 2 and caught == 0):
+                caught = by
         if event == 0:
             b[0].trapped[s, i] = caught
         else:
-            b[0].maybe_trapped[s, i] = caught
+            b[0].maybe_trapped[s, i] = int(caught != 0)
 
 
 @wp.func

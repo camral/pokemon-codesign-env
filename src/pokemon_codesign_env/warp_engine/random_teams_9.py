@@ -2,10 +2,10 @@
 
 import warp as wp
 
-from .random_teams_common import (AV_PIVOT, BOOSTING, BULKY_ATTACKER, BULKY_SETUP, BULKY_SUPPORT, FAST_ATTACKER, FAST_BULKY_SETUP, FAST_SUPPORT,
-                                  HEALING, OWN_TYPE, PHYSICAL, PIVOT, PRIORITY, SETUP_SWEEPER, SLOW_BOOSTING, STAB, TERA_BLAST, WALLBREAKER, Choice,
-                                  Count, F, Gen, Generator, N, Slots, Stats, T, Team, X, add, add_attacks, add_rest, begin_set, count, count_type, cull,
-                                  draw_ability, draw_base, draw_forme, dries, enforce, fits, full, gather, has_trait, has_type, helmet, hit_points,
+from .random_teams_common import (AV_PIVOT, BEST_BOOSTING, BOOSTING, BULKY_ATTACKER, BULKY_SETUP, BULKY_SUPPORT, FAST_ATTACKER, FAST_BULKY_SETUP,
+                                  FAST_SUPPORT, HEALING, OWN_TYPE, PHYSICAL, PIVOT, PRIORITY, SETUP_SWEEPER, STAB, TERA_BLAST, WALLBREAKER, Choice,
+                                  Count, F, Gen, Generator, N, Slots, Stats, T, Team, X, add, add_attacks, add_rest, begin_set, count, count_type,
+                                  cull, draw_ability, draw_base, draw_forme, dries, enforce, fits, gather, has_trait, has_type, helmet, hit_points,
                                   knows, offers, on_team, pour, prepare, random, shuffle, take, want, write_set)
 from .state import MOVES, TEAM, Batch
 from .tables import A, I, M, S
@@ -128,7 +128,7 @@ def moveset(g: Gen, i: int, team: Team, x: Choice):
     if x.role == AV_PIVOT:
         enforce(g, i, PIVOT, 0, team, x)
     if x.role == SETUP_SWEEPER or x.role == BULKY_SETUP or x.role == FAST_BULKY_SETUP or x.role == TERA_BLAST:
-        if not enforce(g, i, SLOW_BOOSTING, 0, team, x):
+        if not enforce(g, i, BEST_BOOSTING, 0, team, x):
             enforce(g, i, BOOSTING, 0, team, x)
     add_attacks(g, i, x.role != AV_PIVOT and x.role != FAST_SUPPORT and x.role != BULKY_SUPPORT, False, team, x)
     add_rest(g, i, team, x)
@@ -506,4 +506,4 @@ def generate(g: Gen, b: Batch, side: int, mask: wp.array(dtype=bool)):
 
 
 def build(engine, seeds) -> Generator:
-    return prepare(engine, seeds, recovery=RECOVERY, setup=SETUP, speed_setup=SPEED_SETUP, pairs=PAIRS, rules=RULES, clashes=CLASHES)
+    return prepare(engine, seeds, recovery=RECOVERY, setup=SETUP, second_setup=SPEED_SETUP, pairs=PAIRS, rules=RULES, clashes=CLASHES)

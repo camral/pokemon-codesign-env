@@ -63,7 +63,7 @@ STATE = dict(
     # Per side: how many have fainted in all, and whether one did this turn and in the last. ``last_success`` is the move that last worked this turn
     # Abilities that act once per battle and have done so (bits by Pokemon); what Opportunist will copy: 256 * its place + the stages
     # and the Pokemon that Illusion makes each one look like (1 + slot, 0 for none)
-    spent=(2, TEAM), gain=(2, 7), disguise=(2, TEAM),
+    spent=(2, TEAM), gain=(2, 2, 7), item_data=(2,), disguise=(2, TEAM),
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
@@ -219,7 +219,9 @@ def write(b: Batch, i: int, kind: int, who: int, what: int, other: int, value: i
     b[0].log[0, n, i] = kind
     b[0].log[1, n, i] = seen_as(b, i, who)
     b[0].log[2, n, i] = what
-    b[0].log[3, n, i] = seen_as(b, i, other)
+    b[0].log[3, n, i] = other
+    if kind != T.spite:  # which has a number there
+        b[0].log[3, n, i] = seen_as(b, i, other)
     b[0].log[4, n, i] = value
     b[0].log[5, n, i] = health
     b[0].log[6, n, i] = ill
@@ -403,6 +405,19 @@ def has_item(b: Batch, i: int, s: int, item: int) -> bool:
 
 
 @wp.func
+def makes_contact(b: Batch, i: int, u: int, t: int, effect: int) -> bool:
+    """``checkMoveMakesContact``: Protective Pads spare their holder, and tell so against some abilities (``effect``, or 0)."""
+    if b[0].mv[C.contact, i] == 0:
+        return False
+    if not has_item(b, i, u, I.protectivepads):
+        return True
+    if effect != 0:
+        say(b, i, T.active, t, what=effect)
+        say(b, i, T.active, u, what=I.protectivepads)
+    return False
+
+
+@wp.func
 def base_number(b: Batch, i: int, s: int) -> int:
     """``baseSpecies.num`` of the active Pokemon, whatever it turned into"""
     return b[0].species_table[b[0].species[s, active(b, i, s), i], 0]
@@ -415,7 +430,10 @@ def keeps_item(b: Batch, i: int, item: int, s: int, source: int) -> bool:
         row = b[0].mv[C.row, i]
         return b[0].moving[i] == 0 or not (row == M.knockoff or row == M.thief or row == M.covet)
     keeper = b[0].item_table[item, IC.keeper]
-    return keeper < 0 or (keeper > 0 and (keeper == base_number(b, i, s) or keeper == base_number(b, i, source)))
+    owner = b[0].item_table[item, IC.owner]
+    if owner < 0 and b[0].species_table[b[0].species[s, active(b, i, s), i], 7] != 0:
+        return True
+    return keeper < 0 or (keeper > 0 and (keeper == base_number(b, i, s) or keeper == base_number(b, i, source))) or (owner > 0 and owner == base_number(b, i, s))
 
 
 @wp.func

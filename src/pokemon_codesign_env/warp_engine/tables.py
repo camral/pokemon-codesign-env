@@ -31,7 +31,7 @@ VOLATILES = ("allyswitch", "aquaring", "attract", "autotomize", "banefulbunker",
              "charge", "choicelock", "confusion", "counter", "curse", "defensecurl",
              "destinybond", "dig", "disable", "dive", "embargo",
              "encore", "endure", "flashfire", "flinch", "fling", "fly", "focusenergy", "focuspunch", "focussash", "foresight", "furycutter",
-             "gastroacid", "grudge", "healblock", "iceball",
+             "gastroacid", "gem", "grudge", "healblock", "iceball",
              "imprison", "ingrain", "leechseed", "lifeorb", "lockedmove", "lockon", "magiccoat", "magnetrise", "mefirst", "metronome", "micleberry",
              "minimize", "miracleeye", "mirrorcoat",
              "mudsport", "mustrecharge", "nightmare", "partiallytrapped", "perishsong", "powder", "powertrick", "protect", "pursuit", "rage", "razorwind",
@@ -54,13 +54,13 @@ CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, 
 
 PREFIX_NAMES = ("", "Ally", "Any", "Foe", "Source", "Side", "Field")
 PREFIXES = len(PREFIX_NAMES)
-EVENTS = ("Accuracy", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf", "AfterSetStatus", "BasePower", "BeforeMove", "BeforeSwitchOut",
+EVENTS = ("Accuracy", "AfterBoost", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf", "AfterSetStatus", "BasePower", "BeforeMove", "BeforeSwitchOut",
           "BeforeTurn", "CriticalHit", "Damage",
           "DamagingHit", "DisableMove", "DragOut", "EntryHazard", "Hit", "Immunity", "Invulnerability", "LockMove", "MaybeTrapPokemon",
           "ModifyAccuracy", "ModifyAtk", "ModifyBoost",
           "ModifyCritRatio", "ModifyDamage", "ModifyDamagePhase1", "ModifyDamagePhase2", "ModifyDef", "ModifyMove", "ModifySTAB", "ModifySpA",
           "ModifySpD", "ModifySpe", "MoveAborted", "PrepareHit",
-          "Residual", "SetStatus", "SetWeather", "SwitchIn", "TrapPokemon", "TryAddVolatile", "TryBoost", "TryHeal", "TryHit", "TryMove", "TryPrimaryHit", "Update", "Weather", "WeatherChange",
+          "Residual", "PseudoWeatherChange", "SetStatus", "SetWeather", "SwitchIn", "TrapPokemon", "TryAddVolatile", "TryBoost", "TryHeal", "TryHit", "TryMove", "TryPrimaryHit", "Update", "Weather", "WeatherChange",
           "WeatherModifyDamage")
 FALSE_SWIPE_ROW = 1  # its place among the orders of handlers
 LAST = 1 << 30  # Showdown runs handlers without an order after those with one
@@ -176,10 +176,10 @@ class Tables:
         self._types(data["types"])
         self._hooks(data)
         self._abilities_and_items()
-        # Per species: number, types, weight, base Atk and Def, forme group
+        # Per species: number, types, weight, base Atk and Def, whether it still evolves, whether it is a Paradox Pokemon
         self.species_table = rows(SPECIES_IDS, {
             name: [mon["num"], *(self.type_id[kind] for kind in mon["types"]), *[self.no_type] * (2 - len(mon["types"])), int(mon["weight"]),
-                   mon["baseStats"]["atk"], mon["baseStats"]["def"]] for name, mon in self.species.items()})
+                   mon["baseStats"]["atk"], mon["baseStats"]["def"], mon.get("nfe", 0), mon.get("paradox", 0)] for name, mon in self.species.items()})
         self.plate_forme = np.array([*(self.species_id.get(f"arceus{name.lower()}", self.species_id.get("arceus", 0)) for name in self.type_id),
                                      self.species_id.get("arceus", 0)], np.int32)
         self.metronome_pool = np.array(sorted((int(k) for k in np.flatnonzero(self.moves[:, COLUMN["metronome"]])),
@@ -286,7 +286,9 @@ class Tables:
                        resists=self.type_id.get(RESISTS.get(name), none), heals=self._heals(name), dislikes=STATS.index(DISLIKES[name]) + 1 if name in DISLIKES else 0,
                        pinch=STATS.index(PINCH[name]) + 1 if name in PINCH else 0, cures=CURES.get(name,
                                0), memory=self.type_id.get(item["name"].removesuffix(" Memory"), none) if name.endswith("memory") else none,
-                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"], gem=name.endswith("gem"))
+                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"], owner=item["owner"],
+                       gem=1 + self.type_id[name.removesuffix("gem").capitalize()] if name.endswith("gem") else 0,
+                       **{f"raises_{stat}": item.get("boosts", {}).get(stat, 0) for stat in STATS})
             self.item[k] = [int(row[column]) for column in ITEM_COLUMNS]
 
     def _heals(self, name: str) -> int:
@@ -364,13 +366,13 @@ HIDDEN_TYPES = ("Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost"
                 "Dragon", "Dark")
 ITEM_COLUMNS = ("berry", "choice", "plate", "ignores_klutz", "gift_power", "gift_type", "fling_power", "fling_status", "fling_volatile",
                 "boosts_type", "resists", "heals", "dislikes", "pinch",
-                "cures", "eaten", "halves_speed", "keeper", "memory", "drive", "gem")
+                "cures", "eaten", "halves_speed", "keeper", "owner", "memory", "drive", "gem", *(f"raises_{stat}" for stat in STATS))
 # Items whose Showdown callbacks differ only in a type, a stat or an amount. Plates name their type themselves.
 BOOSTS_TYPE = dict(oddincense="Psychic", rockincense="Rock", roseincense="Grass", seaincense="Water", waveincense="Water", blackbelt="Fighting",
                    blackglasses="Dark", charcoal="Fire", dragonfang="Dragon",
                    hardstone="Rock", magnet="Electric", metalcoat="Steel", miracleseed="Grass", mysticwater="Water", nevermeltice="Ice",
                    poisonbarb="Poison", sharpbeak="Flying", silkscarf="Normal",
-                   silverpowder="Bug", softsand="Ground", spelltag="Ghost", twistedspoon="Psychic")
+                   silverpowder="Bug", softsand="Ground", spelltag="Ghost", twistedspoon="Psychic", fairyfeather="Fairy")
 RESISTS = dict(babiriberry="Steel", chartiberry="Rock", chilanberry="Normal", chopleberry="Fighting", cobaberry="Flying", colburberry="Dark",
                habanberry="Dragon", kasibberry="Ghost", kebiaberry="Poison",
                occaberry="Fire", passhoberry="Water", payapaberry="Psychic", rindoberry="Grass", shucaberry="Ground", tangaberry="Bug",

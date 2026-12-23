@@ -542,6 +542,17 @@ POOLS = {
                              item="abilityshield leftovers sitrusberry choicescarf rockyhelmet lifeorb",
                              move="gastroacid worryseed simplebeam roleplay skillswap entrainment uturn batonpass roar partingshot coreenforcer transform "
                                   "doodle healbell soak conversion thunderwave toxic tackle surf explosion futuresight fakeout wish magicroom embargo dragontail"),
+    "newer items": dict(species="snorlax chansey farfetchd gyarados tyranitar dragonite venusaur scyther dialga palkia giratina zapdos",
+                        ability="moldbreaker intimidate simple contrary klutz unburden stickyhold runaway levitate pressure rattled protosynthesis quarkdrive drought "
+                                "electricsurge grassysurge mistysurge psychicsurge ironbarbs roughskin sheerforce opportunist defiant",
+                        item="airballoon rockyhelmet absorbbulb cellbattery luminousmoss snowball weaknesspolicy ejectbutton redcard keeberry marangaberry eviolite "
+                             "assaultvest floatstone ringtarget safetygoggles protectivepads adrenalineorb electricseed grassyseed mistyseed psychicseed blunderpolicy "
+                             "ejectpack roomservice throatspray utilityumbrella boosterenergy clearamulet covertcloak fairyfeather loadeddice mirrorherb punchingglove "
+                             "adamantcrystal griseouscore lustrousglobe leek normalgem watergem icegem electricgem darkgem",
+                        move="tackle surf icebeam thunderbolt closecombat firepunch bulletseed doublekick hypervoice crunch earthquake moonblast knockoff trick fling "
+                             "swordsdance shellsmash growl icywind overheat partingshot uturn dragontail roar batonpass substitute sandstorm raindance sunnyday "
+                             "trickroom magicroom embargo gravity spore stunspore toxic thunderwave electricterrain grassyterrain mistyterrain psychicterrain "
+                             "futuresight explosion heavyslam lowkick recycle seismictoss outrage hurricane zapcannon bite octolock thief skillswap"),
     "newer effects": dict(move="alluringvoice burningjealousy direclaw anchorshot spiritshackle eeriespell clearsmog fellstinger steelbeam mindblown "
                                "firstimpression clangoroussoul filletaway upperhand thunderclap axekick supercellslam bloodmoon gigatonhammer psychicnoise "
                                "recover swordsdance quickattack protect uturn dragondarts populationbomb"),
@@ -564,7 +575,14 @@ NEWER = dict(species="", ability="""
     watercompaction weakarmor wimpout windpower windrider
     illusion neutralizinggas
     deltastream desolateland electricsurge grassysurge hadronengine mimicry mistysurge orichalcumpulse primordialsea protosynthesis psychicsurge quarkdrive
-""", item="abilityshield terrainextender heavydutyboots", move="""
+""", item="""
+    abilityshield terrainextender heavydutyboots buggem darkgem dragongem electricgem fightinggem firegem flyinggem ghostgem grassgem groundgem icegem poisongem
+    psychicgem rockgem steelgem watergem normalgem rockyhelmet absorbbulb airballoon bindingband cellbattery ejectbutton eviolite floatstone redcard ringtarget
+    keeberry marangaberry roseliberry assaultvest luminousmoss snowball safetygoggles weaknesspolicy pixieplate adrenalineorb electricseed grassyseed mistyseed
+    psychicseed protectivepads leek blunderpolicy ejectpack roomservice throatspray utilityumbrella boosterenergy clearamulet covertcloak fairyfeather loadeddice
+    mirrorherb punchingglove adamantcrystal griseouscore lustrousglobe cornerstonemask hearthflamemask wellspringmask bignugget prettyfeather prismscale sachet
+    whippeddream icestone bottlecap
+""", move="""
     accelerock acidspray acrobatics afteryou alluringvoice anchorshot appleacid aquacutter aquastep armorcannon aromaticmist astralbarrage aurawheel
     axekick babydolleyes barbbarrage behemothbash behemothblade bitterblade bittermalice bleakwindstorm bloodmoon blueflare bodypress boltbeak
     boltstrike boomburst branchpoke breakingswipe brutalswing bulldoze burningjealousy celebrate chillingwater chipaway chloroblast circlethrow

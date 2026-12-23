@@ -237,6 +237,10 @@ def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
             if entry_priority(b, ANY, item) == priority:
                 if item == I.whiteherb:
                     white_herb(b, i, s, False)
+                elif item == I.ejectpack:
+                    eject(b, i, s)
+                elif item == I.mirrorherb:
+                    reflect_gains(b, i, s, s)
 
 
 @wp.func
@@ -306,6 +310,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         elif has_ability(b, i, s, A.regenerator):
             b[0].hp[s, old, i] = wp.min(hp(b, i, s) + max_hp(b, i, s) // 3, max_hp(b, i, s))
         leave_ability(b, i, s)
+        end_item(b, i, s, held(b, i, s))
         cancel_actions(b, i, s, old)
         if move >= 0 and b[0].gen == 4:
             last = b[0].last_move[s, i] + 0
@@ -336,6 +341,8 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         b[0].slot_used[s, k, i] = 0
         b[0].slot_disabled[s, k, i] = 0
     b[0].ability_data[s, i] = 0
+    b[0].item_data[s, i] = 0
+    forget_gains(b, i, s, 1)
     b[0].clock[i] = b[0].clock[i] + 1
     b[0].item_order[s, i] = b[0].clock[i]
     if passes:
@@ -705,6 +712,10 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
             eat_item(b, i, s)
     elif effect == I.whiteherb:
         white_herb(b, i, s, False)
+    elif effect == I.ejectpack:
+        eject(b, i, s)
+    elif effect == I.mirrorherb:
+        reflect_gains(b, i, s, s)
 
 
 @wp.func
@@ -833,6 +844,8 @@ def disable_moves(b: Batch, i: int, s: int):
                     off = b[0].move[row, C.heal] != 0
                 elif effect == V.throatchop:
                     off = b[0].move[row, C.sound] != 0
+                elif effect == I.assaultvest:
+                    off = b[0].move[row, C.category] == 2 and row != M.mefirst and not ignores_item(b, i, s)
                 elif effect == V.taunt:
                     off = b[0].move[row, C.category] == 2 and (row != M.mefirst or b[0].gen == 4)
                 elif effect == V.torment:
@@ -999,6 +1012,8 @@ def finish_action(b: Batch, i: int, kind: int):
     for s in range(2):
         if b[0].force_switch[s, i] != 0:
             b[0].force_switch[s, i] = 0
+            if b[0].user[i] == s:  # Red Card: a Pokemon that is gone no longer breaks abilities
+                set_mv(b, i, C.ignore_ability, 0)
             if hp(b, i, s) > 0:
                 drag_in(b, i, s)
     clear_active_move(b, i, False)

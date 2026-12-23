@@ -79,7 +79,7 @@ const every = dex.species.all().filter(real);
 for (const mon of [...every, ...every.flatMap(entry => (entry.cosmeticFormes || []).map(name => dex.species.get(name)).filter(real))]) {
 	species[mon.id] = { name: mon.name, num: mon.num, types: mon.types, baseStats: mon.baseStats, gender: mon.gender, forme: mon.forme,
                     baseSpecies: mon.baseSpecies,
-		weight: mon.weighthg, abilities: Object.values(mon.abilities).map(name => dex.abilities.get(name).id), ...(mon.maxHP && { maxHP: mon.maxHP }) };
+		weight: mon.weighthg, ...(mon.nfe && { nfe: 1 }), ...(mon.tags.includes('Paradox') && { paradox: 1 }), abilities: Object.values(mon.abilities).map(name => dex.abilities.get(name).id), ...(mon.maxHP && { maxHP: mon.maxHP }) };
 }
 /** The data of the random team generator. What its MoveCounter counts for each move is asked of the generator itself. */
 function randomTeams() {
@@ -144,11 +144,16 @@ for (const item of dex.items.all().filter(real)) {
 	items[item.id] = { name: item.name, isBerry: item.isBerry, isChoice: !!item.isChoice, ignoreKlutz: !!item.ignoreKlutz, plate: item.onPlate || '',
                    naturalGift: item.naturalGift,
 		fling: item.fling && { ...item.fling, effect: item.fling.effect ? String(item.fling.effect)
-                        : undefined }, residual: residual(item), hooks: hooks(item) };
+                        : undefined }, ...(item.boosts && { boosts: item.boosts }), residual: residual(item), hooks: hooks(item) };
 }
 /** The number of the species that an item cannot be taken from, -1 if nobody loses it */
 const keeper = item => (item.onTakeItem === false ? -1 : gen > 4 ? Number((String(item.onTakeItem || '').match(/num === (\d+)/) || [])[1] || 0) : 0);
-for (const id of Object.keys(items)) items[id].keeper = keeper(dex.items.get(id));
+/** The number of the species that does not lose an item, whoever takes it: that of a Mega Stone, for one. -1: all Paradox Pokemon */
+function owner(item) {
+	const named = item.megaStone ? Object.keys(item.megaStone)[0] : (String(item.onTakeItem || '').match(/baseSpecies === "(\w+)"/) || [])[1];
+	return named ? dex.species.get(named).num : -Number(String(item.onTakeItem || '').includes('Paradox'));
+}
+for (const id of Object.keys(items)) Object.assign(items[id], { keeper: keeper(dex.items.get(id)), owner: owner(dex.items.get(id)) });
 const conditions = {};
 const named = [...Object.keys(dex.data.Conditions), ...['Moves', 'Items', 'Abilities'].flatMap(kind =>
 	// A removed move's condition can still come from another move: Psychic Noise blocks healing

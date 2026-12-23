@@ -525,6 +525,10 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
         add_secondary(b, i, 10, 0, V.flinch)
     elif works and ability == A.stench and b[0].gen > 4 and mv(b, i, C.kingsrock) != 0:
         add_secondary(b, i, 10, 0, V.flinch)
+    if has_item(b, i, u, I.punchingglove) and mv(b, i, C.punch) != 0:
+        set_mv(b, i, C.contact, 0)
+    elif has_item(b, i, u, I.loadeddice):
+        set_mv(b, i, C.multiaccuracy, 0)
     if works and ability == A.serenegrace and mv(b, i, C.row) != wp.where(b[0].gen == 4, M.chatter, wp.where(b[0].gen == 5, M.secretpower, -1)):
         for k in range(mv(b, i, C.secondaries)):
             set_mv(b, i, C.chance_0 + k, 2 * mv(b, i, C.chance_0 + k))
@@ -587,6 +591,7 @@ def try_move(b: Batch, i: int, u: int, t: int) -> int:
         if not has(b, i, 0, V.echoedvoice):
             put(b, i, 0, V.echoedvoice, 2)
             b[0].data[0, c, i] = 1
+            room_change(b, i, u)
         elif b[0].turns[0, c, i] != 2:
             b[0].turns[0, c, i] = 2
             b[0].data[0, c, i] = wp.min(b[0].data[0, c, i] + 1, 5)
@@ -719,6 +724,34 @@ def hurt_ability(b: Batch, i: int, u: int, t: int):
                 say(b, i, T.got, t, what=item, by=u, cause=ability)
 
 
+@wp.func
+def eject_button(b: Batch, i: int, u: int, t: int):
+    if not has_item(b, i, t, I.ejectbutton) or u == t or mv(b, i, C.category) == 2 or mv(b, i, C.futuremove) != 0:
+        return
+    if bench_left(b, i, t) == 0 or b[0].force_switch[t, i] != 0 or b[0].called_back[t, i] != 0 or sky_dropped(b, i, t):
+        return
+    if b[0].switch_flag[0, i] == 1 or b[0].switch_flag[1, i] == 1:
+        return
+    if use_item(b, i, t):
+        b[0].switch_flag[t, i] = 1
+        b[0].switch_flag[u, i] = 0
+
+
+@wp.func
+def after_item(b: Batch, i: int, u: int, t: int):
+    """The ``AfterMoveSecondary`` event for Kee and Maranga Berry and Red Card"""
+    item = held(b, i, t)
+    if ignores_item(b, i, t):
+        return
+    if (item == I.keeberry and mv(b, i, C.category) == 0 and mv(b, i, C.heal_num) == 0) or (item == I.marangaberry and mv(b, i, C.category) == 1):
+        eat_item(b, i, t)
+    elif item == I.redcard and u != t and hp(b, i, u) > 0 and mv(b, i, C.category) != 2 and b[0].absent[i] == 0:
+        if bench_left(b, i, u) > 0 and b[0].force_switch[u, i] == 0 and b[0].force_switch[t, i] == 0:
+            if use_item(b, i, t):
+                if drags_out(b, i, u):
+                    b[0].force_switch[u, i] = 1
+
+
 @wp.func(inline=False)
 def after_secondary(b: Batch, i: int, t: int):
     """The ``AfterMoveSecondary`` event: Focus Sash in Gen 4, Color Change and thawing from Gen 5"""
@@ -727,13 +760,16 @@ def after_secondary(b: Batch, i: int, t: int):
             return
         if mv(b, i, C.thaws_target) != 0 and status(b, i, t) == FRZ:
             cure_status(b, i, t)
+        eject_button(b, i, b[0].user[i], t)
         kind = mv(b, i, C.type)
         if has_ability(b, i, t, A.colorchange) and mv(b, i, C.category) != 2 and kind != b[0].no_type:
             if not has_type(b, i, t, kind):
                 if set_type(b, i, t, kind):
                     say(b, i, T.typechange, t, value=kind, cause=A.colorchange)
-        if b[0].user[i] != t:
-            hurt_ability(b, i, b[0].user[i], t)
+        u = b[0].user[i] + 0
+        if u != t:
+            hurt_ability(b, i, u, t)
+        after_item(b, i, u, t)
         return
     if has(b, i, t, V.focussash) and hp(b, i, t) > 0:
         if data(b, i, t, V.focussash) != 0:
@@ -750,7 +786,7 @@ def after_self(b: Batch, i: int, u: int, total: int):
         boost_one(b, i, u, ATK, wp.where(b[0].gen == 6, 2, 3), u, move_effect(b, i))
     before = hp(b, i, u)
     stolen = False
-    if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and b[0].switch_flag[u, i] != 1 and mv(b, i, C.row) != M.fling and mv(b, i, C.category) != 2:
+    if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and not has(b, i, u, V.gem) and b[0].switch_flag[u, i] != 1 and mv(b, i, C.row) != M.fling and mv(b, i, C.category) != 2:
         t = 1 - u
         item = take_item(b, i, t, u)
         if item > 0:
@@ -769,6 +805,8 @@ def after_self(b: Batch, i: int, u: int, total: int):
             drop(b, i, u, V.lifeorb)
     if has_item(b, i, u, I.shellbell) and total > 0 and b[0].force_switch[u, i] == 0 and not stolen:
         heal_from(b, i, u, total // 8, 1 - u, I.shellbell)
+    if mv(b, i, C.sound) != 0 and has_item(b, i, u, I.throatspray):
+        use_item(b, i, u)
     if b[0].aim[i] != u and mv(b, i, C.category) != 2:
         emergency_exit(b, i, u, before)
 
@@ -855,7 +893,7 @@ def type_step(b: Batch, i: int, t: int) -> bool:
     """``hitStepTypeImmunity``"""
     if not move_immune(b, i, t, mv(b, i, C.type), mv(b, i, C.ignores_immunity)):
         return True
-    floats = mv(b, i, C.type) == b[0].ground and not has_type(b, i, t, b[0].flying) and has_ability(b, i, t, A.levitate)
+    floats = mv(b, i, C.type) == b[0].ground and (not has_type(b, i, t, b[0].flying) or has_item(b, i, t, I.ringtarget)) and has_ability(b, i, t, A.levitate)
     say(b, i, T.immune, t, cause=wp.where(floats and not suppressed(b, i, t, A.levitate), A.levitate, 0))
     return False
 
@@ -1186,6 +1224,10 @@ def after_move(b: Batch, i: int, u: int):
             continue
         if effect == I.whiteherb:
             white_herb(b, i, s, False)
+        elif effect == I.ejectpack:
+            eject(b, i, s)
+        elif effect == I.mirrorherb:
+            reflect_gains(b, i, s, u)
         elif effect == V.charge:
             if row != M.charge and (b[0].gen < 9 or mv(b, i, C.type) == b[0].electric):
                 remove(b, i, u, V.charge)

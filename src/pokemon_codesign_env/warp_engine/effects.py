@@ -82,10 +82,11 @@ def paradox(b: Batch, i: int, s: int, volatile: int, active_now: bool):
 
 @wp.func
 def start_paradox(b: Batch, i: int, s: int, volatile: int, booster: int):
+    """``booster`` is 1 when Booster Energy starts it."""
     ability = wp.where(volatile == V.protosynthesis, A.protosynthesis, A.quarkdrive)
     put_volatile(b, i, s, volatile, 0)
     b[0].extra[s, volatile - CB, i] = booster
-    say(b, i, T.active, s, what=ability)
+    say(b, i, wp.where(booster != 0, T.boosted, T.active), s, what=ability)
     best = int(ATK)
     for k in range(ATK, SPE + 1):
         if seen_stat(b, i, s, k) > seen_stat(b, i, s, best):
@@ -132,6 +133,16 @@ def terrain_change(b: Batch, i: int, s: int):
         paradox(b, i, s, V.quarkdrive, b[0].terrain[i] == V.electricterrain)
 
 
+@wp.func(inline=False)
+def plant_seed(b: Batch, i: int, s: int):
+    """Electric Seed and the like"""
+    item = held(b, i, s)
+    terrain = b[0].terrain[i]
+    if terrain != 0 and ((item == I.electricseed and terrain == V.electricterrain) or (item == I.grassyseed and terrain == V.grassyterrain) or (
+            item == I.mistyseed and terrain == V.mistyterrain) or (item == I.psychicseed and terrain == V.psychicterrain)):
+        use_item(b, i, s)
+
+
 @wp.func
 def each_terrain_change(b: Batch, i: int):
     first = first_active(b, i)
@@ -139,6 +150,8 @@ def each_terrain_change(b: Batch, i: int):
         s = next_active(first, k)
         if s >= 0:
             terrain_change(b, i, s)
+            if not ignores_item(b, i, s):
+                plant_seed(b, i, s)
 
 
 @wp.func(inline=False)
@@ -266,9 +279,10 @@ def clear_weather(b: Batch, i: int):
 
 
 @wp.func
-def forget_gains(b: Batch, i: int, s: int):
+def forget_gains(b: Batch, i: int, s: int, by_item: int):
+    """What Opportunist, or with ``by_item`` 1 Mirror Herb, would copy"""
     for stat in range(7):
-        b[0].gain[s, stat, i] = 0
+        b[0].gain[by_item, s, stat, i] = 0
 
 
 @wp.func
@@ -357,7 +371,7 @@ def end_ability(b: Batch, i: int, s: int):
     elif ability == A.unnerve or ability == A.asoneglastrier or ability == A.asonespectrier or ability == A.gorillatactics:
         b[0].ability_data[s, i] = 0
     elif ability == A.opportunist:
-        forget_gains(b, i, s)
+        forget_gains(b, i, s, 0)
     elif hp(b, i, s) > 0 and ability == A.unburden:
         drop(b, i, s, V.unburden)
 
@@ -524,6 +538,7 @@ def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
         if has_ability(b, i, s, A.illusion):
             b[0].disguise[s, slot, i] = 0
         leave_ability(b, i, s)
+        end_item(b, i, s, held(b, i, s))
         b[0].disguise[s, slot, i] = 0
         clear_volatile(b, i, s, False, False)
         b[0].fainted[s, slot, i] = 1
@@ -767,6 +782,10 @@ def heal(b: Batch, i: int, s: int, amount: int, source: int, effect: int) -> int
 def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) -> int:
     """The ``TryBoost`` event for bits of falling stats: those that stay. A move does not ``tell`` when it is a secondary's effect that is stopped."""
     ATK  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if has_item(b, i, s, I.clearamulet):
+        if tell and effect != FX.move + M.octolock:
+            say(b, i, T.fail_drop, s, cause=I.clearamulet)
+        return falls
     ability = b[0].ability[s, i]
     kept = 0
     value = 0
@@ -798,7 +817,7 @@ def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) 
             say(b, i, T.block, s, what=ability, by=s)
         elif tell and effect != FX.move + M.octolock:
             say(b, i, T.fail_drop, s, value=value, cause=ability)
-    if kept != falls and has(b, i, s, V.mist) and not (b[0].gen > 4 and effect == FX.move + mv(b, i, C.row) and effect != FX.move + M.stickyweb and mv(b, i, C.infiltrates) != 0):
+    if kept != falls and has(b, i, s, V.mist) and not (b[0].gen > 4 and b[0].moving[i] != 0 and effect == FX.move + mv(b, i, C.row) and effect != FX.move + M.stickyweb and mv(b, i, C.infiltrates) != 0):
         kept = falls
         if tell:
             say(b, i, T.active, s, what=FX.move + M.mist)
@@ -806,32 +825,80 @@ def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) 
 
 
 @wp.func
-def gather(b: Batch, i: int, s: int, stat: int, by: int):
-    """Opportunist will copy what side ``s`` has gained"""
+def gather(b: Batch, i: int, s: int, by_item: int, stat: int, by: int):
+    """The foe's Opportunist, or its Mirror Herb with ``by_item`` 1, will copy what side ``s`` has gained."""
     foe = 1 - s
-    if hp(b, i, foe) == 0 or not has_ability(b, i, foe, A.opportunist):
-        return
     place = int(1)
     for other in range(7):
-        place += int(b[0].gain[foe, other, i] != 0)
-    if b[0].gain[foe, stat, i] == 0:
-        b[0].gain[foe, stat, i] = 256 * place
-    b[0].gain[foe, stat, i] = b[0].gain[foe, stat, i] + by
+        place += int(b[0].gain[by_item, foe, other, i] != 0)
+    if b[0].gain[by_item, foe, stat, i] == 0:
+        b[0].gain[by_item, foe, stat, i] = 256 * place
+    b[0].gain[by_item, foe, stat, i] = b[0].gain[by_item, foe, stat, i] + by
 
 
-@wp.func
-def own_boost(b: Batch, i: int, s: int, stat: int, by: int, effect: int):
-    """What an ability gives its holder while another boost is under way: Defiant, Competitive, Guard Dog, Rattled"""
+@wp.func(inline=False)
+def after_boost(b: Batch, i: int, s: int, done: Stages, order: Stages, effect: int) -> int:
+    """The ``AfterBoost`` event for the changes ``done`` to side ``s``: what the foe will copy, and Eject Pack. It returns, in the order they run,
+    Rattled (1) and Adrenaline Orb (2) in two bits each, which cause a boost of their own."""
+    if b[0].gen < 7:
+        return 0
+    h = collect(b, i, EV.AfterBoost, s, -1)
+    if h.n == 0:
+        return 0
+    h = sort(b, i, h)
+    answers = int(0)
+    for k in range(h.n):
+        handler = effect_of(h, k)
+        if skipped(b, i, handler, holder_of(h, k)):
+            continue
+        if handler == A.opportunist or handler == I.mirrorherb:
+            if effect == A.opportunist or effect == I.mirrorherb:
+                continue
+            for j in range(7):
+                stat = order[j]
+                if stat == 7:
+                    break
+                if done[stat] > 0:
+                    gather(b, i, s, int(handler == I.mirrorherb), stat, done[stat])
+        elif handler == I.ejectpack:
+            if b[0].moving[i] == 0 or b[0].mv[C.row, i] != M.partingshot:
+                for stat in range(7):
+                    if done[stat] < 0:
+                        b[0].item_data[s, i] = 1
+        elif handler == A.rattled:
+            answers = 4 * answers + 1
+        elif handler == I.adrenalineorb:
+            answers = 4 * answers + 2
+    return answers
+
+
+@wp.func(inline=False)
+def own_boost(b: Batch, i: int, s: int, stat: int, asked: int, effect: int):
+    """What an ability or Adrenaline Orb gives its holder while another boost is under way: Defiant, Competitive, Guard Dog, Rattled"""
     if hp(b, i, s) == 0:
         return
-    done = wp.min(b[0].boosts[s, stat, i] + by, 6) - b[0].boosts[s, stat, i]
-    if done > 0:
-        b[0].boosts[s, stat, i] = b[0].boosts[s, stat, i] + done
+    by = int(asked)
+    if has_ability(b, i, s, A.simple):
+        by *= 2
+    elif has_ability(b, i, s, A.contrary):
+        by = -by
+    change = Stages()
+    change[stat] = wp.clamp(b[0].boosts[s, stat, i] + by, -6, 6) - b[0].boosts[s, stat, i]
+    if change[stat] != 0:
+        b[0].boosts[s, stat, i] = b[0].boosts[s, stat, i] + change[stat]
+        if effect < ITEM_BASE:
+            say(b, i, T.ability_boost, s, what=effect)
+    if change[stat] != 0 or effect != A.rattled:
+        cause = wp.where(effect >= ITEM_BASE and change[stat] != 0, effect, 0)
+        say(b, i, wp.where(b[0].boosts[s, stat, i] == -6 or change[stat] < 0, T.unboost, T.boost), s, what=stat, value=wp.abs(change[stat]), cause=cause)
+    order = Stages()
+    order[0] = stat
+    order[1] = 7
+    after_boost(b, i, s, change, order, effect)
+    if change[stat] > 0:
         b[0].raised_now[s, i] = 1
-        say(b, i, T.ability_boost, s, what=effect)
-        gather(b, i, s, stat, done)
-    if done > 0 or effect != A.rattled:
-        say(b, i, T.boost, s, what=stat, value=done)
+    elif change[stat] < 0:
+        b[0].lowered_now[s, i] = 1
 
 
 @wp.func(inline=False)
@@ -844,12 +911,11 @@ def stat_order(b: Batch, i: int, s: int, change: Stages, effect: int) -> Stages:
     if effect == FX.move + M.shellsmash:
         for k in range(4):
             order[k] = SMASHED[k]
-    elif effect == A.opportunist:
+    elif effect == A.opportunist or effect == I.mirrorherb:
         for stat in range(7):
-            place = b[0].gain[s, stat, i] // 256
             order[stat] = 7  # nothing
             for k in range(7):
-                if b[0].gain[s, k, i] // 256 == stat + 1:
+                if b[0].gain[int(effect == I.mirrorherb), s, k, i] // 256 == stat + 1:
                     order[stat] = k
     elif effect == A.moody or effect == A.angershell:
         n = int(0)
@@ -869,7 +935,7 @@ def boost(b: Batch, i: int, s: int, change: Stages, source: int, effect: int, qu
     """``boost``: TRUE if any stage changed, else NULL. ``quiet`` is for what comes with a move or an ability's own message."""
     left = change
     if source >= 0 and source != s and effect != A.mirrorarmor:
-        if has_ability(b, i, s, A.mirrorarmor) and not suppressed(b, i, s, A.mirrorarmor) and hp(b, i, s) > 0 and b[0].left[1 - s, i] > 0:
+        if has_ability(b, i, s, A.mirrorarmor) and not has_item(b, i, s, I.clearamulet) and not suppressed(b, i, s, A.mirrorarmor) and hp(b, i, s) > 0 and b[0].left[1 - s, i] > 0:
             if not (has(b, i, s, V.mist) and b[0].speed[s, i] <= 0):
                 alive = hp(b, i, source) > 0
                 lands = True
@@ -896,6 +962,7 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
     """``boost`` without Mirror Armor"""
     ATK; SPE; SPA  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     change = asked
+    startled = bool(False)  # Adrenaline Orb does not care whether Intimidate was stopped, only whether Attack could fall
     if hp(b, i, s) == 0:
         return 0
     if b[0].gen > 4:
@@ -907,6 +974,7 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
             change = -change
         elif has_ability(b, i, s, A.ripen) and is_berry(b, effect):
             change = change + change
+        startled = effect == A.intimidate and (change[ATK] == 0 or wp.clamp(b[0].boosts[s, ATK, i] + change[ATK], -6, 6) != b[0].boosts[s, ATK, i])
         if effect == A.intimidate and change[ATK] != 0 and b[0].boosts[s, ATK, i] > -6:
             if has_ability(b, i, s, A.guarddog) and not suppressed(b, i, s, A.guarddog):
                 change[ATK] = 0
@@ -950,8 +1018,6 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
             say(b, i, T.ability_boost, s, what=effect)
             named = True
         say(b, i, kind, s, what=stat, value=wp.abs(by), cause=wp.where(by_ability or effect >= CB, 0, effect))
-        if by > 0 and b[0].gen > 8 and effect != A.opportunist:
-            gather(b, i, s, stat, by)
         if by < 0 and (has_ability(b, i, s, A.defiant) or has_ability(b, i, s, A.competitive)):
             webbed = effect == FX.move + M.stickyweb and b[0].gen < 9
             if source >= 0 and source != s and not (webbed and b[0].by[s, V.stickyweb - CB, i] // 16 == s):
@@ -961,15 +1027,22 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
                 if (b[0].hinted[i] & once) == 0:
                     b[0].hinted[i] = b[0].hinted[i] | once
                     hint(b, i, HINT.webbed, b[0].ability[s, i])
+    for stat in range(7):
+        if change[stat] == 0 or ((keeps >> stat) & 1) != 0:
+            capped[stat] = 0
+    answers = after_boost(b, i, s, capped, order, effect)
+    for k in range(2):
+        answer = (answers >> (2 - 2 * k)) & 3
+        if answer == 1 and effect == A.intimidate and capped[ATK] != 0:
+            own_boost(b, i, s, SPE, 1, A.rattled)
+        elif answer == 2 and startled and b[0].boosts[s, SPE, i] < 6 and hp(b, i, s) > 0:
+            say(b, i, T.used, s, what=I.adrenalineorb)
+            own_boost(b, i, s, SPE, 1, I.adrenalineorb)
+            after_use_item(b, i, s, I.adrenalineorb)
     if raised > 0:
         b[0].raised_now[s, i] = 1
     if lowered > 0:
         b[0].lowered_now[s, i] = 1
-    if b[0].ability[s, i] == A.rattled and b[0].ability[1 - s, i] == A.opportunist and b[0].speed[0, i] == b[0].speed[1, i] and hp(b, i, 1 - s) > 0:
-        roll(b, i, 2)  # both have an ``AfterBoost`` handler
-    if effect == A.intimidate and b[0].gen > 7 and has_ability(b, i, s, A.rattled):
-        if change[ATK] != 0 and lowered > 0:
-            own_boost(b, i, s, SPE, 1, A.rattled)
     return result
 
 
@@ -1008,20 +1081,107 @@ def after_use_item(b: Batch, i: int, s: int, item: int):
     b[0].last_item[s, i] = item
     b[0].used_item[s, i] = 1
     b[0].item[s, active(b, i, s), i] = 0
+    b[0].item_data[s, i] = 0
+    lighter(b, i, s)
+
+
+@wp.func
+def lighter(b: Batch, i: int, s: int):
+    """Unburden starts when an item is gone."""
     if has_ability(b, i, s, A.unburden) and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
         condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
         put_volatile(b, i, s, V.unburden, 0)
 
 
-@wp.func
-def use_item(b: Batch, i: int, s: int) -> bool:
-    """``useItem`` for an item without a Use effect"""
+@wp.func(inline=False)
+def use_item(b: Batch, i: int, s: int, source: int = -1) -> bool:
+    """``useItem`` with the stages that the item changes. ``source`` is whoever the event that makes it do so is about, if not the holder."""
     item = held(b, i, s)
     if hp(b, i, s) == 0 or item == 0 or b[0].in_play[s, i] == 0:
         return False
-    say(b, i, T.used, s, what=item)
+    say(b, i, wp.where(item == I.redcard, T.carded, T.used), s, what=item, by=1 - s)
+    if b[0].gen > 4:
+        change = Stages()
+        some = bool(item == I.mirrorherb)
+        for stat in range(5):
+            change[stat] = b[0].item_table[item, IC.raises_atk + stat]
+            some = some or change[stat] != 0
+        if item == I.mirrorherb:
+            for stat in range(7):
+                change[stat] = b[0].gain[1, s, stat, i] % 256
+        if some:
+            boost(b, i, s, change, wp.where(source < 0, s, source), item, False)
     after_use_item(b, i, s, item)
     return True
+
+
+@wp.func
+def use_gem(b: Batch, i: int, s: int):
+    """A Gem works even for a user that has just knocked itself out."""
+    item = held(b, i, s)
+    if b[0].in_play[s, i] == 0:
+        return
+    say(b, i, T.gem, s, what=item)
+    after_use_item(b, i, s, item)
+    put_volatile(b, i, s, V.gem, 1)
+
+
+@wp.func
+def pop_balloon(b: Batch, i: int, s: int):
+    if has_item(b, i, s, I.airballoon):
+        say(b, i, T.used, s, what=I.airballoon)
+        b[0].item[s, active(b, i, s), i] = 0
+        lighter(b, i, s)
+
+
+@wp.func
+def eject(b: Batch, i: int, s: int):
+    """Eject Pack, once a stage has fallen"""
+    if b[0].item_data[s, i] == 0 or hp(b, i, s) == 0 or bench_left(b, i, s) == 0 or b[0].switch_flag[0, i] == 1 or b[0].switch_flag[1, i] == 1:
+        return
+    if use_item(b, i, s):
+        b[0].switch_flag[s, i] = 1
+
+
+@wp.func
+def reflect_gains(b: Batch, i: int, s: int, source: int):
+    """Mirror Herb, once the foe has gained a stage"""
+    ready = bool(False)
+    for stat in range(7):
+        ready = ready or b[0].gain[1, s, stat, i] != 0
+    if ready:
+        if use_item(b, i, s, source):
+            forget_gains(b, i, s, 1)
+
+
+@wp.func(inline=False)
+def end_item(b: Batch, i: int, s: int, item: int):
+    """The ``End`` of an item that is lost or leaves with its holder"""
+    if item == I.utilityumbrella and not ignores_item(b, i, s):
+        umbrella(b, i, s)
+
+
+@wp.func
+def umbrella(b: Batch, i: int, s: int):
+    """Utility Umbrella makes its holder look at the sky again."""
+    sky = weather(b, i)
+    if sky == V.sunnyday or sky == V.raindance or sky == V.desolateland or sky == V.primordialsea:
+        weather_change(b, i, s)
+
+
+@wp.func
+def energize(b: Batch, i: int, s: int):
+    """Booster Energy, which works only once it has started"""
+    if b[0].item_data[s, i] == 0 or b[0].transformed[s, i] != 0:
+        return
+    volatile = int(0)
+    if has_ability(b, i, s, A.protosynthesis) and weather(b, i) != V.sunnyday:
+        volatile = V.protosynthesis
+    elif has_ability(b, i, s, A.quarkdrive) and b[0].terrain[i] != V.electricterrain:
+        volatile = V.quarkdrive
+    if volatile != 0:
+        if use_item(b, i, s) and not has(b, i, s, volatile):
+            start_paradox(b, i, s, volatile, 1)
 
 
 @wp.func
@@ -1036,6 +1196,9 @@ def take_item(b: Batch, i: int, s: int, source: int) -> int:
     if not can_take(b, i, s, source, item):
         return FALSE
     b[0].item[s, slot, i] = 0
+    if b[0].gen > 4:
+        b[0].item_data[s, i] = 0
+        end_item(b, i, s, item)
     return item
 
 
@@ -1518,12 +1681,31 @@ def set_item(b: Batch, i: int, s: int, item: int) -> bool:
     b[0].item[s, active(b, i, s), i] = item
     b[0].clock[i] = b[0].clock[i] + 1
     b[0].item_order[s, i] = b[0].clock[i]
+    b[0].item_data[s, i] = 0
+    forget_gains(b, i, s, 1)
     start_item(b, i, s)
     return True
 
 
 @wp.func
 def start_item(b: Batch, i: int, s: int):
+    item = held(b, i, s)
+    if b[0].gen > 4 and item != 0:
+        idle = ignores_item(b, i, s)
+        if item == I.airballoon:
+            if not idle and not has(b, i, 0, V.gravity):
+                say(b, i, T.got, s, what=item)
+        elif item == I.roomservice:
+            if not idle and has(b, i, 0, V.trickroom):
+                use_item(b, i, s)
+        elif item == I.utilityumbrella:
+            if idle:
+                umbrella(b, i, s)
+        elif item == I.boosterenergy:
+            b[0].item_data[s, i] = 1
+            energize(b, i, s)
+        elif not idle:
+            plant_seed(b, i, s)
     if b[0].gen > 4 and b[0].item_table[held(b, i, s), IC.choice] != 0:
         drop(b, i, s, V.choicelock)
     if held(b, i, s) == I.metronome:
@@ -1563,6 +1745,8 @@ def eat_effect(b: Batch, i: int, s: int, item: int, source: int):
             add_volatile(b, i, s, V.confusion, s, item)
     elif pinch != 0:
         boost_one(b, i, s, pinch - 1, 1, s, item)
+    elif item == I.keeberry or item == I.marangaberry:
+        boost_one(b, i, s, wp.where(item == I.keeberry, DEF, SPD), 1, s, item)
     elif cures != 0:
         if ((cures >> status(b, i, s)) & 1) != 0:
             cure_status(b, i, s)
@@ -1788,6 +1972,9 @@ def after_status(b: Batch, i: int, s: int, new: int):
     """``AfterSetStatus``: Bide stops in Gen 4. Lum Berry comes last, after Synchronize."""
     if b[0].gen == 4 and (new == SLP or new == FRZ) and has(b, i, s, V.bide):
         remove(b, i, s, V.bide)
+    if b[0].ability[0, i] == A.poisonpuppeteer and b[0].ability[1, i] == A.poisonpuppeteer and b[0].speed[0, i] == b[0].speed[1, i]:
+        if hp(b, i, 0) > 0 and hp(b, i, 1) > 0:
+            roll(b, i, 2)  # both have a handler
 
 
 @wp.func(inline=False)
@@ -2120,6 +2307,9 @@ def hungry(b: Batch, i: int, s: int) -> bool:
 
 @wp.func
 def update_item(b: Batch, i: int, s: int, item: int):
+    if item == I.boosterenergy:
+        energize(b, i, s)
+        return
     if item == I.mentalherb and b[0].gen > 4:
         lovely = has(b, i, s, V.attract)
         if lovely or has(b, i, s, V.taunt) or has(b, i, s, V.encore) or has(b, i, s, V.torment) or has(b, i, s, V.disable) or has(b, i, s, V.healblock):
@@ -2230,11 +2420,11 @@ def copy_gains(b: Batch, i: int, s: int):
     change = Stages()
     gained = bool(False)
     for stat in range(7):
-        change[stat] = b[0].gain[s, stat, i] % 256
+        change[stat] = b[0].gain[0, s, stat, i] % 256
         gained = gained or change[stat] > 0
     if gained and has_ability(b, i, s, A.opportunist) and hp(b, i, s) > 0:
         boost(b, i, s, change, s, A.opportunist, False)
-        forget_gains(b, i, s)
+        forget_gains(b, i, s, 0)
 
 
 @wp.func

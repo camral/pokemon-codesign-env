@@ -386,6 +386,18 @@ def item_power_factor(b: Batch, i: int, effect: int, user: int, kind: int) -> in
     number = b[0].species_table[b[0].forme[user, i], 0]
     if b[0].gen > 4:
         number = base_number(b, i, user)
+    if effect == I.punchingglove:
+        return wp.where(mv(b, i, C.punch) != 0, 4506, 0)
+    if (effect == I.adamantcrystal and number == 483 and (kind == b[0].steel or kind == b[0].dragon)) or (
+            effect == I.lustrousglobe and number == 484 and (kind == b[0].water or kind == b[0].dragon)) or (
+            effect == I.griseouscore and number == 487 and (kind == b[0].ghost or kind == b[0].dragon)):
+        return 4915
+    if effect == I.cornerstonemask or effect == I.hearthflamemask or effect == I.wellspringmask:
+        mask = b[0].species[user, active(b, i, user), i]
+        fits = (effect == I.cornerstonemask and (mask == S.ogerponcornerstone or mask == S.ogerponcornerstonetera)) or (
+            effect == I.hearthflamemask and (mask == S.ogerponhearthflame or mask == S.ogerponhearthflametera)) or (
+            effect == I.wellspringmask and (mask == S.ogerponwellspring or mask == S.ogerponwellspringtera))
+        return wp.where(fits, 4915, 0)
     if effect == I.muscleband:
         return wp.where(mv(b, i, C.category) == 0, 4505, 0)
     if effect == I.wiseglasses:
@@ -537,8 +549,10 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
             if b[0].item_table[effect, IC.halves_speed] != 0:
                 return 2048
         return 0
-    if effect == I.choiceband or effect == I.choicespecs:
+    if effect == I.choiceband or effect == I.choicespecs or effect == I.assaultvest:
         return 6144
+    if effect == I.eviolite:
+        return wp.where(b[0].species_table[b[0].species[s, active(b, i, s), i], 6] != 0, 6144, 0)
     if (effect == A.blaze and kind == b[0].fire or effect == A.overgrow and kind == b[0].grass or effect == A.torrent and kind == b[0].water
         or effect == A.swarm and kind == b[0].bug):
         return wp.where(3 * hp(b, i, s) <= max_hp(b, i, s), 6144, 0)
@@ -641,6 +655,8 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
                 touch(b, i, effect)
                 if effect == V.charge:
                     factor = wp.where(kind == b[0].electric, 8192, 0)
+                elif effect == V.gem:
+                    factor = wp.where(b[0].gen == 5, 6144, 5325)
                 elif effect == V.mefirst:
                     factor = 6144
                 elif effect == V.mudsport:
@@ -816,7 +832,7 @@ def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
             continue
         if immune == V.sandstorm and (effect == A.sandveil or effect == A.sandforce or effect == A.sandrush or effect == V.dig or effect == V.dive):
             return True
-        if effect == A.overcoat and (immune == V.sandstorm or immune == V.hail or (immune == V.powder and b[0].gen > 5)):
+        if (effect == A.overcoat or effect == I.safetygoggles) and (immune == V.sandstorm or immune == V.hail or (immune == V.powder and b[0].gen > 5)):
             return True
         if immune == V.hail and (effect == A.snowcloak or effect == A.icebody or effect == V.dig or effect == V.dive):
             return True
@@ -837,7 +853,7 @@ def move_immune(b: Batch, i: int, s: int, kind: int, ignores: int) -> bool:
     if ignores == 2 and (kind == b[0].normal or kind == b[0].fighting):
         return False
     seen = (has(b, i, s, V.foresight) and has_type(b, i, s, b[0].ghost) and (kind == b[0].normal or kind == b[0].fighting)) or (has(b, i, s,
-            V.miracleeye) and has_type(b, i, s, b[0].dark) and kind == b[0].psychic)
+            V.miracleeye) and has_type(b, i, s, b[0].dark) and kind == b[0].psychic) or has_item(b, i, s, I.ringtarget)
     if kind == b[0].ground:
         return not grounded(b, i, s, seen)
     if seen:

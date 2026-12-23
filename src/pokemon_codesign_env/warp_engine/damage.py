@@ -297,6 +297,10 @@ def hits_modern(b: Batch, i: int, u: int, t: int) -> bool:
     if roll(b, i, 100) < modify(accuracy, factor):
         return True
     missed(b, i, u, t)
+    if mv(b, i, C.ohko) == 0 and b[0].absent[i] == 0:
+        if has_item(b, i, u, I.blunderpolicy):
+            if use_item(b, i, u):
+                boost_one(b, i, u, SPE, 2, u, FX.move + mv(b, i, C.row))
     return False
 
 
@@ -360,6 +364,8 @@ def weight_of(b: Batch, i: int, s: int) -> int:
     if has_ability(b, i, s, A.heavymetal) and not suppressed(b, i, s, A.heavymetal):
         weight *= 2
     elif has_ability(b, i, s, A.lightmetal) and not suppressed(b, i, s, A.lightmetal):
+        weight = weight // 2
+    if has_item(b, i, s, I.floatstone):
         weight = weight // 2
     return wp.max(weight, 1)
 
@@ -646,7 +652,7 @@ def crit(b: Batch, i: int, u: int, t: int) -> bool:
             number = base_number(b, i, u)
         if item == I.scopelens or item == I.razorclaw:
             ratio += 1
-        elif (item == I.luckypunch and number == 113) or (item == I.stick and number == 83):
+        elif (item == I.luckypunch and number == 113) or ((item == I.stick or item == I.leek) and number == 83) or (item == I.leek and number == 865):
             ratio += 2
     if mv(b, i, C.will_crit) < 0:
         return False

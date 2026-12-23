@@ -58,7 +58,7 @@ TEXT = dict(
     prepare_early="|-prepare|{who}|{what}|[premajor]", instructed="|-singleturn|{who}|move: Instruct|[of] {other}", tea="|-fieldactivate|move: Teatime",
     haunted="|-activate|{who}|move: Poltergeist|{what}", prepare_at="|-prepare|{who}|{what}|{other}", sky_drop_end="|-end|{who}|Sky Drop", sky_drop_ends="|-end|{who}|Sky Drop|[interrupt]",
     too_heavy="|-fail|{who}|{full}|[heavy]", octolock_end="|-end|{who}|Octolock|[partiallytrapped]|[silent]",
-    active="|-activate|{who}|{full}{of_}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
+    active="|-activate|{who}|{full}{of_}", boosted="|-activate|{who}|{full}|[fromitem]", gem="|-enditem|{who}|{what}|[from] gem", carded="|-enditem|{who}|{what}|[of] {other}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
     mimic="|-start|{who}|Mimic|{move}", leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|{full}|{move}|{number}",
     broken="|-activate|{who}|{full}|[broken]", protected="|-activate|{who}|Protect", sub_hit="|-activate|{who}|Substitute|[damage]",
     magnitude="|-activate|{who}|move: Magnitude|{magnitude}", beat_up="|-activate|{who}|move: Beat Up|[of] {name}",

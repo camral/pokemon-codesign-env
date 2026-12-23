@@ -1942,7 +1942,7 @@ def may_eat(b: Batch, i: int, s: int, item: int) -> bool:
     if (has_ability(b, i, s, A.berserk) or has_ability(b, i, s, A.angershell)) and b[0].ability_data[s, i] != 0:
         if b[0].item_table[item, IC.heals] != 0 or item == I.enigmaberry:
             return False
-    if b[0].item_table[item, IC.heals] != 0 and has(b, i, s, V.healblock):
+    if (b[0].item_table[item, IC.heals] != 0 or item == I.enigmaberry) and has(b, i, s, V.healblock):
         return False
     if has_ability(b, i, s, A.ripen):
         say(b, i, T.active, s, what=A.ripen)
@@ -2569,6 +2569,10 @@ def update(b: Batch, i: int, s: int):
                 say(b, i, T.lost, s, what=item, cause=FX.move + M.fling)
                 after_use_item(b, i, s, item)
                 drop(b, i, s, V.fling)
+            elif b[0].gen > 4:  # Showdown says so and remembers the item, but takes nothing from a Pokemon without HP
+                say(b, i, T.lost, s, what=item, cause=FX.move + M.fling)
+                b[0].last_item[s, i] = item
+                b[0].used_item[s, i] = 1
         elif effect >= ITEM_BASE and effect < CB:
             update_item(b, i, s, effect)
         elif effect == A.trace:

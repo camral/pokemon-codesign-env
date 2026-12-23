@@ -753,6 +753,10 @@ def read_switch(v: Views, b: Batch, i: int, who: int, species: int, tera: int, h
 def was_illusioned(v: Views, b: Batch, i: int, k: int):
     """The own Pokemon ``k`` was not there after all: poke-env reads its last request again and learns its moves, even those of a Transform."""
     me = v[0].me
+    if v[0].asked[k, 0, i] < 0:  # before the first request there is nothing to read
+        v[0].status[me, k, i] = 0
+        switch_out(v, i, me, k)
+        return
     read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].max_hp[me, k, i], b[0].status[me, k, i])
     read_details(v, i, me, k, b[0].species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
     for slot in range(MOVES):

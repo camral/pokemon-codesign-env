@@ -631,6 +631,8 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
             remove(b, i, s, effect)
     elif effect == V.perishsong:
         say(b, i, T.perish, s, value=b[0].turns[s, effect - CB, i])
+    elif effect == V.uproar and has(b, i, s, V.throatchop):
+        remove(b, i, s, effect)
     elif effect == V.uproar or effect == V.rollout or effect == V.iceball:
         if b[0].last_move[s, i] == M.struggle:
             drop(b, i, s, effect)
@@ -1250,14 +1252,7 @@ def run_action(b: Batch, i: int, a: Action):
                 remove_action(b, i, 0)
         run_switch_modern(b, i, first, second)
     elif kind == RUN_SWITCH:
-        if a[5] == 0:
-            sort_entry(b, i, s)
-            if b[0].queue_length[i] > 0:
-                other = queued(b, i, 0)
-                if other[0] == RUN_SWITCH:  # Showdown sorts what both entries do before it does any of it
-                    sort_entry(b, i, other[3])
-                    other[5] = 1
-                    place_action(b, i, 0, other)
+        sort_entry(b, i, s)
         run_switch(b, i, s)
     elif kind == BEFORE_TURN:
         before_turn(b, i)

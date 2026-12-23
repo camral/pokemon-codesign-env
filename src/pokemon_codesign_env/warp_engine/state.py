@@ -55,7 +55,7 @@ STATE = dict(
     ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), seen_types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,
             MOVES), slot_virtual=(2, MOVES), slot_used=(2, MOVES),
     slot_disabled=(2, MOVES), hidden_type_now=(2,), hidden_power_now=(2,), boosts=(2,
-            7), speed=(2,), active_turns=(2,), move_actions=(2,), last_move=(2,), last_used=(2,), last_used_type=(2,),
+            7), speed=(2,), active_turns=(2,), move_actions=(2,), last_move=(2,), last_at_self=(2,), last_used=(2,), last_used_type=(2,),
     result=(2,), last_result=(2,), hurt_this_turn=(2,), newly_switched=(2,), called_back=(2,), switch_flag=(2,), force_switch=(2,),
     skip_switch_out=(2,), trapped=(2,), maybe_trapped=(2,),
     # What newer moves ask about: times hit and Berries eaten (they stay with the Pokemon), stages raised or lowered this turn, a third type (0 or
@@ -80,7 +80,7 @@ STATE = dict(
     # The move in use: a copy of its row, its user and target. ``moving`` is 0 when there is none
     # ``absent`` is 1 + the slot of a user that has left (Future Sight). ``call`` is a move that a move or condition calls: row, user, caller, how
     # the calling move goes on
-    mv=(len(COLUMN),), moving=(), user=(), aim=(), battle_last_move=(), absent=(), call=(4,), frames=(3,
+    mv=(len(COLUMN),), moving=(), at_self=(), user=(), aim=(), battle_last_move=(), absent=(), call=(4,), frames=(3,
             6),  # moves waiting for the move they called: row, user, how they go on
     # Battle
     turn=(), mid_turn=(), ended=(), winner=(), clock=(), bench_source=(), problem=(), faints=(), faint_side=(4,), faint_source=(4,),
@@ -227,7 +227,7 @@ def write(b: Batch, i: int, kind: int, who: int, what: int, other: int, value: i
     b[0].log[1, n, i] = seen_as(b, i, who)
     b[0].log[2, n, i] = what
     b[0].log[3, n, i] = other
-    if kind != T.spite:  # which has a number there
+    if kind != T.spite and kind != T.leppa and kind != T.start_disable:  # which have a number there
         b[0].log[3, n, i] = seen_as(b, i, other)
     b[0].log[4, n, i] = value
     b[0].log[5, n, i] = health

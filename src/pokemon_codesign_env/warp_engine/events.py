@@ -625,6 +625,8 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
     if effect == A.waterbubble:  # its own attacks, and those of others at it
         return wp.where(s == target, wp.where(kind == b[0].water, 8192, 0), wp.where(kind == b[0].fire, 2048, 0))
     if effect == A.swordofruin or effect == A.tabletsofruin or effect == A.vesselofruin or effect == A.beadsofruin:
+        if b[0].absent[i] != 0 and target == b[0].user[i]:  # the one in the place of a user that has left spares nobody, but only one Pokemon counts
+            return wp.where(s == target and has_ability(b, i, 1 - s, effect), 0, 3072)
         return wp.where(has_ability(b, i, target, effect), 0, 3072)
     if effect == A.thickfat:
         return wp.where(kind == b[0].fire or kind == b[0].ice, 2048, 0)

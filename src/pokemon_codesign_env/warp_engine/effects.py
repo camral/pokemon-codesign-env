@@ -234,7 +234,7 @@ def weather_change(b: Batch, i: int, s: int, by_lock: bool):
         if hp(b, i, s) > 0 and not ignores_ability(b, i, s):
             paradox(b, i, s, V.protosynthesis, weather(b, i) == V.sunnyday)
         return
-    if (ability != A.forecast and ability != A.flowergift) or ignores_ability(b, i, s) or b[0].transformed[s, i] != 0 or (hp(b, i, s) == 0 and b[0].gen == 4):
+    if (ability != A.forecast and ability != A.flowergift) or ignores_ability(b, i, s) or b[0].transformed[s, i] != 0 or (hp(b, i, s) == 0 and (b[0].gen == 4 or ability == A.flowergift)):
         return
     base = b[0].species_table[b[0].species[s, active(b, i, s), i], 0]
     sky = sky_for(b, i, s)
@@ -757,7 +757,12 @@ def gain_hp(b: Batch, i: int, s: int, amount: int, source: int, effect: int) -> 
     gained = wp.min(amount, b[0].max_hp[s, slot, i] - b[0].hp[s, slot, i])
     b[0].hp[s, slot, i] = b[0].hp[s, slot, i] + gained
     if effect != V.wish and effect != V.healingwish and effect != V.lunardance:
-        say(b, i, T.heal, s, what=effect, by=wp.where(source == s, -1, source))
+        other = int(-1)
+        if source >= 0 and source != s:
+            other = ref(b, i, source)
+            if b[0].absent[i] != 0:  # Enigma Berry names the Pokemon that foresaw the attack
+                other = 16 * source + b[0].absent[i] - 1
+        write(b, i, T.heal, ref(b, i, s), effect, other, 0, 0)
     return gained
 
 

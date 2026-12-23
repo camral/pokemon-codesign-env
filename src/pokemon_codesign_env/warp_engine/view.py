@@ -16,15 +16,17 @@ import logging
 import numpy as np
 import warp as wp
 from poke_env.battle import Effect, Field, Move, PokemonGender, PokemonType, SideCondition, Status, Weather
+from poke_env.battle.abstract_battle import AbstractBattle
 from poke_env.battle.effect import _ENDS_ON_TURN_EFFECTS
 from poke_env.battle.side_condition import STACKABLE_CONDITIONS
 from poke_env.data import GenData, to_id_str
+from poke_env.environment import SinglesEnv
 
-from .messages import ENDS, MISSED, NO_TARGET, STARTS, STILL, T
-from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, is_terrain, locked_move, spread_stat
-from .tables import (ABILITY_IDS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, TERRAINS, WEATHERS,
-                     A, M, Tables, V, rows)
-from .turn import MOVE, SWITCH, WAIT
+from .messages import BY_CATEGORY, BY_TYPE, ENDS, FULL_POWER, MISSED, NO_TARGET, STARTS, STILL, TEXT, T
+from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, spread_stat
+from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, TERRAINS, WEATHERS,
+                     A, I, M, Tables, V, rows)
+from .turn import MOVE, SWITCH, TERA, WAIT, can_terastallize
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -33,16 +35,18 @@ MIMIC, OTHER = 32 * (TEAM + 2), 512
 UNKNOWN, EMPTY = -1, -2  # items: not known, and the empty string of a request (0 is None)
 FAINTED = 7  # after the engine's statuses
 SPORTS = ("mudsport", "watersport")
-FIELDS = ("electricterrain", "grassyterrain", "gravity", "magicroom", "mistyterrain", "mudsport", "psychicterrain", "trickroom", "watersport",
-          "wonderroom")  # in poke-env's order
-MUD, WATER = FIELDS.index("mudsport"), FIELDS.index("watersport")
+FIELDS = ("electricterrain", "grassyterrain", "gravity", "magicroom", "mistyterrain", "mudsport", "neutralizinggas", "psychicterrain", "trickroom",
+          "watersport", "wonderroom")  # in poke-env's order
+MUD, WATER, GAS = map(FIELDS.index, ("mudsport", "watersport", "neutralizinggas"))
+AS_ONE = ITEM_BASE  # "As One" without its rider, which is how a message names either ability
 ELECTRIC, GRASSY, MISTY, PSYCHIC = map(FIELDS.index, TERRAINS)
 
 # What the start or end of a condition does to the view
 NOTHING, EFFECT, SIDE, FIELD, SPORT, ABILITY_OFF, RECHARGE, BY_MOVE, BY_VALUE = range(9)
 
 # Features of the battle and of each Pokemon, by group, and their names in the encoder
-BATTLE = dict(turn="battle.turn", force_switch="battle.force_switch", trapped="battle.trapped", wait="battle.wait", weather="battle.weather_id",
+BATTLE = dict(turn="battle.turn", force_switch="battle.force_switch", trapped="battle.trapped", wait="battle.wait", can_terastallize="battle.can_terastallize",
+              weather="battle.weather_id",
               field="battle.field_id.0", own_side="battle.own_side.condition_id.0", own_value="battle.own_side.condition_value.0",
               foe_side="battle.opponent_side.condition_id.0", foe_value="battle.opponent_side.condition_value.0",
               move="available_move.0.move_id", power="available_move.0.base_power", accuracy="available_move.0.accuracy",
@@ -55,25 +59,30 @@ MON = dict(present="present", revealed="revealed", level="level", shiny="shiny",
 B = type("B", (), {name: k for k, name in enumerate(BATTLE)})
 P = type("P", (), {name: k for k, name in enumerate(MON)})
 
-Bits = wp.vec4i
+WORDS = 8
+Bits = wp.types.vector(length=WORDS, dtype=int)
 MonPlaces, Seven = wp.types.vector(length=len(MON), dtype=int), wp.types.vector(length=7, dtype=int)
 N_FIELDS, N_SIDES, N_MON = len(FIELDS), len(SIDE_CONDITIONS), len(MON)
 _RULES = dict(  # number of dimensions
     begin=2, finish=2, named=1, layers=1, perish=1, effect_id=1, ends_with_turn=1, moves=2, move_values=2, item_id=1, keeps_item=1, ability_id=1,
     species_id=1, species_types=2, one_ability=1, base_species=1, type_id=1, gender_id=1, status_id=1, weather_id=1, field_id=1, side_id=1, most=1,
-    battle_at=1, mon_at=2, step=1)
+    battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, fallen=1, boosted=2, variants=2)
 _NUMBERS = ("me", "typed", "recharge", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
-            "attract", "protect", "substitute", "spite", "magnitude", "skillswap", "move_slots", "max_effects", "max_fields", "max_sides",
+            "attract", "protect", "substitute", "magnitude", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
+            "pulse", "poltergeist", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots", "max_effects", "max_fields", "max_sides",
             "team_size",
             "pp_step", "move_step", "category_step", "actions")
 _STATE = dict(
     turn=(), weather=(), field=(len(FIELDS),), sport=(2, 2), side=(2, len(SIDE_CONDITIONS)), active=(2,), seen=(2,), order=(2, TEAM), called=(2, 4),
     lost=(), problem=(),
     # The request, and what a refused choice told since: that the Pokemon is trapped, and bits of moves that Imprison disables
-    wait=(), force_switch=(), trapped=(), available=(MOVES,), switches=(), told_trapped=(), told_disabled=(),
+    wait=(), force_switch=(), trapped=(), can_tera=(), available=(MOVES,), switches=(), told_trapped=(), told_disabled=(),
     # Pokemon
+    asked=(TEAM, MOVES),  # the moves in the last request, -1 for none
+    level=(2, TEAM), full_hp=(2, TEAM), own_hp=(TEAM,), forme_ability=(2, TEAM), only_ability=(2, TEAM), added_type=(2, TEAM), tera_type=(2, TEAM),
+    detail_tera=(2, TEAM), terastallized=(2, TEAM), dancing=(2, TEAM),
     known=(2, TEAM), detail=(2, TEAM), look=(2, TEAM), shape=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), counter=(2, TEAM), item=(2, TEAM),
-    ability=(2, TEAM), extra_ability=(2, TEAM), extra_type=(2, TEAM, 2), stats_of=(2, TEAM),
+    ability=(2, TEAM), extra_ability=(2, TEAM), extra_type=(2, TEAM, 3), stats_of=(2, TEAM),
     active_turns=(2, TEAM), recharging=(2, TEAM), preparing=(2, TEAM),
     boosts=(2, TEAM, 7), stat=(TEAM, 5), transformed=(2, TEAM), mimic=(2, TEAM, 2), mimic_pp=(2, TEAM, 2), mimic_used=(2, TEAM, 2),
     # Moves
@@ -176,6 +185,13 @@ def most_pp(v: Views, code: int) -> int:
 
 
 @wp.func
+def full_pp(v: Views, i: int, s: int, ref: int) -> int:
+    """``max_pp`` of a known move, which from Gen 5 on is 5 at most for one that came with a Transform"""
+    most = most_pp(v, code_of(v, i, s, ref))
+    return wp.where(v[0].adapter == 0 and ref >= 32 * TEAM and ref < MIMIC, wp.min(most, 5), most)
+
+
+@wp.func
 def pp_of(v: Views, i: int, s: int, ref: int) -> int:
     if ref >= OTHER:
         return most_pp(v, ref - OTHER)
@@ -235,6 +251,20 @@ def add_move(v: Views, i: int, s: int, k: int, code: int) -> int:
     return append_move(v, i, s, at, key, code, wp.where(at >= TEAM, wp.min(most_pp(v, code), 5), most_pp(v, code)))
 
 
+@wp.func(inline=False)
+def learn(v: Views, i: int, s: int, k: int, code: int):
+    """A move that the request lists"""
+    if v[0].transformed[s, k, i] != 0 or v[0].mimic[s, k, 0, i] > 0:
+        add_move(v, i, s, k, code)
+        return
+    if v[0].r_moves[code, 2] == 0:
+        return
+    for n in range(v[0].moves_known[s, k, i]):
+        if v[0].key[s, k, n, i] == key_of(v, code):
+            return
+    append_move(v, i, s, k, key_of(v, code), code, most_pp(v, code))
+
+
 # Pokemon
 
 
@@ -254,33 +284,44 @@ def start_effect(v: Views, i: int, s: int, k: int, bit: int):
 def end_effect(v: Views, i: int, s: int, k: int, bit: int):
     bits = v[0].effects[s, k, i]
     bits[bit >> 5] = bits[bit >> 5] & ~(1 << (bit & 31))
+    if bit == v[0].protosynthesis or bit == v[0].quarkdrive:  # with the effect that names the stat
+        for word in range(WORDS):
+            bits[word] = bits[word] & ~v[0].r_variants[int(bit == v[0].quarkdrive), word]
     v[0].effects[s, k, i] = bits
     if bit == v[0].typechange:
         clear_types(v, i, s, k)
+    elif bit == v[0].typeadd:
+        v[0].added_type[s, k, i] = 0
     elif bit == v[0].skillswap:
         v[0].extra_ability[s, k, i] = 0
 
 
 @wp.func
 def clear_types(v: Views, i: int, s: int, k: int):
-    v[0].extra_type[s, k, 0, i] = 0
-    v[0].extra_type[s, k, 1, i] = 0
+    for n in range(3):
+        v[0].extra_type[s, k, n, i] = 0
+    v[0].added_type[s, k, i] = 0
 
 
 @wp.func
 def clear_effects(v: Views, i: int, s: int, k: int):
     if has_effect(v, i, s, k, v[0].typechange):
         clear_types(v, i, s, k)
+    if has_effect(v, i, s, k, v[0].typeadd):
+        v[0].added_type[s, k, i] = 0
     if has_effect(v, i, s, k, v[0].skillswap):
         v[0].extra_ability[s, k, i] = 0
-    v[0].effects[s, k, i] = Bits(0, 0, 0, 0)
+    v[0].effects[s, k, i] = Bits()
 
 
 @wp.func
 def base_ability_of(v: Views, i: int, s: int, k: int) -> int:
-    """The ability seen, or the only one the species has"""
-    own = v[0].ability[s, k, i]
-    return wp.where(own != 0, own, v[0].r_one_ability[v[0].shape[s, k, i]])
+    """That of the forme it changed to, the one seen, or the only one its species has"""
+    if v[0].forme_ability[s, k, i] != 0:
+        return v[0].forme_ability[s, k, i]
+    if v[0].ability[s, k, i] != 0:
+        return v[0].ability[s, k, i]
+    return v[0].only_ability[s, k, i]
 
 
 @wp.func
@@ -289,22 +330,49 @@ def ability_of(v: Views, i: int, s: int, k: int) -> int:
     return wp.where(extra != 0, extra, base_ability_of(v, i, s, k))
 
 
-@wp.func
+@wp.func(inline=False)
 def set_ability_of(v: Views, i: int, s: int, k: int, ability: int):
     """The setter of ``ability``"""
     if v[0].extra_ability[s, k, i] != 0:
         v[0].extra_ability[s, k, i] = ability
-    elif v[0].ability[s, k, i] == 0:
+    elif v[0].ability[s, k, i] == 0 and v[0].forme_ability[s, k, i] == 0:
         v[0].ability[s, k, i] = ability
-    elif ability != v[0].ability[s, k, i]:
+    elif ability != base_ability_of(v, i, s, k):
         v[0].extra_ability[s, k, i] = ability
 
 
 @wp.func
-def type_id_of(v: Views, i: int, s: int, k: int, n: int) -> int:
+def base_type_of(v: Views, i: int, s: int, k: int, n: int) -> int:
+    """``base_types``: without Terastallization"""
     if v[0].extra_type[s, k, 0, i] != 0:
         return v[0].extra_type[s, k, n, i]
     return v[0].r_species_types[v[0].shape[s, k, i], n]
+
+
+@wp.func
+def type_id_of(v: Views, i: int, s: int, k: int, n: int) -> int:
+    """``types``, 0 for none"""
+    if v[0].terastallized[s, k, i] != 0:
+        return wp.where(n == 0, v[0].tera_type[s, k, i], 0)
+    if n == 0:
+        return base_type_of(v, i, s, k, 0)
+    second = base_type_of(v, i, s, k, 1)
+    if n == 1 and second != 0:
+        return second
+    return wp.where((n == 1) == (second == 0), v[0].added_type[s, k, i], 0)
+
+
+@wp.func(inline=False)
+def change_types(v: Views, i: int, s: int, k: int, first: int, second: int, third: int):
+    """The effect ``typechange`` begins. The types are the engine's; those that are none are left out."""
+    start_effect(v, i, s, k, v[0].typechange)
+    clear_types(v, i, s, k)
+    kinds = wp.vec3i(v[0].r_type_id[first], v[0].r_type_id[second], v[0].r_type_id[third])
+    count = int(0)
+    for n in range(3):
+        if kinds[n] != 0:
+            v[0].extra_type[s, k, count, i] = kinds[n]
+            count += 1
 
 
 @wp.func
@@ -318,22 +386,42 @@ def meet(v: Views, i: int, s: int, k: int):
     v[0].known[s, k, i] = 1
 
 
-@wp.func
-def read_details(v: Views, i: int, s: int, k: int, species: int):
-    """``_update_from_details``"""
-    if v[0].detail[s, k, i] != species + 1:
-        v[0].detail[s, k, i] = species + 1
+@wp.func(inline=False)
+def take_shape(v: Views, i: int, s: int, k: int, species: int):
+    """``_update_from_pokedex``"""
+    v[0].shape[s, k, i] = species
+    if v[0].r_forme_ability[species] != 0:
+        v[0].forme_ability[s, k, i] = v[0].r_forme_ability[species]
+    elif v[0].forme_ability[s, k, i] != 0:
+        v[0].forme_ability[s, k, i] = 0
+    else:
+        v[0].only_ability[s, k, i] = v[0].r_one_ability[species]
+
+
+@wp.func(inline=False)
+def read_details(v: Views, i: int, s: int, k: int, forme: int, level: int, gender: int, tera: int):
+    """``_update_from_details``. ``tera`` is 0 or 1 + a type."""
+    species = v[0].r_named_as[forme]
+    if v[0].detail[s, k, i] == species + 1 and v[0].level[s, k, i] == level and v[0].detail_tera[s, k, i] == tera:
+        return
+    v[0].detail[s, k, i] = species + 1
+    v[0].level[s, k, i] = level
+    v[0].detail_tera[s, k, i] = tera
+    if tera != 0:
+        v[0].tera_type[s, k, i] = v[0].r_type_id[tera - 1]
+    if species != v[0].look[s, k, i] or level != 100 or gender != 0:  # else it compares an id with an id
         v[0].look[s, k, i] = species
-        v[0].shape[s, k, i] = species
+        take_shape(v, i, s, k, species)
 
 
 @wp.func
-def read_hp(v: Views, i: int, s: int, k: int, hp: int, ill: int):
+def read_hp(v: Views, i: int, s: int, k: int, hp: int, most: int, ill: int):
     """``set_hp_status``"""
     v[0].hp[s, k, i] = hp
     if hp == 0:
         v[0].status[s, k, i] = FAINTED
         return
+    v[0].full_hp[s, k, i] = most
     v[0].status[s, k, i] = ill
     if ill == SLP:
         end_effect(v, i, s, k, v[0].yawn)
@@ -362,6 +450,8 @@ def undo_transform(v: Views, i: int, s: int, k: int):
 
 @wp.func(inline=False)
 def switch_out(v: Views, i: int, s: int, k: int):
+    if ability_of(v, i, s, k) == A.regenerator and (v[0].item[s, k, i] == I.abilityshield or v[0].field[GAS, i] == 0) and v[0].status[s, k, i] != FAINTED:
+        v[0].hp[s, k, i] = wp.min(v[0].hp[s, k, i] + v[0].full_hp[s, k, i] // 3, v[0].full_hp[s, k, i])
     clear_boosts(v, i, s, k)
     clear_effects(v, i, s, k)
     v[0].active_turns[s, k, i] = 0
@@ -391,10 +481,10 @@ def transform(v: Views, i: int, s: int, k: int, other: int, n: int):
     ability = ability_of(v, i, other, n)
     if ability != 0:
         v[0].extra_ability[s, k, i] = ability
-    first = type_id_of(v, i, other, n, 0)
-    second = type_id_of(v, i, other, n, 1)
-    v[0].extra_type[s, k, 0, i] = first
-    v[0].extra_type[s, k, 1, i] = second
+    kinds = wp.vec3i(base_type_of(v, i, other, n, 0), base_type_of(v, i, other, n, 1), base_type_of(v, i, other, n, 2))
+    for place in range(3):
+        v[0].extra_type[s, k, place, i] = kinds[place]
+    v[0].added_type[s, k, i] = v[0].added_type[other, n, i]
     into = TEAM + v[0].copied[s, i]
     v[0].copied[s, i] = 1 - v[0].copied[s, i]
     v[0].moves_known[s, into, i] = 0
@@ -428,7 +518,9 @@ def moved(v: Views, i: int, s: int, k: int, code: int, use: bool, reveal: bool, 
             set_used(v, i, s, seen, int(seen == ref))
     if v[0].status[s, k, i] == SLP:
         v[0].counter[s, k, i] = v[0].counter[s, k, i] + 1
-    if use and ref >= 0:
+    if has_effect(v, i, s, k, v[0].glaiverush):
+        end_effect(v, i, s, k, v[0].glaiverush)
+    elif use and ref >= 0:
         if v[0].r_moves[code_of(v, i, s, ref), 4] != 0:  # an electric attack
             end_effect(v, i, s, k, v[0].charge)
 
@@ -448,6 +540,21 @@ def last_move(v: Views, i: int, s: int, k: int) -> int:
         if used != 0:
             return code_of(v, i, s, ref)
     return -1
+
+
+@wp.func(inline=False)
+def named(v: Views, i: int, who: int) -> int:
+    """``get_pokemon``: 16 * side + slot of the Pokemon that a message's ``ref`` makes poke-env think of. A foe's Illusion deceives it; of the
+    own team it knows since the last request who is really there."""
+    if who < 0:
+        return who
+    s = (who >> 4) & 1
+    k = wp.where(who >= 32, (who >> 5) - 1, who & 7)
+    now = v[0].active[s, i] + 0
+    if (who & 8) != 0 and s == v[0].me and now >= 0 and now != k and v[0].known[s, k, i] != 0:
+        if base_ability_of(v, i, s, k) != A.illusion and base_ability_of(v, i, s, now) == A.illusion:
+            k = now
+    return 16 * s + k
 
 
 # Messages. Each function returns False where poke-env raises an error, which makes it skip the rest of the update.
@@ -529,6 +636,11 @@ def calls_unowned(row: int) -> bool:
     return row == M.copycat or row == M.metronome or row == M.naturepower
 
 
+@wp.func
+def calls_pledge(row: int) -> bool:
+    return row == M.firepledge or row == M.grasspledge or row == M.waterpledge
+
+
 @wp.func(inline=False)
 def called_again(v: Views, i: int, s: int, row: int, caller: int) -> bool:
     """Whether a move called this move after being called itself, which the adapter shows as an animation"""
@@ -561,6 +673,7 @@ def pressed(v: Views, i: int, s: int, row: int, other: int) -> int:
 @wp.func(inline=False)
 def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int, cause: int) -> bool:
     """A ``move`` line. ``notes`` are the marks after it, the last one first."""
+    MOVE_EFFECT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     meet(v, i, s, k)
     left = int(notes)
     failed = bool(False)
@@ -582,16 +695,28 @@ def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int
         left //= 8
     while left % 8 == STILL:
         left //= 8
-    use = bool(True)
-    reveal = bool(True)
+    use = v[0].dancing[s, k, i] == 0
+    reveal = use
+    v[0].dancing[s, k, i] = 0
     caller = int(-1)
+    drawn = left % 8 == FULL_POWER or left % 8 == BY_TYPE or left % 8 == BY_CATEGORY
+    if drawn:
+        left //= 8
     if left == 0:  # else the last part of the line is still a mark, and the cause goes unnoticed
-        if cause == V.lockedmove or cause == V.magiccoat:
+        if (cause == V.lockedmove and not drawn) or cause == V.magiccoat:
             use = False
             reveal = False
-        elif cause >= MOVE_EFFECT:
+        elif cause == A.magicbounce or cause == A.dancer:
+            set_ability_of(v, i, s, k, cause)
+            if cause == A.dancer:
+                return True
+            use = False
+            reveal = False
+        elif cause >= MOVE_EFFECT and cause != MOVE_EFFECT + M.pursuit:
             caller = cause - MOVE_EFFECT
-            reveal = not calls_unowned(caller)
+            reveal = reveal and not calls_unowned(caller) and caller != M.round
+            if calls_pledge(caller):
+                caller = -1
     if row == M.minimize:
         start_effect(v, i, s, k, v[0].minimize)
     target = other + 0
@@ -612,22 +737,64 @@ def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int
 
 
 @wp.func(inline=False)
-def read_switch(v: Views, i: int, s: int, k: int, species: int, hp: int, ill: int):
+def read_switch(v: Views, b: Batch, i: int, who: int, species: int, tera: int, hp: int, most: int, ill: int):
+    s = (who >> 4) & 1
+    k = wp.where(who >= 32, (who >> 5) - 1, who & 7)
     old = v[0].active[s, i] + 0
     if old >= 0:
         switch_out(v, i, s, old)
     meet(v, i, s, k)
     v[0].active[s, i] = k
-    read_details(v, i, s, k, species)
-    read_hp(v, i, s, k, hp, ill)
+    read_details(v, i, s, k, species, b[0].level[s, who & 7, i], b[0].gender[s, k, i], tera)
+    read_hp(v, i, s, k, hp, most, ill)
+
+
+@wp.func(inline=False)
+def was_illusioned(v: Views, b: Batch, i: int, k: int):
+    """The own Pokemon ``k`` was not there after all: poke-env reads its last request again and learns its moves, even those of a Transform."""
+    me = v[0].me
+    read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].max_hp[me, k, i], b[0].status[me, k, i])
+    read_details(v, i, me, k, b[0].species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
+    for slot in range(MOVES):
+        if v[0].asked[k, slot, i] >= 0:
+            learn(v, i, me, k, v[0].asked[k, slot, i] + 0)
+    switch_out(v, i, me, k)
+
+
+@wp.func(inline=False)
+def end_illusion(v: Views, b: Batch, i: int, who: int, species: int) -> bool:
+    """``end_illusion``: the Pokemon that seemed to be there was not"""
+    ref = named(v, i, who)
+    s = ref >> 4
+    k = ref & 7
+    old = v[0].active[s, i] + 0
+    if old < 0:
+        return False
+    meet(v, i, s, k)
+    if k == old:
+        return True
+    read_details(v, i, s, k, species, b[0].level[s, k, i], b[0].gender[s, k, i], 0)
+    v[0].hp[s, k, i] = v[0].hp[s, old, i] + 0
+    v[0].full_hp[s, k, i] = v[0].full_hp[s, old, i] + 0
+    v[0].status[s, k, i] = 0
+    v[0].hp[s, old, i] = 0
+    v[0].full_hp[s, old, i] = 0
+    v[0].status[s, old, i] = 0
+    if s == v[0].me:
+        was_illusioned(v, b, i, old)
+    else:
+        switch_out(v, i, s, old)
+    v[0].active[s, i] = k
+    return True
 
 
 @wp.func(inline=False)
 def read_ability(v: Views, i: int, s: int, k: int, ability: int, cause: int):
-    """An ``-ability`` line with a cause"""
-    if cause >= MOVE_EFFECT:
-        v[0].extra_ability[s, k, i] = ability
-        return
+    """An ``-ability`` line"""
+    MOVE_EFFECT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if v[0].r_calyrex[v[0].look[s, k, i]] != 0:
+        if ability == AS_ONE or ability == A.unnerve or ability == A.chillingneigh or ability == A.grimneigh:
+            return
     if cause == A.trace:
         if ability_of(v, i, s, k) != A.trace:
             if v[0].extra_ability[s, k, i] != 0:
@@ -635,7 +802,14 @@ def read_ability(v: Views, i: int, s: int, k: int, ability: int, cause: int):
             else:
                 v[0].ability[s, k, i] = 0
             set_ability_of(v, i, s, k, A.trace)
-    set_ability_of(v, i, s, k, ability)
+        set_ability_of(v, i, s, k, ability)
+    elif ability == A.neutralizinggas:
+        set_ability_of(v, i, s, k, ability)
+        v[0].field[GAS, i] = 1
+    elif cause >= MOVE_EFFECT:
+        v[0].extra_ability[s, k, i] = ability
+    else:
+        set_ability_of(v, i, s, k, ability)
 
 
 @wp.func(inline=False)
@@ -643,12 +817,15 @@ def read_item(v: Views, i: int, s: int, k: int, item: int, other: int, cause: in
     """An ``-item`` line"""
     MOVE_EFFECT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if other >= 0:
-        if cause != MOVE_EFFECT + M.thief and cause != MOVE_EFFECT + M.covet:
+        if cause != MOVE_EFFECT + M.thief and cause != MOVE_EFFECT + M.covet and cause != MOVE_EFFECT + M.bestow and cause != A.pickpocket \
+                and cause != A.magician:
             return False
         meet(v, i, other >> 4, other & 7)
         v[0].item[s, k, i] = item
+        if cause < ITEM_BASE:
+            set_ability_of(v, i, s, k, cause)
         v[0].item[other >> 4, other & 7, i] = 0
-    elif cause == MOVE_EFFECT + M.trick or cause == MOVE_EFFECT + M.switcheroo:
+    elif cause == MOVE_EFFECT + M.trick or cause == MOVE_EFFECT + M.switcheroo or cause == A.magician:
         if v[0].item[s, k, i] == UNKNOWN:
             v[0].item[s, k, i] = item
     else:
@@ -657,8 +834,10 @@ def read_item(v: Views, i: int, s: int, k: int, item: int, other: int, cause: in
 
 
 @wp.func(inline=False)
-def read_active(v: Views, i: int, s: int, k: int, what: int, other: int):
+def read_active(v: Views, i: int, s: int, k: int, what: int, other: int) -> bool:
     """An ``-activate`` line"""
+    if what == A.mummy or what == A.wanderingspirit:  # Protective Pads: poke-env looks for whom it touched
+        return False
     if what == MOVE_EFFECT + M.trick:
         t = other >> 4
         n = other & 7
@@ -666,8 +845,39 @@ def read_active(v: Views, i: int, s: int, k: int, what: int, other: int):
         own = v[0].item[s, k, i] + 0
         v[0].item[s, k, i] = v[0].item[t, n, i] + 0
         v[0].item[t, n, i] = own
+    elif what == A.dancer:
+        v[0].dancing[s, k, i] = 1
     else:
         start_effect(v, i, s, k, v[0].r_named[what])
+    return True
+
+
+@wp.func(inline=False)
+def swapped(v: Views, i: int, s: int, k: int, now: int, before: int):
+    """A Skill Swap that names both abilities"""
+    start_effect(v, i, s, k, v[0].skillswap)
+    if ability_of(v, i, s, k) == 0:
+        v[0].ability[s, k, i] = before
+    v[0].extra_ability[s, k, i] = now
+
+
+@wp.func(inline=False)
+def copy_types(v: Views, i: int, s: int, k: int, t: int, n: int):
+    """Reflect Type"""
+    kinds = wp.vec3i(base_type_of(v, i, t, n, 0), base_type_of(v, i, t, n, 1), base_type_of(v, i, t, n, 2))
+    if v[0].terastallized[t, n, i] != 0:
+        kinds = wp.vec3i(v[0].tera_type[t, n, i], 0, 0)
+    added = v[0].added_type[t, n, i] + 0
+    start_effect(v, i, s, k, v[0].typechange)
+    clear_types(v, i, s, k)
+    count = int(0)
+    for place in range(3):
+        if kinds[place] != 0 and kinds[place] != v[0].unnamed:
+            v[0].extra_type[s, k, count, i] = kinds[place]
+            count += 1
+    if count == 0:
+        v[0].extra_type[s, k, 0, i] = v[0].normal
+    v[0].added_type[s, k, i] = added
 
 
 @wp.func(inline=False)
@@ -694,22 +904,23 @@ def end_turn(v: Views, i: int, turn: int):
         if v[0].status[s, k, i] == TOX:
             v[0].counter[s, k, i] = v[0].counter[s, k, i] + 1
         bits = v[0].effects[s, k, i]
-        for word in range(4):
+        for word in range(WORDS):
             bits[word] = bits[word] & ~v[0].r_ends_with_turn[word]
         v[0].effects[s, k, i] = bits
 
 
 @wp.func(inline=False)
-def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: int, value: int, hp: int, ill: int, cause: int) -> bool:
+def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int, other: int, value: int, hp: int, most: int, ill: int,
+               cause: int) -> bool:
     """Every line about one Pokemon but its moves and switches"""
     ITEM_BASE; MOVE_EFFECT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     meet(v, i, s, k)
     t = wp.max(other, 0) >> 4
     n = wp.max(other, 0) & 7
     if kind == T.damage or kind == T.heal:
-        read_hp(v, i, s, k, hp, ill)
+        read_hp(v, i, s, k, hp, most, ill)
         if what > 0 and what < ITEM_BASE:
-            if other >= 0:
+            if other >= 0 and what != A.disguise:
                 if kind == T.damage:
                     meet(v, i, t, n)
                     set_ability_of(v, i, t, n, what)
@@ -723,8 +934,8 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
                 v[0].item[s, k, i] = what
             elif other < 0 and v[0].item[s, k, i] != 0 and v[0].r_keeps_item[what] != 0:
                 v[0].item[s, k, i] = what
-    elif kind == T.struggled or kind == T.wished or kind == T.wish or kind == T.split_silent or kind == T.split:
-        read_hp(v, i, s, k, hp, ill)
+    elif kind == T.struggled or kind == T.wished or kind == T.wish or kind == T.split_silent or kind == T.split or kind == T.revived:
+        read_hp(v, i, s, k, hp, most, ill)
     elif kind == T.boost:
         v[0].boosts[s, k, what, i] = wp.min(v[0].boosts[s, k, what, i] + value, 6)
     elif kind == T.unboost:
@@ -733,13 +944,23 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
         if value > 6:
             return False
         v[0].boosts[s, k, 0, i] = value
-    elif kind == T.ability_boost or kind == T.ability:
-        set_ability_of(v, i, s, k, what)
+    elif kind == T.as_one:
+        read_ability(v, i, s, k, AS_ONE, 0)
+    elif kind == T.ability_boost or kind == T.ability or kind == T.weather_kept:
+        read_ability(v, i, s, k, what, 0)
     elif kind == T.new_ability:
         read_ability(v, i, s, k, what, cause)
     elif kind == T.restored:
         for stat in range(7):
             v[0].boosts[s, k, stat, i] = wp.max(v[0].boosts[s, k, stat, i], 0)
+    elif kind == T.taken:
+        for stat in range(7):
+            v[0].boosts[s, k, stat, i] = wp.min(v[0].boosts[s, k, stat, i], 0)
+    elif kind == T.clear:
+        clear_boosts(v, i, s, k)
+    elif kind == T.invert:
+        for stat in range(7):
+            v[0].boosts[s, k, stat, i] = -v[0].boosts[s, k, stat, i]
     elif kind == T.copyboost:  # poke-env copies them the other way round
         meet(v, i, t, n)
         for stat in range(7):
@@ -753,7 +974,7 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
         cure(v, i, s, k, ill)
     elif kind == T.nightmare_end:
         end_effect(v, i, s, k, v[0].nightmare)
-    elif kind == T.start_disable:
+    elif kind == T.start_disable or kind == T.start_cursed:
         start_effect(v, i, s, k, v[0].disable)
     elif kind == T.perish:
         start_effect(v, i, s, k, v[0].r_perish[value])
@@ -762,19 +983,65 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
     elif kind == T.uproar_goes_on:
         start_effect(v, i, s, k, v[0].uproar)
     elif kind == T.typechange:
-        start_effect(v, i, s, k, v[0].typechange)
-        v[0].extra_type[s, k, 0, i] = v[0].r_type_id[value]
-        v[0].extra_type[s, k, 1, i] = 0
-    elif kind == T.future or kind == T.active_move or kind == T.consumed or kind == T.broken:
-        if what == MOVE_EFFECT + M.mimic:
+        change_types(v, i, s, k, value, b[0].no_type, b[0].no_type)
+    elif kind == T.types_shown or kind == T.types_burned or kind == T.mimicry:
+        third = b[0].no_type + 0
+        if cause >= 32:
+            third = cause // 32 - 1
+        change_types(v, i, s, k, value, cause % 32, third)
+    elif kind == T.types_copied:
+        meet(v, i, t, n)
+        copy_types(v, i, s, k, t, n)
+    elif kind == T.mimicry_end:
+        end_effect(v, i, s, k, v[0].typechange)
+    elif kind == T.type_added or kind == T.type_added_shown:
+        start_effect(v, i, s, k, v[0].typeadd)
+        v[0].added_type[s, k, i] = v[0].r_type_id[value]
+    elif kind == T.tera:
+        v[0].tera_type[s, k, i] = v[0].r_type_id[value]
+        v[0].terastallized[s, k, i] = 1
+        v[0].added_type[s, k, i] = 0
+    elif kind == T.charged:
+        start_effect(v, i, s, k, v[0].charge)
+    elif kind == T.fallen:
+        start_effect(v, i, s, k, v[0].r_fallen[value])
+    elif kind == T.fallen_end:
+        end_effect(v, i, s, k, v[0].r_fallen[value])
+    elif kind == T.paradox:
+        start_effect(v, i, s, k, v[0].r_boosted[int(what == A.quarkdrive), value])
+    elif kind == T.paradox_end or kind == T.paradox_silent:
+        end_effect(v, i, s, k, wp.where(what == A.quarkdrive, v[0].quarkdrive, v[0].protosynthesis))
+    elif kind == T.quick_guarded:
+        start_effect(v, i, s, k, v[0].quickguard)
+    elif kind == T.pulse:
+        start_effect(v, i, s, k, v[0].pulse)
+    elif kind == T.haunted:
+        start_effect(v, i, s, k, v[0].poltergeist)
+    elif kind == T.instructed:
+        start_effect(v, i, s, k, v[0].instruct)
+    elif kind == T.sky_drop_end or kind == T.sky_drop_ends:
+        end_effect(v, i, s, k, v[0].skydrop)
+    elif kind == T.octolock_end:
+        end_effect(v, i, s, k, v[0].octolock)
+    elif kind == T.mummified:
+        if what == A.mummy:
+            meet(v, i, t, n)
+            v[0].extra_ability[t, n, i] = what
+        else:
+            start_effect(v, i, s, k, v[0].r_named[what])
+    elif kind == T.future or kind == T.active_move or kind == T.consumed or kind == T.broken or kind == T.boosted or kind == T.warned \
+            or kind == T.mimic:
+        if what == MOVE_EFFECT + M.mimic or kind == T.mimic:
             deep = level_of(v, i, s, k)
             v[0].mimic[s, k, deep, i] = value + 1
             v[0].mimic_pp[s, k, deep, i] = most_pp(v, value)
             v[0].mimic_used[s, k, deep, i] = 0
+            if kind == T.mimic:
+                start_effect(v, i, s, k, v[0].mimicry)
         else:
             start_effect(v, i, s, k, v[0].r_named[what])
     elif kind == T.active:
-        read_active(v, i, s, k, what, other)
+        return read_active(v, i, s, k, what, other)
     elif kind == T.future_end:
         end_effect(v, i, s, k, v[0].r_named[what])
     elif kind == T.trap_end:
@@ -793,17 +1060,21 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
         if cause > 0 and cause < ITEM_BASE:
             set_ability_of(v, i, s, k, cause)
     elif kind == T.cant or kind == T.damp:
+        v[0].dancing[s, k, i] = 0
         if v[0].status[s, k, i] == SLP:
             v[0].counter[s, k, i] = v[0].counter[s, k, i] + 1
-    elif kind == T.prepare:
+    elif kind == T.prepare or kind == T.prepare_early or kind == T.prepare_at:
+        if kind == T.prepare_at:
+            meet(v, i, t, n)
+            start_effect(v, i, t, n, v[0].skydrop)
         v[0].preparing[s, k, i] = 1
     elif kind == T.leppa:
         ref = find(v, i, s, k, wp.where(other >= 0, v[0].typed + other, value))
         if ref < 0:
             return False
-        set_pp_of(v, i, s, ref, wp.min(pp_of(v, i, s, ref) + 10, most_pp(v, code_of(v, i, s, ref))))
+        set_pp_of(v, i, s, ref, wp.min(pp_of(v, i, s, ref) + 10, full_pp(v, i, s, ref)))
     elif kind == T.spite:
-        start_effect(v, i, s, k, v[0].spite)
+        start_effect(v, i, s, k, v[0].r_named[what])
     elif kind == T.protected:
         start_effect(v, i, s, k, v[0].protect)
     elif kind == T.sub_hit:
@@ -814,10 +1085,14 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
         meet(v, i, t, n)
         own = ability_of(v, i, s, k)
         theirs = ability_of(v, i, t, n)
-        if own != 0 and theirs != 0:
+        if b[0].gen > 4:
+            swapped(v, i, s, k, what, value)
+            swapped(v, i, t, n, value, what)
+        elif own != 0 and theirs != 0:
             v[0].extra_ability[s, k, i] = theirs
             v[0].extra_ability[t, n, i] = own
-    elif kind == T.used or kind == T.eaten or kind == T.weakened or kind == T.lost or kind == T.lost_silent or kind == T.stolen:
+    elif kind == T.used or kind == T.eaten or kind == T.weakened or kind == T.lost or kind == T.lost_silent or kind == T.stolen \
+            or kind == T.gem or kind == T.carded:
         v[0].item[s, k, i] = 0
     elif kind == T.got:
         return read_item(v, i, s, k, what, other, cause)
@@ -827,26 +1102,23 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
         if v[0].active[s, i] == k and n >= 0:
             v[0].item[t, n, i] = what
         set_ability_of(v, i, s, k, A.frisk)
+    elif kind == T.frisked:
+        meet(v, i, t, n)
+        if v[0].active[t, i] == n and v[0].active[1 - t, i] >= 0:
+            v[0].item[1 - t, v[0].active[1 - t, i], i] = what
+        set_ability_of(v, i, t, n, A.frisk)
     elif kind == T.transform:
+        if cause == A.imposter:
+            add_move(v, i, s, k, M.transform)
+            set_ability_of(v, i, s, k, A.imposter)
         meet(v, i, t, n)
         transform(v, i, s, k, t, n)
-    elif kind == T.forme or kind == T.forme_ability or kind == T.details or (kind >= T.details_silent and kind <= T.forme_silent):
-        v[0].shape[s, k, i] = value
+    elif kind == T.primal:
+        take_shape(v, i, s, k, v[0].r_primal[v[0].look[s, k, i]])
+    elif kind == T.forme or kind == T.forme_ability or kind == T.forme_msg or kind == T.forme_by or kind == T.forme_silent or kind == T.details \
+            or kind == T.details_silent:
+        take_shape(v, i, s, k, value)
     return True
-
-
-@wp.func
-def ignored(kind: int) -> bool:
-    """Lines that change nothing in poke-env"""
-    return (kind == T.none or kind == T.phase or kind == T.anim or kind == T.win or kind == T.tie or kind == T.limit or kind == T.warning
-            or kind == T.hint or (kind >= T.fail and kind <= T.miss) or (kind >= T.immune_ohko and kind <= T.hitcount) or kind == T.beat_up
-            or kind == T.pay_day or kind == T.perish_song)
-
-
-@wp.func
-def plain_ref(ref: int) -> int:
-    """Without the disguise of Illusion"""
-    return wp.where(ref < 0, ref, ref & 31)
 
 
 @wp.func(inline=False)
@@ -855,15 +1127,19 @@ def read(v: Views, b: Batch, i: int):
     reading = bool(True)
     for m in range(b[0].log_length[i]):
         kind = b[0].log[0, m, i]
-        if ignored(kind):
+        if v[0].r_ignored[kind] != 0:
             continue
-        who = plain_ref(b[0].log[1, m, i])
+        ref = b[0].log[1, m, i]
+        who = named(v, i, ref)
         what = b[0].log[2, m, i]
-        other = plain_ref(b[0].log[3, m, i])
+        other = b[0].log[3, m, i] + 0
+        if kind != T.spite and kind != T.leppa and kind != T.start_disable:  # which have a number there
+            other = named(v, i, other)
         value = b[0].log[4, m, i]
         hp = b[0].log[5, m, i]
         ill = b[0].log[6, m, i]
         cause = b[0].log[7, m, i]
+        most = b[0].log[8, m, i]
         s = wp.max(who, 0) >> 4
         k = wp.max(who, 0) & 7
         fine = bool(True)
@@ -882,7 +1158,7 @@ def read(v: Views, b: Batch, i: int):
                 v[0].field[wp.where(sport == 0, MUD, WATER), i] = 1
             v[0].sport[sport, s, i] = 1
             continue
-        elif kind == T.move and cause >= MOVE_EFFECT:
+        elif kind == T.move and cause >= MOVE_EFFECT and v[0].adapter != 0:
             if called_again(v, i, s, what - MOVE_EFFECT, cause - MOVE_EFFECT):
                 continue
         if not reading or not fine:
@@ -891,7 +1167,11 @@ def read(v: Views, b: Batch, i: int):
         if kind == T.move:
             fine = read_move(v, i, s, k, what - MOVE_EFFECT, other, hp, cause)
         elif kind == T.switch or kind == T.drag:
-            read_switch(v, i, s, k, value, hp, ill)
+            read_switch(v, b, i, ref, value, what, hp, most, ill)
+        elif kind == T.replace:
+            fine = end_illusion(v, b, i, ref, value)
+        elif kind == T.gas_end:
+            v[0].field[GAS, i] = 0
         elif kind == T.faint:
             meet(v, i, s, k)
             faint(v, i, s, k)
@@ -913,12 +1193,17 @@ def read(v: Views, b: Batch, i: int):
             fine = condition_starts(v, i, s, k, what, value)
         elif kind == T.end:
             fine = condition_ends(v, i, s, k, what, value)
-        elif kind == T.side_cleared:
+        elif kind == T.swap_sides:
+            for side in range(N_SIDES):
+                first = v[0].side[0, side, i] + 0
+                v[0].side[0, side, i] = v[0].side[1, side, i] + 0
+                v[0].side[1, side, i] = first
+        elif kind == T.side_cleared or kind == T.side_tidied or kind == T.side_blown:
             fine = side_ends(v, i, s, v[0].r_begin[what - CB, 1])
         elif kind == T.spikes_absorbed:
             fine = side_ends(v, i, s, v[0].r_begin[V.toxicspikes - CB, 1])
         else:
-            fine = read_other(v, i, kind, s, k, what, other, value, hp, ill, cause)
+            fine = read_other(v, b, i, kind, s, k, what, other, value, hp, most, ill, cause)
         if not fine:
             reading = False
             v[0].lost[i] = v[0].lost[i] + 1
@@ -947,27 +1232,38 @@ def offer(v: Views, i: int, k: int, row: int) -> int:
 @wp.func(inline=False)
 def request(v: Views, b: Batch, i: int):
     """``parse_request``: the player's own team, exactly, and what it may do"""
-    OTHER  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    OTHER; FAINTED  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     me = v[0].me
     now = active(b, i, me)
-    if v[0].active[me, i] != now:  # a switch that was lost with the rest of its update
-        if v[0].active[me, i] >= 0:
-            switch_out(v, i, me, v[0].active[me, i] + 0)
+    if v[0].active[me, i] != now:  # an Illusion, or a switch that was lost with the rest of its update
+        old = v[0].active[me, i] + 0
+        if old >= 0:
+            was_illusioned(v, b, i, old)
         v[0].active[me, i] = now
     for k in range(b[0].size[me, i]):
         meet(v, i, me, k)
-        read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].status[me, k, i])
-        read_details(v, i, me, k, b[0].species[me, k, i])
+        read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].max_hp[me, k, i], b[0].status[me, k, i])
+        if b[0].hp[me, k, i] != 0:
+            v[0].own_hp[k, i] = b[0].max_hp[me, k, i]
+        read_details(v, i, me, k, b[0].species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
         item = b[0].item[me, k, i]
         v[0].item[me, k, i] = wp.where(item == 0, EMPTY, item)
-        v[0].ability[me, k, i] = b[0].base_ability[me, k, i]
+        ability = b[0].base_ability[me, k, i] + 0
+        if v[0].forme_ability[me, k, i] != 0:
+            v[0].forme_ability[me, k, i] = ability
+        else:
+            v[0].ability[me, k, i] = ability
+        if b[0].gen > 6:
+            v[0].extra_ability[me, k, i] = 0
+            if k == now and b[0].in_play[me, i] != 0 and b[0].ability[me, i] != ability:
+                v[0].extra_ability[me, k, i] = b[0].ability[me, i]
         species = b[0].species[me, k, i]
         if k == now:
             species = b[0].own_forme[me, i]
         for stat in range(5):
             v[0].stat[k, stat, i] = spread_stat(b, i, me, k, species, stat)
-        plain = v[0].transformed[me, k, i] == 0 and v[0].mimic[me, k, 0, i] <= 0
         for slot in range(MOVES):
+            v[0].asked[k, slot, i] = -1
             row = b[0].moves[me, k, slot, i]
             kind = b[0].hidden_type[me, k, i]
             if k == now:
@@ -975,19 +1271,13 @@ def request(v: Views, b: Batch, i: int):
                 kind = b[0].hidden_type_now[me, i]
             if row < 0:
                 continue
-            code = typed_code(v, row, kind)
-            if plain:
-                there = bool(False)
-                for n in range(v[0].moves_known[me, k, i]):
-                    there = there or v[0].key[me, k, n, i] == row
-                if not there and v[0].r_moves[code, 2] != 0:
-                    append_move(v, i, me, k, row, code, most_pp(v, code))
-            else:
-                add_move(v, i, me, k, code)
+            v[0].asked[k, slot, i] = typed_code(v, row, kind)
+            learn(v, i, me, k, v[0].asked[k, slot, i] + 0)
     asked = b[0].request[me, i]
     v[0].wait[i] = int(asked == WAIT)
     v[0].force_switch[i] = int(asked == SWITCH)
     v[0].trapped[i] = 0
+    v[0].can_tera[i] = 0
     for slot in range(MOVES):
         v[0].available[slot, i] = -1
     if asked == MOVE:
@@ -1007,12 +1297,15 @@ def request(v: Views, b: Batch, i: int):
                     count += 1
             if count == 0:
                 v[0].available[0, i] = OTHER + M.struggle
+            elif can_terastallize(b, i, me):
+                v[0].can_tera[i] = 1
         if locked != -1 or ((b[0].trapped[me, i] == 1 or v[0].told_trapped[i] != 0) and bench_left(b, i, me) > 0):
             v[0].trapped[i] = 1
     bench = int(0)
+    reviving = asked == SWITCH and has(b, i, me, V.revivalblessing)
     if v[0].trapped[i] == 0:
         for k in range(b[0].size[me, i]):
-            if k != now and v[0].status[me, k, i] != FAINTED:
+            if (v[0].status[me, k, i] == FAINTED) == reviving and (reviving or k != now):
                 bench += 1 << k
     v[0].switches[i] = bench
 
@@ -1036,16 +1329,27 @@ def begin(v: Views, b: Batch, i: int):
         for k in range(N_SIDES):
             v[0].side[s, k, i] = 0
         v[0].copied[s, i] = 0
+        for k in range(TEAM):
+            v[0].own_hp[k, i] = 0
+            for slot in range(MOVES):
+                v[0].asked[k, slot, i] = -1
         for k in range(TEAM + 2):
             v[0].moves_known[s, k, i] = 0
         for k in range(TEAM):
-            named = v[0].r_base_species[wp.max(b[0].start_species[s, k, i], 0)]
+            plain = v[0].r_base_species[wp.max(b[0].start_species[s, k, i], 0)]
             v[0].order[s, k, i] = -1
             v[0].known[s, k, i] = 0
             v[0].detail[s, k, i] = 0
-            v[0].look[s, k, i] = named
-            v[0].shape[s, k, i] = named
+            v[0].detail_tera[s, k, i] = 0
+            v[0].level[s, k, i] = 100
+            v[0].look[s, k, i] = plain
+            v[0].tera_type[s, k, i] = 0
+            v[0].terastallized[s, k, i] = 0
+            v[0].dancing[s, k, i] = 0
+            v[0].forme_ability[s, k, i] = 0
+            take_shape(v, i, s, k, plain)
             v[0].hp[s, k, i] = 0
+            v[0].full_hp[s, k, i] = 0
             v[0].status[s, k, i] = 0
             v[0].counter[s, k, i] = 0
             v[0].item[s, k, i] = UNKNOWN
@@ -1061,9 +1365,14 @@ def carried_pp(v: Views, b: Batch, i: int):
         for slot in range(MOVES):
             pp = b[0].start_pp[me, k, slot, i]
             if pp >= 0:
+                there = bool(False)
                 for n in range(v[0].moves_known[me, k, i]):
                     if v[0].key[me, k, n, i] == b[0].start_moves[me, k, slot, i]:
                         v[0].pp[me, k, n, i] = pp
+                        there = True
+                if not there:  # Imposter copied the foe before the first request
+                    row = b[0].start_moves[me, k, slot, i]
+                    append_move(v, i, me, k, row, typed_code(v, row, b[0].hidden_type[me, k, i]), pp)
 
 
 @wp.kernel
@@ -1128,22 +1437,21 @@ def encode_mon(v: Views, b: Batch, i: int, s: int, k: int, place: int, categoric
     met = v[0].detail[s, k, i] != 0
     put(binary, i, at[P.present], 1)
     put(binary, i, at[P.revealed], int(own or met))
-    put(continuous, i, at[P.level], share(wp.where(met, b[0].level[s, k, i], 100), 100))
+    put(continuous, i, at[P.level], share(v[0].level[s, k, i], 100))
     put(binary, i, at[P.shiny], int(met and b[0].shiny[s, k, i] != 0))
     put(categorical, i, at[P.species], v[0].r_species_id[v[0].look[s, k, i]])
     put(categorical, i, at[P.type_0], type_id_of(v, i, s, k, 0))
     put(categorical, i, at[P.type_1], type_id_of(v, i, s, k, 1))
     put(categorical, i, at[P.gender], wp.where(met, v[0].r_gender_id[b[0].gender[s, k, i]], 0))
     if own:
-        if b[0].start_hp[s, k, i] != 0:  # poke-env never learns the maximum HP of a Pokemon that a hard League starts fainted
-            put(continuous, i, at[P.stat], share(b[0].max_hp[s, k, i], 1000))
+        put(continuous, i, at[P.stat], share(v[0].own_hp[k, i], 1000))
         for stat in range(5):
             put(continuous, i, after(at[P.stat], 1 + stat), share(v[0].stat[k, stat, i], 1000))
     elif not met:
         return
     put(binary, i, at[P.active], int(v[0].active[s, i] == k))
     put(binary, i, at[P.fainted], int(v[0].status[s, k, i] == FAINTED))
-    put(continuous, i, at[P.hp], share(v[0].hp[s, k, i], b[0].max_hp[s, k, i]))
+    put(continuous, i, at[P.hp], share(v[0].hp[s, k, i], wp.max(v[0].full_hp[s, k, i], 1)))
     put(categorical, i, at[P.status], v[0].r_status_id[v[0].status[s, k, i]])
     put(continuous, i, at[P.status_counter], share(v[0].counter[s, k, i], 16))
     put(categorical, i, at[P.item], v[0].r_item_id[wp.max(v[0].item[s, k, i], 0)])
@@ -1157,7 +1465,7 @@ def encode_mon(v: Views, b: Batch, i: int, s: int, k: int, place: int, categoric
             break
         code = code_of(v, i, s, ref)
         put(categorical, i, after(at[P.move], n), v[0].r_moves[code, 0])
-        put(continuous, i, after(at[P.pp], n), share(pp_of(v, i, s, ref), wp.max(most_pp(v, code), 1)))
+        put(continuous, i, after(at[P.pp], n), share(pp_of(v, i, s, ref), wp.max(full_pp(v, i, s, ref), 1)))
     put(binary, i, at[P.first_turn], int(v[0].active_turns[s, k, i] == 1))
     put(binary, i, at[P.must_recharge], v[0].recharging[s, k, i])
     put(binary, i, at[P.preparing], v[0].preparing[s, k, i])
@@ -1166,7 +1474,7 @@ def encode_mon(v: Views, b: Batch, i: int, s: int, k: int, place: int, categoric
         put(continuous, i, after(at[P.boost], places[stat]), share(v[0].boosts[s, k, stat, i], 6))
     bits = v[0].effects[s, k, i]
     count = int(0)
-    for word in range(4):
+    for word in range(WORDS):
         left = int(bits[word])
         for bit in range(32):
             if ((left >> bit) & 1) != 0 and count < v[0].max_effects:
@@ -1189,6 +1497,7 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
     put(binary, i, v[0].r_battle_at[B.force_switch], v[0].force_switch[i])
     put(binary, i, v[0].r_battle_at[B.trapped], v[0].trapped[i])
     put(binary, i, v[0].r_battle_at[B.wait], v[0].wait[i])
+    put(binary, i, v[0].r_battle_at[B.can_terastallize], v[0].can_tera[i])
     put(categorical, i, v[0].r_battle_at[B.weather], v[0].weather[i])
     count = int(0)
     for k in range(N_FIELDS):
@@ -1224,7 +1533,7 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
             put(continuous, i, after(v[0].r_battle_at[B.power], n * v[0].move_step), v[0].r_move_values[code, 0])
             put(continuous, i, after(v[0].r_battle_at[B.accuracy], n * v[0].move_step), v[0].r_move_values[code, 1])
             put(continuous, i, after(v[0].r_battle_at[B.priority], n * v[0].move_step), v[0].r_move_values[code, 2])
-            put(continuous, i, after(v[0].r_battle_at[B.pp], n * v[0].move_step), share(pp_of(v, i, me, ref), wp.max(most_pp(v, code), 1)))
+            put(continuous, i, after(v[0].r_battle_at[B.pp], n * v[0].move_step), share(pp_of(v, i, me, ref), wp.max(full_pp(v, i, me, ref), 1)))
     # ``get_action_mask``
     if v[0].wait[i] != 0:
         mask[i, 0] = wp.int8(1)
@@ -1249,6 +1558,9 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
     if usable == 0 and choices == 1:
         mask[i, TEAM] = wp.int8(1)
         usable = 1
+    if v[0].can_tera[i] != 0:
+        for n in range(MOVES):
+            mask[i, TERA + n] = mask[i, TEAM + n]
     if any + usable == 0:
         mask[i, 0] = wp.int8(1)
 
@@ -1292,7 +1604,8 @@ class Observer:
         dex, config, types = GenData.from_gen(t.gen), encoder.config, list(t.type_id)
         ids = lambda names, table: [table.get(name, 0) for name in names]  # noqa: E731
         enum = lambda value, table: table.get(value.name.lower(), 0)  # noqa: E731
-        type_id = [enum(PokemonType.from_name(name), encoder.type_ids) for name in types] + [0]
+        type_id = [enum(PokemonType.from_name(name), encoder.type_ids) for name in types]
+        type_id += [0, encoder.type_ids["three_question_marks"]]
 
         # Effects: one bit for each that a message can name, in the order of their ids
         effect_names = [t.effect_name(effect)[1] if 0 < effect < CB + len(CONDITIONS) else "" for effect in range(MOVE_EFFECT)]
@@ -1300,11 +1613,13 @@ class Observer:
         logger, texts = logging.getLogger("poke-env"), lambda texts: {name: text.split("|") for name, text in texts.items()}
         starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions}) for lines in (STARTS, ENDS))
         fixed = dict(minimize="MINIMIZE", charge="Charge", yawn="yawn", nightmare="Nightmare", disable="Disable", uproar="Uproar",
-        typechange="typechange",
-                     slowstart="Slow Start", bide="move: Bide", leechseed="Leech Seed", attract="move: Attract", protect="Protect",
-                     spite="move: Spite",
+        typechange="typechange", slowstart="Slow Start", bide="move: Bide", leechseed="Leech Seed", attract="move: Attract", protect="Protect",
                      substitute="Substitute", magnitude="move: Magnitude", skillswap="Skill Swap", **{f"perish{n}": f"perish{n}" for n in range(4)},
-                     **{f"stockpile{n}": f"stockpile{n}" for n in range(1, 4)})
+                     **{f"stockpile{n}": f"stockpile{n}" for n in range(1, 4)}, typeadd="typeadd", glaiverush="Glaive Rush",
+                     protosynthesis="Protosynthesis", quarkdrive="Quark Drive", quickguard="Quick Guard", pulse="Orichalcum Pulse",
+                     poltergeist="move: Poltergeist", instruct="Instruct", skydrop="Sky Drop", octolock="Octolock", mimicry="Mimic",
+                     **{f"fallen{n}": f"fallen{n or 'undefined'}" for n in range(6)},
+                     **{ability + stat: ability + stat for ability in ("protosynthesis", "quarkdrive") for stat in BOOSTS[:5]})
         was, logger.disabled = logger.disabled, True  # it reports every name it does not know
         try:
             effects = {name: Effect.from_showdown_message(name) for name in {
@@ -1312,8 +1627,8 @@ class Observer:
         finally:
             logger.disabled = was
         members = sorted(set(effects.values()), key=lambda effect: enum(effect, encoder.effect_ids))
-        if len(members) > 128:
-            raise ValueError(f"{len(members)} effects do not fit in 128 bits")
+        if len(members) > 32 * WORDS:
+            raise ValueError(f"{len(members)} effects do not fit in {32 * WORDS} bits")
         bit = {name: members.index(effect) for name, effect in effects.items()}
 
         def does(name: str, parts: list[str] | None) -> tuple[int, int]:
@@ -1321,7 +1636,7 @@ class Observer:
                 return NOTHING, 0
             if name in SIDE_CONDITIONS and parts[1].startswith("-side"):
                 return SIDE, SIDE_CONDITIONS.index(name)
-            if name in SPORTS:
+            if name in SPORTS and t.gen == 4:  # in Gen 5 they are effects of a Pokemon
                 return SPORT, SPORTS.index(name)
             if name in FIELD_CONDITIONS + TERRAINS:  # Ion Deluge and Fairy Lock are only told as they start
                 return (NOTHING, 0) if parts[1] == "-fieldactivate" else (FIELD, FIELDS.index(name.removesuffix("field")))
@@ -1346,6 +1661,12 @@ class Observer:
                            enum(move.type, encoder.type_ids))
             values[code] = encoder._normalized(move.base_power, 300.0), move.accuracy, encoder._normalized(entry.get("priority", 0), 7.0)
 
+        # Lines that change nothing in poke-env. The adapter of Gen 4 makes Beat Up's one of them, and acts at an upkeep.
+        tags = {name: text.split("|")[1] if "|" in text else text for name, text in TEXT.items()}
+        quiet = AbstractBattle.MESSAGES_TO_IGNORE | {"", "win", "tie", "message", "bigerror"}
+        ignored = [tag in quiet and name != "upkeep" or name in ("immune_ohko", "immune_confusion", "immune_oblivious") or (name == "beat_up" and t.gen == 4)
+                   for name, tag in tags.items()]
+
         species = {name: dex.pokedex[name] for name in t.species}
         each = lambda values: rows(SPECIES_IDS, {name: value if isinstance(value, list) else [value] for name, value in values.items()})  # noqa: E731
         first = {to_id_str(mon["name"]): SPECIES_IDS[name] for name, mon in t.species.items()}
@@ -1355,34 +1676,47 @@ class Observer:
                 for name in MON.values()]
         second = lambda name: at(name.replace(".0.", ".1.")) - at(name) if config.move_slots > 1 else 0  # noqa: E731
         ends_with_turn = sum(1 << k for k, effect in enumerate(members) if effect in _ENDS_ON_TURN_EFFECTS)
-        words = [(ends_with_turn >> 32 * word) & 0xFFFFFFFF for word in range(4)]
+        words = lambda some: np.array([(some >> 32 * word) & 0xFFFFFFFF for word in range(WORDS)], np.uint32).astype(np.int32)  # noqa: E731
         statuses = {number: name for name, number in STATUS.items()}
         return dict(
             me=self.side, typed=len(MOVE_IDS), recharge=len(names) - 1, move_slots=config.move_slots, max_effects=config.max_effects,
-            max_fields=config.max_fields, max_sides=config.max_side_conditions, team_size=min(config.team_size, TEAM), actions=TEAM + MOVES,
+            max_fields=config.max_fields, max_sides=config.max_side_conditions, team_size=min(config.team_size, TEAM), actions=SinglesEnv.get_action_space_size(t.gen),
             category_step=second(BATTLE["move"]), move_step=second(BATTLE["power"]),
-            **{name: bit[text] for name, text in fixed.items() if name[-1] not in "0123"},
+            **{name: bit[text] for name, text in fixed.items() if name in _NUMBERS},
             begin=[does(name, starts.get(name)) for name in CONDITIONS], finish=[does(name, ends.get(name)) for name in CONDITIONS],
             named=[bit[name] for name in effect_names], layers=[0, *(bit[f"stockpile{n}"] for n in range(1, 4))],
             perish=[bit[f"perish{n}"] for n in range(4)], effect_id=[enum(effect, encoder.effect_ids) for effect in members],
-            ends_with_turn=np.array(words, np.uint32).astype(np.int32), moves=moves, move_values=values,
+            ends_with_turn=words(ends_with_turn), moves=moves, move_values=values,
             item_id=np.array([0] * ITEM_BASE + ids(ITEM_IDS, encoder.item_ids)),
             keeps_item=np.array([0] * ITEM_BASE + ["berry" not in name and "herb" not in name for name in ITEM_IDS], np.int32),
-            ability_id=[0, *ids(ABILITY_IDS, encoder.ability_ids)], species_id=each({name: encoder.species_ids.get(name, 0) for name in species})[:, 0],
-            species_types=each({name: [*(enum(PokemonType.from_name(kind), encoder.type_ids) for kind in mon["types"]), 0][:2]
+            ability_id=[0, *ids(ABILITY_IDS, encoder.ability_ids), 0], species_id=each({name: encoder.species_ids.get(name, 0) for name in species})[:, 0],
+            species_types=each({name: [*(enum(PokemonType.from_name(kind), encoder.type_ids) for kind in mon["types"]), 0, 0][:3]
                                 for name, mon in species.items()}),
             one_ability=each({name: ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if len(mon["abilities"]) == 1 else 0
                               for name, mon in species.items()})[:, 0],
             base_species=each({name: first[to_id_str(mon["baseSpecies"])] for name, mon in t.species.items()})[:, 0],
-            type_id=type_id,
+            forme_ability=each({name: ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if self._keeps_ability(mon.get("forme", "")) else 0
+                                for name, mon in species.items()})[:, 0],
+            named_as=each({name: SPECIES_IDS[{"greninjabond": "greninja", "rockruffdusk": "rockruff"}.get(name, name)] for name in species})[:, 0],
+            calyrex=each({name: "calyrex" in name for name in species})[:, 0],
+            primal=each({name: SPECIES_IDS.get(name + "primal", SPECIES_IDS[name]) for name in species})[:, 0],
+            fallen=[bit["fallenundefined"], *(bit[f"fallen{n}"] for n in range(1, 6))],
+            boosted=[[bit[ability + stat] for stat in BOOSTS[:5]] for ability in ("protosynthesis", "quarkdrive")],
+            variants=np.array([words(sum(1 << bit[ability + stat] for stat in BOOSTS[:5])) for ability in ("protosynthesis", "quarkdrive")]),
+            ignored=ignored, normal=type_id[types.index("Normal")], unnamed=type_id[-1], adapter=int(t.gen == 4), type_id=type_id,
             gender_id=[enum(gender, encoder.gender_ids) for gender in (PokemonGender.NEUTRAL, PokemonGender.MALE, PokemonGender.FEMALE)],
             status_id=[0, *(enum(Status[statuses[k].upper()], encoder.status_ids) for k in range(1, FAINTED)), enum(Status.FNT, encoder.status_ids)],
             weather_id=[enum(Weather[name.upper()], encoder.weather_ids) if name in WEATHERS else 0 for name in CONDITIONS],
             field_id=[enum(Field[name], encoder.field_ids) for name in ("ELECTRIC_TERRAIN", "GRASSY_TERRAIN", "GRAVITY", "MAGIC_ROOM", "MISTY_TERRAIN",
-                                                                          "MUD_SPORT", "PSYCHIC_TERRAIN", "TRICK_ROOM", "WATER_SPORT", "WONDER_ROOM")],
+                                                                          "MUD_SPORT", "NEUTRALIZING_GAS", "PSYCHIC_TERRAIN", "TRICK_ROOM", "WATER_SPORT", "WONDER_ROOM")],
             side_id=[enum(self._side(name), encoder.side_condition_ids) for name in SIDE_CONDITIONS],
             most=[STACKABLE_CONDITIONS.get(self._side(name), 0) for name in SIDE_CONDITIONS],
             battle_at=[at(name) for name in BATTLE.values()], mon_at=[[at(f"{team}.0.{name}") for name in MON.values()] for team in teams], step=step)
+
+    @staticmethod
+    def _keeps_ability(forme: str) -> bool:
+        """Whether poke-env takes a forme's ability from its data"""
+        return forme.startswith("Mega") or forme in ("Primal", "Stellar", "Terastal") or forme.endswith("-Tera")
 
     @staticmethod
     def _side(name: str) -> SideCondition:

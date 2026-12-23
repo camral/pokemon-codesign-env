@@ -806,8 +806,9 @@ def after_secondary(b: Batch, i: int, t: int):
         kind = mv(b, i, C.type)
         if has_ability(b, i, t, A.colorchange) and mv(b, i, C.category) != 2 and kind != b[0].no_type:
             if not has_type(b, i, t, kind):
-                if set_type(b, i, t, kind):
-                    say(b, i, T.typechange, t, value=kind, cause=A.colorchange)
+                if not set_type(b, i, t, kind):  # which ends the event
+                    return
+                say(b, i, T.typechange, t, value=kind, cause=A.colorchange)
         u = b[0].user[i] + 0
         if u != t:
             hurt_ability(b, i, u, t)
@@ -1127,7 +1128,8 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
         set_mv(b, i, C.boosted, b[0].boosted_now[i])
     set_mv(b, i, C.ignore_ability, wp.where(caller >= 0, int(kicker), mv(b, i, C.ignores_ability)))
     target = mv(b, i, C.target)
-    t = wp.where(target != 0 and target != 4, u, foe)
+    t = wp.where((target != 0 and target != 4) or b[0].at_self[i] != 0, u, foe)
+    b[0].at_self[i] = 0
     set_active_move(b, i, u, t)
     modify_type(b, i, u)
     b[0].last_used[u, i] = row
@@ -1305,6 +1307,12 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
     aimed = mv(b, i, C.target)
     if aimed != 0 and aimed != 4:  # at the user, its side or the whole field
         t = u
+    locked = locked_move(b, i, u) != -1
+    # Metronome, aimed at its user, called Petal Dance: with Stalwart it goes on at that target
+    at_self = not external and locked and b[0].last_at_self[u, i] != 0 and row != M.rollout and row != M.iceball and not has(b, i, u, V.twoturnmove) and (
+        has_ability(b, i, u, A.stalwart) or has_ability(b, i, u, A.propellertail))
+    if at_self:
+        t = u
     set_active_move(b, i, u, t)
     result = before_move(b, i, u, t)
     if result != TRUE:
@@ -1337,6 +1345,9 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
         source = BY_LOCK
     if not external:
         b[0].last_move[u, i] = row
+        if not locked:
+            b[0].last_at_self[u, i] = int(t == u)
+    b[0].at_self[i] = int(at_self)
     result = use_move(b, i, row, u, source)
     b[0].last_success[i] = wp.where(result == TRUE, mv(b, i, C.row), -1)
     breaks = mv(b, i, C.ignore_ability) + 0

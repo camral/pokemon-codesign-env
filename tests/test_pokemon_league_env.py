@@ -221,14 +221,14 @@ def test_hard_mode_state_follows_the_team_sheet_and_reaches_showdown():
     battle.parse_request(dict(side=dict(pokemon=pokemon)))
     assert [pokemon.species for pokemon in battle.team.values()] == ["gengar", "snorlax"]
 
-    carried = league_module._apply_team_state(team, league_module._snapshot_team(battle, league_module._team_order(battle)))
+    carried = league_module._apply_team_state(team, league_module._snapshot_team(battle, league_module._team_order(battle, team)))
     first, second = carried.split("]")
 
     assert first.startswith("|snorlax|") and first.endswith(",,pcg105k01k0g,,,")
     assert second.startswith("|gengar|") and second.endswith(",,pcg102sb0o,,,")
     assert league_module.CarriedTeam(carried).yield_team() == carried
 
-    order, magikarp = league_module._team_order(battle), Pokemon(gen=4, species="magikarp")
+    order, magikarp = league_module._team_order(battle, team), Pokemon(gen=4, species="magikarp")
     magikarp._add_move("splash")
     battle.team["p1: Snorlax"].transform(magikarp)  # a battle can end while a Pokemon has the moves of another
     assert league_module._snapshot_team(battle, order)[0].move_pp == (56, 16)

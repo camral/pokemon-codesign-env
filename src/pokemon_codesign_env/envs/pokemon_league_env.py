@@ -241,16 +241,15 @@ class CarriedTeam(ConstantTeambuilder):
         self.packed_team = packed_team
 
 
-def _team_order(battle) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Each Pokemon's identifier in ``battle.team`` and its move ids, in the order of the team sheet.
+def _team_order(battle, team: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Each Pokemon's identifier in ``battle.team`` and its moves, in the order of the packed ``team``.
 
     Read it from a battle's first request, before switches reorder the team. ``battle.team`` itself is in the order in
-    which poke-env first heard of each Pokemon, which a carried status changes.
+    which poke-env first heard of each Pokemon, which a carried status changes. The request's moves are of no use: those
+    of a lead with Imposter are already the foe's.
     """
-    return tuple(
-        (pokemon["ident"], tuple(Move.retrieve_id(move) for move in pokemon["moves"]))
-        for pokemon in battle.last_request["side"]["pokemon"]
-    )
+    pokemon = battle.last_request["side"]["pokemon"]
+    return tuple((mon["ident"], tuple(packed.split("|")[4].split(","))) for mon, packed in zip(pokemon, team.split("]"), strict=True))
 
 
 def _snapshot_team(battle, team_order) -> tuple[LeaguePokemonState, ...]:
@@ -268,7 +267,8 @@ def _snapshot_team(battle, team_order) -> tuple[LeaguePokemonState, ...]:
             LeaguePokemonState(
                 hp=pokemon.current_hp,
                 status=status,
-                move_pp=tuple(own_moves[move].current_pp for move in moves),
+                # poke-env never heard of the moves of a Pokemon that had those of another all along, and never used them
+                move_pp=tuple(own_moves.get(Move.retrieve_id(move), Move(Move.retrieve_id(move), battle.gen)).current_pp for move in moves),
                 item=item,
             )
         )
@@ -416,14 +416,16 @@ class PokemonLeagueEnv(Env):
 
     def _note_team_order(self) -> None:
         if self.difficulty is LeagueDifficulty.HARD:
-            self._sheet_order = _team_order(self._battle_env.env.battle1)
+            self._sheet_order = _team_order(self._battle_env.env.battle1, self._current_team)
 
     def _with_carried_pp(self, observation, states):
         """Tell poke-env the PP that the team starts with, which Showdown never sends, and encode the battle again."""
         battle = self._battle_env.env.battle1
         for (identifier, moves), state in zip(self._sheet_order, sorted(states, key=lambda state: state.hp == 0), strict=True):
+            own_moves = battle.team[identifier]._moves._base_moves  # without those of a lead with Imposter, see `_team_order`
             for move, pp in zip(moves, state.move_pp, strict=True):
-                battle.team[identifier].base_moves[move]._current_pp = pp
+                move_id = Move.retrieve_id(move)
+                own_moves.setdefault(move_id, Move(move_id, battle.gen, raw_id=move))._current_pp = pp
         return {**observation, **self._battle_env.observation_encoder.encode(battle)}
 
     def set_learner_team(self, team: str) -> None:

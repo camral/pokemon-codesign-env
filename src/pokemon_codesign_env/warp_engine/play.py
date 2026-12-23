@@ -1,7 +1,7 @@
 """How players act in the Showdown backend: what an action means, what the opponents choose, when Showdown refuses a choice, and the reward.
 
 Everything is decided from what a player knows (``view``), as poke-env's players and ``SinglesEnv`` do. An ``order`` is what poke-env sends to
-Showdown: a Pokemon's team-sheet slot to switch to, MOVE_ORDER + the place of an available move, or NONE.
+Showdown: a Pokemon's team-sheet slot to switch to, MOVE_ORDER + the place of an available move (TERA_ORDER + it with Terastallization), or NONE.
 """
 
 import numpy as np
@@ -15,12 +15,13 @@ from .league import _copy_team, _deal, _next_battle, blank
 from .random_teams import RandomTeams
 from .state import MOVES, TEAM, Batch, locked_move
 from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATS, Tables, rows
-from .turn import NO_ACTION, WAIT, legal, usable
+from .turn import NO_ACTION, TERA, WAIT, legal, usable
 from .view import FAINTED, N_SIDES, Observer, Views, code_of, key_of, request, shown, type_id_of
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
 NONE, MOVE_ORDER = -1, 8
+TERA_ORDER = MOVE_ORDER + 4 * MOVES  # after those with Mega Evolution, a Z-Move and Dynamax
 RANDOM, MAX_BASE_POWER, SIMPLE_HEURISTICS = range(3)
 OPPONENTS = dict(random=RANDOM, max_base_power=MAX_BASE_POWER, simple_heuristics=SIMPLE_HEURISTICS)
 SWITCH_PROBABILITY = 0.2  # of ``SwitchWeightedRandomPlayer``
@@ -50,7 +51,7 @@ class Rules:
 @wp.func
 def order_code(v: Views, i: int, order: int) -> int:
     """The move code of a move order"""
-    return code_of(v, i, v[0].me, v[0].available[order - MOVE_ORDER, i])
+    return code_of(v, i, v[0].me, v[0].available[(order - MOVE_ORDER) % MOVES, i])
 
 
 @wp.func(inline=False)
@@ -87,12 +88,18 @@ def order_of(v: Views, i: int, action: int) -> int:
         return NONE
     if v[0].force_switch[i] != 0:
         return NONE
-    code = listed(v, i, action - TEAM)
+    way = (action - TEAM) // MOVES  # 0 plain, then Mega Evolution, Z-Move, Dynamax, Terastallization
+    if v[0].available[0, i] >= 0:
+        if order_code(v, i, MOVE_ORDER) == v[0].recharge:  # its order never tells the way
+            way = 0
+    if way > 0 and (way != 4 or v[0].can_tera[i] == 0):
+        return NONE
+    code = listed(v, i, (action - TEAM) % MOVES)
     if code < 0:
         return NONE
     for n in range(MOVES):
         if v[0].available[n, i] >= 0 and order_code(v, i, MOVE_ORDER + n) == code:
-            return MOVE_ORDER + n
+            return MOVE_ORDER + MOVES * way + n
     return NONE
 
 
@@ -105,7 +112,7 @@ def played(v: Views, i: int, order: int) -> int:
     for n in range(MOVES):
         if listed(v, i, n) == code:
             return order
-    for action in range(TEAM + MOVES):
+    for action in range(v[0].actions):
         first = order_of(v, i, action)
         if first != NONE:
             return first
@@ -114,11 +121,22 @@ def played(v: Views, i: int, order: int) -> int:
 
 @wp.func
 def count_moves(v: Views, i: int) -> int:
+    """The orders to move among ``valid_orders``"""
     count = int(0)
     if v[0].force_switch[i] == 0:
         for n in range(MOVES):
             count += int(v[0].available[n, i] >= 0)
+        if v[0].can_tera[i] != 0:
+            count *= 2
     return count
+
+
+@wp.func
+def nth_move(v: Views, i: int, n: int, count: int) -> int:
+    """The ``n``-th of the ``count`` orders to move"""
+    if v[0].can_tera[i] != 0 and n >= count // 2:
+        return TERA_ORDER + n - count // 2
+    return MOVE_ORDER + n
 
 
 @wp.func
@@ -154,7 +172,7 @@ def random_order(v: Views, b: Batch, i: int, draw: float) -> int:
         return NONE
     if pick < switches:
         return nth_switch(v, b, i, pick)
-    return MOVE_ORDER + pick - switches
+    return nth_move(v, i, pick - switches, moves)
 
 
 @wp.func(inline=False)
@@ -178,17 +196,17 @@ def choice_of(v: Views, b: Batch, i: int, order: int) -> int:
     row = key_of(v, order_code(v, i, order))
     for slot in range(MOVES):
         if b[0].slot_move[me, slot, i] == row:
-            return slot
+            return wp.where(order >= TERA_ORDER, TERA + slot, slot)
     return 0
 
 
 @wp.func(inline=False)
 def refuse(v: Views, b: Batch, i: int, choice: int):
     """Showdown refuses a choice for a reason the player was not told, and tells it with a new request"""
-    if choice >= MOVES:
+    if choice >= MOVES and choice < TERA:
         v[0].told_trapped[i] = 1
     else:
-        v[0].told_disabled[i] = v[0].told_disabled[i] | (1 << choice)
+        v[0].told_disabled[i] = v[0].told_disabled[i] | (1 << wp.where(choice >= TERA, choice - TERA, choice))
     request(v, b, i)
 
 
@@ -206,13 +224,17 @@ def hp_share(v: Views, b: Batch, i: int, s: int, k: int) -> wp.float64:
     """``current_hp_fraction``"""
     if v[0].hp[s, k, i] == 0:
         return wp.float64(0.0)
-    return wp.float64(v[0].hp[s, k, i]) / wp.float64(b[0].max_hp[s, k, i])
+    return wp.float64(v[0].hp[s, k, i]) / wp.float64(v[0].full_hp[s, k, i])
 
 
 @wp.func
 def multiplier(v: Views, r: Rules, i: int, kind: int, s: int, k: int) -> wp.float64:
     """``damage_multiplier`` of a type against a Pokemon"""
-    return r.multiplier[kind, type_id_of(v, i, s, k, 0), type_id_of(v, i, s, k, 1)]
+    both = r.multiplier[kind, type_id_of(v, i, s, k, 0), type_id_of(v, i, s, k, 1)]
+    third = type_id_of(v, i, s, k, 2)
+    if third == 0:
+        return both
+    return times(both, r.multiplier[kind, third, 0])
 
 
 @wp.func
@@ -224,11 +246,12 @@ def base_stat(v: Views, r: Rules, i: int, s: int, k: int, stat: int) -> int:
 @wp.func
 def worst(v: Views, r: Rules, i: int, s: int, k: int, t: int, n: int) -> wp.float64:
     """The best multiplier of Pokemon ``k``'s types against ``n``"""
-    first = multiplier(v, r, i, type_id_of(v, i, s, k, 0), t, n)
-    second = type_id_of(v, i, s, k, 1)
-    if second == 0:
-        return first
-    return wp.max(first, multiplier(v, r, i, second, t, n))
+    most = multiplier(v, r, i, type_id_of(v, i, s, k, 0), t, n)
+    for place in range(1, 3):
+        kind = type_id_of(v, i, s, k, place)
+        if kind != 0:
+            most = wp.max(most, multiplier(v, r, i, kind, t, n))
+    return most
 
 
 @wp.func(inline=False)
@@ -301,7 +324,7 @@ def heuristic_move(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> int:
                 return MOVE_ORDER + m
         if conditions != 0 and r.clears[code] != 0 and standing >= 2:
             return MOVE_ORDER + m
-    if v[0].hp[me, k, i] == b[0].max_hp[me, k, i] and matchup(v, b, r, i, k, n) > wp.float64(0.0):
+    if v[0].hp[me, k, i] == v[0].full_hp[me, k, i] and matchup(v, b, r, i, k, n) > wp.float64(0.0):
         for m in range(MOVES):
             if v[0].available[m, i] < 0:
                 break
@@ -323,7 +346,7 @@ def heuristic_move(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> int:
         code = order_code(v, i, MOVE_ORDER + m)
         kind = v[0].r_moves[code, 7]
         score = r.power[code]
-        if kind == type_id_of(v, i, me, k, 0) or kind == type_id_of(v, i, me, k, 1):
+        if kind == type_id_of(v, i, me, k, 0) or kind == type_id_of(v, i, me, k, 1) or kind == type_id_of(v, i, me, k, 2):
             score = times(score, wp.float64(1.5))
         score = times(score, wp.where(v[0].r_moves[code, 6] == r.physical, physical, special))
         score = times(times(times(score, r.accuracy[code]), r.hits[code]), multiplier(v, r, i, kind, foe, n))
@@ -335,7 +358,7 @@ def heuristic_move(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> int:
 
 @wp.func(inline=False)
 def heuristic_order(v: Views, b: Batch, r: Rules, i: int, draw: float) -> int:
-    """``SimpleHeuristicsPlayer.choose_singles_move``"""
+    """``SimpleHeuristicsPlayer.choose_singles_move``. It never Terastallizes: poke-env does not tell it the Tera type of its Pokemon."""
     k = v[0].active[v[0].me, i] + 0
     n = v[0].active[1 - v[0].me, i] + 0
     if k < 0 or n < 0:
@@ -386,7 +409,7 @@ def weighted_order(v: Views, b: Batch, i: int, first: float, second: float) -> i
         return NONE
     if moves == 0 or (switches > 0 and first < SWITCH_PROBABILITY):
         return nth_switch(v, b, i, wp.min(int(second * float(switches)), switches - 1))
-    return MOVE_ORDER + wp.min(int(second * float(moves)), moves - 1)
+    return nth_move(v, i, wp.min(int(second * float(moves)), moves - 1), moves)
 
 
 @wp.func
@@ -494,13 +517,14 @@ def _refuse(v: Views, b: Batch, choices: wp.array(dtype=int)):
 def _orders(v: Views, b: Batch, r: Rules, out: wp.array2d(dtype=int)):
     """What each action means, then the orders of the two opponents that do not draw; for the tests"""
     i = wp.tid()
-    for action in range(TEAM + MOVES):
+    last = v[0].actions
+    for action in range(last):
         out[action, i] = order_of(v, i, action)
-    out[TEAM + MOVES, i] = NONE
-    out[TEAM + MOVES + 1, i] = NONE
+    out[last, i] = NONE
+    out[last + 1, i] = NONE
     if v[0].wait[i] == 0:
-        out[TEAM + MOVES, i] = strongest_order(v, b, r, i, 0.0)
-        out[TEAM + MOVES + 1, i] = heuristic_order(v, b, r, i, 0.0)
+        out[last, i] = strongest_order(v, b, r, i, 0.0)
+        out[last + 1, i] = heuristic_order(v, b, r, i, 0.0)
 
 
 def rules_of(t: Tables, encoder, device) -> Rules:
@@ -517,10 +541,9 @@ def rules_of(t: Tables, encoder, device) -> Rules:
     for x, attack in enumerate(kinds[1:], 1):
         for y, first in enumerate(kinds[1:], 1):
             for z, second in enumerate(kinds):
-                try:
-                    chart[x, y, z] = attack.damage_multiplier(first, second, type_chart=dex.type_chart)
-                except KeyError:  # a type that the generation does not have
-                    pass
+                known = [kind for kind in (first, second) if kind and kind.name in dex.type_chart]
+                if attack.name in dex.type_chart and first in known:  # poke-env fails on a second type "???", which Burn Up leaves
+                    chart[x, y, z] = attack.damage_multiplier(*known, type_chart=dex.type_chart)
     r = Rules()
     r.physical = encoder.move_category_ids[MoveCategory.PHYSICAL.name.lower()]
     number = lambda values, dtype: wp.array(np.array(values), dtype=dtype, device=device)  # noqa: E731

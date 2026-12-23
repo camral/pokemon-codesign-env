@@ -7,6 +7,7 @@ import random
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from unittest import mock
 
@@ -238,14 +239,14 @@ def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
 class PokeEnv:
     """What the Showdown backend's poke-env player makes of a battle, fed with Showdown's messages and requests instead of by a server"""
 
-    def __init__(self, side: int, encoder):
-        self.side, self.encoder, self.adapter = side, encoder, Gen4ProtocolAdapter()
-        self.battle = Battle("battle-gen4customgame-1", f"Player {side + 1}", logging.getLogger("poke-env"), gen=4)
+    def __init__(self, side: int, encoder, gen: int = 4):
+        self.side, self.encoder, self.adapter = side, encoder, Gen4ProtocolAdapter() if gen == 4 else mock.Mock(adapt=lambda messages: messages)
+        self.battle = Battle("battle-1", f"Player {side + 1}", logging.getLogger("poke-env"), gen=gen)
         self.errors, self.stuck = [], False
 
     def update(self, lines: list[str], request: str | None):
         try:
-            for message in self.adapter.adapt([[">battle-gen4customgame-1"], *(line.split("|") for line in joined(lines))])[1:]:
+            for message in self.adapter.adapt([[">battle-1"], *(line.split("|") for line in joined(lines))])[1:]:
                 if len(message) < 2 or message[1] == "bigerror" or message[1] in Player.MESSAGES_TO_IGNORE:
                     continue
                 if message[1] == "win":
@@ -265,8 +266,9 @@ class PokeEnv:
     def carry(self, request: str, team: list[dict]):
         """``PokemonLeagueEnv._with_carried_pp``"""
         for mon, asked in zip(team, json.loads(request)["side"]["pokemon"]):
-            for name, pp in zip(asked["moves"], mon.get("pp", ())):
-                self.battle.team[asked["ident"]].base_moves[Move.retrieve_id(name)]._current_pp = pp
+            own_moves = self.battle.team[asked["ident"]]._moves._base_moves
+            for name, pp in zip(mon["moves"], mon.get("pp", ())):
+                own_moves.setdefault(Move.retrieve_id(name), Move(Move.retrieve_id(name), self.battle.gen, raw_id=name))._current_pp = pp
 
     def observation(self) -> dict[str, np.ndarray]:
         mask = np.array(SinglesEnv.get_action_mask(self.battle), dtype=np.int8)
@@ -301,7 +303,8 @@ def compare_orders(players: list, observers: list, results: list[dict], decision
     """What each action means, and what the opponents choose that do not draw, against poke-env's players"""
     problems, orders = [], []
     for observer in observers:
-        out = wp.zeros((TEAM + MOVES + 2, len(results)), dtype=int, device=observer.engine.device)
+        actions = observer.view.actions
+        out = wp.zeros((actions + 2, len(results)), dtype=int, device=observer.engine.device)
         wp.launch(play._orders, dim=len(results), inputs=[observer._views, observer.engine._batch, rules, out], device=out.device)
         orders.append((out.numpy(), observer.view.order.numpy()))
     for lane, result, side, player in followed(players, results, decision):
@@ -312,7 +315,7 @@ def compare_orders(players: list, observers: list, results: list[dict], decision
         def ref(order):
             if isinstance(order, SingleBattleOrder) and isinstance(order.order, Pokemon):
                 return ("switch", next(k for k, mon in enumerate(battle.team.values()) if mon is order.order))
-            return ("move", order.order.id) if isinstance(order, SingleBattleOrder) and isinstance(order.order, Move) else None
+            return ("move", order.order.id, "terastallize" in str(order)) if isinstance(order, SingleBattleOrder) and isinstance(order.order, Move) else None
 
         def meaning(action):
             try:
@@ -320,11 +323,14 @@ def compare_orders(players: list, observers: list, results: list[dict], decision
             except (ValueError, IndexError):
                 return None
         with mock.patch("random.random", lambda: 0.0):
-            policies = [] if battle.wait else [ref(MaxBasePowerPlayer.choose_singles_move(battle)),
-                                               ref(SimpleHeuristicsPlayer.choose_singles_move(battle)[0])]
-        expected = [*map(meaning, range(TEAM + MOVES)), *policies]
+            policies = [] if battle.wait else [ref(MaxBasePowerPlayer.choose_singles_move(battle))]
+            try:
+                policies += [] if battle.wait else [ref(SimpleHeuristicsPlayer.choose_singles_move(battle)[0])]
+            except KeyError as error:  # it cannot rate the second type "???" that Burn Up leaves: the Showdown backend would hang here
+                assert error.args == ("THREE_QUESTION_MARKS",)
+        expected = [*map(meaning, range(actions)), *policies]
         got = [None if x < 0 else ("switch", order[side, :, lane].tolist().index(x)) if x < play.MOVE_ORDER
-               else ("move", battle.available_moves[x - play.MOVE_ORDER].id) for x in out[:len(expected), lane]]
+               else ("move", battle.available_moves[(x - play.MOVE_ORDER) % MOVES].id, x >= play.TERA_ORDER) for x in out[:len(expected), lane]]
         if got != expected:
             problems.append(f"battle {lane} side {side} decision {decision} orders warp {got} poke-env {expected}")
     return problems
@@ -368,9 +374,14 @@ def refuse(players: list, observers: list, results: list[dict], decision: int) -
     return any(refusals)
 
 
+@lru_cache
+def encoder_of(gen: int) -> HumanVisibleBattleEncoder:
+    return HumanVisibleBattleEncoder.from_showdown(FormatConfig.from_showdown(f"gen{gen}customgame", SHOWDOWN))
+
+
 @pytest.fixture(scope="session")
 def encoder():
-    return HumanVisibleBattleEncoder.from_showdown(FormatConfig.from_showdown("gen4customgame", SHOWDOWN))
+    return encoder_of(4)
 
 
 def action(choice: str | None) -> int:
@@ -447,6 +458,10 @@ POOLS = {
                     move="gigadrain explosion drainpunch bulletseed furyattack bite megapunch slash uturn airslash"),
     "stats": dict(move="conversion conversion2 camouflage roost powerswap guardswap heartswap psychup acupressure haze swordsdance irondefense "
                        "powertrick painsplit endeavor memento"),
+    "newer calls": dict(ability="stalwart propellertail soundproof static ironbarbs", item="leftovers oranberry",
+                        move="copycat metronome petaldance outrage uproar rollout throatchop healbell aromatherapy toxic willowisp fly"),
+    "newer foresight": dict(ability="vesselofruin beadsofruin tabletsofruin solidrock waterbubble sheerforce battery powerspot perishbody",
+                            item="enigmaberry leftovers lifeorb wiseglasses", move="futuresight doomdesire uturn voltswitch splash calmmind"),
     "newer moves": dict(newer=True),
     "newer power": dict(item="lifeorb leftovers ironball oranberry",
                         move="acrobatics boltbeak dragonenergy echoedvoice electroball fishiousrend hardpress heatcrash heavyslam hex lastrespects powertrip "
@@ -697,18 +712,20 @@ def tables_of(gen: int) -> Tables:
 
 
 GENS = [4, 5, 6, 7, 8, 9]
+SEEN = (4, 9)  # the generations whose observations the engine makes
 
 
 @needs_showdown
 @pytest.mark.parametrize("gen, pool", [(gen, pool) for gen in GENS for pool in POOLS])
-def test_battles_match_showdown(gen, pool, encoder):
-    rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), tables_of(gen), gen == 4
+def test_battles_match_showdown(gen, pool):
+    rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), tables_of(gen), gen in SEEN
+    encoder = encoder_of(gen) if seen else None
     pools = pools_of(tables, POOLS[pool])
-    if not all(names for kind, names in pools.items() if kind not in ("own", "tera")) or (seen and "newer" in pool):
+    if not all(names for kind, names in pools.items() if kind not in ("own", "tera")) or (gen == 4 and "newer" in pool):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]
-    if pool == "random battles" and not seen:
+    if pool == "random battles" and gen > 4:
         pytest.skip("random battles of this generation need moves that the engine does not know yet")
     if pool == "random battles":
         made = random_battle_teams([seed() for _ in range(2 * BATTLES)])
@@ -728,8 +745,8 @@ def test_battles_match_showdown(gen, pool, encoder):
     with mock.patch.object(table_module, "_KNOWN", Everything()):
         engine = Engine(teams, np.array([[int(x) for x in result["seed"].split(",")] for result in results]), gen)
     # poke-env mixes up Pokemon with the same name on a team, which the environments refuse to build
-    clear = [seen and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), 4) for team in pair) for pair in teams]
-    players = [[PokeEnv(side, encoder) for side in range(2)] if fine else None for fine in clear]
+    clear = [seen and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), gen) for team in pair) for pair in teams]
+    players = [[PokeEnv(side, encoder, gen) for side in range(2)] if fine else None for fine in clear]
     observers = [Observer(engine, encoder, side) for side in range(2)] if seen else []
     rules, rewards = play.rules_of(tables, encoder, engine.device) if seen else None, Rewards()
     values = [wp.zeros(BATTLES, dtype=wp.float64, device=engine.device) for _ in range(2)]
@@ -764,8 +781,7 @@ def test_battles_match_showdown(gen, pool, encoder):
     for lane, result in enumerate(results):
         if players[lane] is None or players[lane][0].stuck or not players[lane][0].battle.finished:
             continue
-        order = [(mon["ident"], tuple(Move.retrieve_id(name) for name in mon["moves"]))
-                 for mon in json.loads(result["requests"][0][0])["side"]["pokemon"]]
+        order = [(asked["ident"], tuple(mon["moves"])) for asked, mon in zip(json.loads(result["requests"][0][0])["side"]["pokemon"], teams[lane][0])]
         states = _snapshot_team(players[lane][0].battle, order)
         ranked = sorted(zip(teams[lane][0], states), key=lambda pair: pair[1].hp == 0)
         expected.append([(mon["species"], mon["level"], state.item or "", state.hp, state.status or "", list(state.move_pp))

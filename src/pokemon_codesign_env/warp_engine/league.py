@@ -3,7 +3,7 @@
 import warp as wp
 
 from .state import MOVES, TEAM, Batch, Battles
-from .view import EMPTY, FAINTED, UNKNOWN, Views
+from .view import EMPTY, FAINTED, UNKNOWN, Views, most_pp
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -52,6 +52,8 @@ def carry_over(v: Views, b: Batch, spare: Batch, i: int):
         item = v[0].item[me, k, i]
         b[0].start_item[me, k, i] = wp.where(item == UNKNOWN or item == EMPTY, 0, item)
         for slot in range(MOVES):
+            if b[0].start_moves[me, k, slot, i] >= 0 and b[0].start_pp[me, k, slot, i] < 0:  # unless the player never heard of it
+                b[0].start_pp[me, k, slot, i] = most_pp(v, b[0].start_moves[me, k, slot, i])
             for n in range(v[0].moves_known[me, k, i]):
                 if v[0].key[me, k, n, i] == b[0].start_moves[me, k, slot, i]:
                     b[0].start_pp[me, k, slot, i] = v[0].pp[me, k, n, i]

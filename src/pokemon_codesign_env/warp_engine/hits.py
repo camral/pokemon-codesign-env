@@ -1062,7 +1062,11 @@ def any_fainted(b: Batch, i: int, s: int) -> bool:
 
 @wp.func
 def only_type(b: Batch, i: int, s: int, kind: int) -> bool:
-    return type_of(b, i, s, 0) == kind and type_of(b, i, s, 1) == b[0].no_type and type_of(b, i, s, 2) == b[0].no_type
+    none = b[0].no_type + 0
+    count = int(0)
+    for k in range(3):  # Roost can leave only the second
+        count += int(type_of(b, i, s, k) == none)
+    return count == 2 and (type_of(b, i, s, 0) == kind or type_of(b, i, s, 1) == kind or type_of(b, i, s, 2) == kind)
 
 
 @wp.func
@@ -1131,11 +1135,17 @@ def conversion_two(b: Batch, i: int, u: int, t: int) -> int:
 def cure_team(b: Batch, i: int, s: int, bell: bool) -> bool:
     """Heal Bell and Aromatherapy"""
     if b[0].gen > 4:
+        deaf = bell and b[0].gen > 5 and has_ability(b, i, s, A.soundproof)  # on the bench abilities do nothing
+        if deaf:  # its ``onAllyTryHitSide`` says so, but stops nothing
+            say(b, i, T.immune, s, cause=A.soundproof)
         say(b, i, T.active, s, what=FX.move + wp.where(bell, M.healbell, M.aromatherapy))
+        deaf = deaf and b[0].gen < 8
+        if deaf:
+            say(b, i, T.immune, s, cause=A.soundproof)
         cured = bool(False)
         for position in range(b[0].size[s, i]):
             slot = b[0].order[s, position, i]
-            if b[0].hp[s, slot, i] == 0 or b[0].status[s, slot, i] == 0:
+            if b[0].hp[s, slot, i] == 0 or b[0].status[s, slot, i] == 0 or (deaf and position == 0):
                 continue
             cured = True
             write(b, i, T.cured, 16 * s + slot + 8 * int(position == 0), 0, -1, 0, 0)
@@ -2172,7 +2182,8 @@ def newer_answer(b: Batch, i: int, u: int, t: int, effect: int, amount: int):
     if effect == A.illusion:
         drop_disguise(b, i, t)
     elif effect == A.poisontouch or effect == A.toxicchain:  # the attacker's
-        if has_ability(b, i, t, A.shielddust) or has_item(b, i, t, I.covertcloak) or (effect == A.poisontouch and not touches):
+        if has_ability(b, i, t, A.shielddust) or has_item(b, i, t, I.covertcloak) or (
+                effect == A.poisontouch and not makes_contact(b, i, t, u, 0)):  # Showdown asks for the Protective Pads of the target
             return
         if roll(b, i, 10) < 3:
             try_status(b, i, t, wp.where(effect == A.poisontouch, PSN, TOX), u, effect)

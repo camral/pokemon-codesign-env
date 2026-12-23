@@ -729,7 +729,9 @@ def transform(b: Batch, i: int, u: int, t: int) -> int:
     """``transformInto``"""
     if fainted(b, i, t) or b[0].transformed[t, i] != 0:
         return FALSE
+    own = b[0].own_forme[u, i] + 0
     set_forme(b, i, u, b[0].forme[t, i])
+    b[0].own_forme[u, i] = own
     b[0].transformed[u, i] = 1
     for k in range(2):
         b[0].types[u, k, i] = b[0].types[t, k, i]

@@ -351,6 +351,8 @@ def start_charging(b: Batch, i: int, u: int, t: int, row: int):
     put(b, i, u, V.twoturnmove, 2)
     set_data(b, i, u, V.twoturnmove, row)
     put(b, i, u, charging(row), b[0].duration[charging(row) - CB])
+    if mv(b, i, C.caller) != -1 and fainted(b, i, t):  # a called move draws a target among the foes, even the fallen one
+        roll(b, i, 1)
     note(b, i, STILL)
     snatched(b, i, u, t)
 
@@ -453,6 +455,8 @@ def hit_loop(b: Batch, i: int, u: int, t: int) -> int:
         set_mv(b, i, C.whole, 1)
         if hit > 1 and mv(b, i, C.multiaccuracy) != 0:
             if not hits(b, i, u, t):
+                if result == TRUE:  # the last hit was the Substitute's: 0 damage, but the target is now the Pokemon itself
+                    result = 0
                 break
         result = spread_hit(b, i, u, t)
         if result == CALL:

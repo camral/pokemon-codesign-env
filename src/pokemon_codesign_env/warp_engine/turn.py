@@ -527,12 +527,17 @@ def residual(b: Batch, i: int):
         else:
             if fainted(b, i, s):
                 continue
+            suppressed = bool(False)
             if effect < ITEM_BASE:
-                if b[0].ability[s, i] != effect or ignores_ability(b, i, s):
+                if b[0].ability[s, i] != effect:
                     continue
-            elif held(b, i, s) != effect or b[0].item_order[s, i] != since or ignores_item(b, i, s):
-                continue
-            residual_holder(b, i, s, effect)
+                suppressed = ignores_ability(b, i, s)
+            else:
+                if held(b, i, s) != effect or b[0].item_order[s, i] != since:
+                    continue
+                suppressed = ignores_item(b, i, s)
+            if not suppressed:
+                residual_holder(b, i, s, effect)
         faint_messages(b, i, False, True)
         if b[0].ended[i] != 0:
             return
@@ -586,8 +591,8 @@ def disable_moves(b: Batch, i: int, s: int):
                     off = row == b[0].last_move[s, i] and row != M.struggle
                 elif effect == V.imprison:
                     off = known(b, i, holder_of(h, j), row) and row != M.struggle
-                if off:
-                    b[0].slot_disabled[s, k, i] = 1
+                if off and (effect != V.imprison or b[0].slot_disabled[s, k, i] == 0):
+                    b[0].slot_disabled[s, k, i] = wp.where(effect == V.imprison, 2, 1)  # the player is not told that Imprison does it
 
 
 @wp.func

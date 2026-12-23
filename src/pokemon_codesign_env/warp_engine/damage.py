@@ -155,7 +155,7 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
                 continue
         if effect == V.micleberry:
             say(b, i, T.used, u, what=I.micleberry)
-            drop(b, i, u, V.micleberry)
+            remove(b, i, u, V.micleberry)
         if sure:
             continue
         if effect == V.micleberry:
@@ -189,13 +189,14 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
 
 
 @wp.func
-def accuracy_event(b: Batch, i: int, u: int, t: int) -> bool:
-    """The ``Accuracy`` event: whether No Guard or Lock-On makes the move hit"""
+def accuracy_event(b: Batch, i: int, u: int, t: int) -> int:
+    """The ``Accuracy`` event: 0 if No Guard or Lock-On makes the move hit, else a factor in 4096ths"""
     h = collect(b, i, EV.Accuracy, t, u)
     if h.n == 0:
-        return False
+        return 4096
     h = sort(b, i, h)
     sure = int(0)
+    factor = int(4096)
     for k in range(h.n):
         effect = effect_of(h, k)
         holder = holder_of(h, k)
@@ -205,7 +206,11 @@ def accuracy_event(b: Batch, i: int, u: int, t: int) -> bool:
             sure += int(b[0].absent[i] == 0 or holder == t)
         elif effect == V.lockon:
             sure += int(locked_on(b, i, u, t))
-    return sure > 0
+        elif effect == V.micleberry and mv(b, i, C.ohko) == 0:  # still there if the user fainted by using the move
+            say(b, i, T.used, u, what=I.micleberry)
+            remove(b, i, u, V.micleberry)
+            factor = 4915
+    return wp.where(sure > 0, 0, factor)
 
 
 @wp.func(inline=False)
@@ -223,8 +228,11 @@ def hits(b: Batch, i: int, u: int, t: int) -> bool:
         if not sure:
             accuracy = stage_accuracy(b, i, u, t)
         accuracy = modify_accuracy(b, i, u, t, accuracy, sure)
-    if accuracy_event(b, i, u, t) or sure:
+    factor = accuracy_event(b, i, u, t)
+    if factor == 0 or sure:
         return True
+    if factor != 4096 and accuracy == wp.floor(accuracy):
+        accuracy = wp.float64(modify(int(accuracy), factor))
     return wp.float64(roll(b, i, 100)) < accuracy
 
 

@@ -51,7 +51,7 @@ STATE = dict(
             7), speed=(2,), active_turns=(2,), move_actions=(2,), last_move=(2,), last_used=(2,), last_used_type=(2,),
     result=(2,), last_result=(2,), hurt_this_turn=(2,), newly_switched=(2,), called_back=(2,), switch_flag=(2,), force_switch=(2,),
     skip_switch_out=(2,), trapped=(2,), maybe_trapped=(2,),
-    transformed=(2,), in_play=(2,),
+    transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
     attack_move=(2, TEAM), attack_time=(2, TEAM), damage_taken=(2, TEAM), damage_time=(2, TEAM), damaged_this_turn=(2,
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
@@ -404,6 +404,7 @@ def set_forme(b: Batch, i: int, s: int, forme: int):
     """``setSpecies``: the species' types and the stats from the Pokemon's own spread"""
     slot = active(b, i, s)
     b[0].forme[s, i] = forme
+    b[0].own_forme[s, i] = forme
     b[0].types[s, 0, i] = b[0].species_table[forme, 1]
     b[0].types[s, 1, i] = b[0].species_table[forme, 2]
     for k in range(5):

@@ -469,6 +469,8 @@ def keeps_stages(b: Batch, i: int, s: int, falls: int, tell: bool) -> int:
     ability = b[0].ability[s, i]
     kept = 0
     value = 0
+    if b[0].speed[s, i] <= 0 and has(b, i, s, V.mist):  # Trick Room makes speeds negative, and Mist, a side's condition, has speed 0
+        ability = 0
     if ability == A.clearbody or ability == A.whitesmoke:
         kept = falls
     elif ability == A.hypercutter:

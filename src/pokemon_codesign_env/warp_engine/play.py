@@ -1,0 +1,557 @@
+"""How players act in the Showdown backend: what an action means, what the opponents choose, when Showdown refuses a choice, and the reward.
+
+Everything is decided from what a player knows (``view``), as poke-env's players and ``SinglesEnv`` do. An ``order`` is what poke-env sends to
+Showdown: a Pokemon's team-sheet slot to switch to, MOVE_ORDER + the place of an available move, or NONE.
+"""
+
+import numpy as np
+import warp as wp
+from poke_env.battle import Move, MoveCategory, PokemonType, SideCondition
+from poke_env.data import GenData
+from poke_env.player import SimpleHeuristicsPlayer
+
+from .engine import SKIP
+from .state import MOVES, TEAM, Batch, locked_move
+from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, STATS, Tables
+from .turn import NO_ACTION, WAIT, legal, usable
+from .view import FAINTED, N_SIDES, Observer, Views, code_of, key_of, request, shown, type_id_of
+
+wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
+
+NONE, MOVE_ORDER = -1, 8
+RANDOM, MAX_BASE_POWER, SIMPLE_HEURISTICS = range(3)
+OPPONENTS = dict(random=RANDOM, max_base_power=MAX_BASE_POWER, simple_heuristics=SIMPLE_HEURISTICS)
+SWITCH_PROBABILITY = 0.2  # of ``SwitchWeightedRandomPlayer``
+FAINTED_VALUE, HP_VALUE, VICTORY_VALUE = 2.0, 1.0, 10.0  # of ``HumanVisibleSinglesEnv.calc_reward``
+SWITCH_THRESHOLD = float(SimpleHeuristicsPlayer.SWITCH_OUT_MATCHUP_THRESHOLD)
+HP_WEIGHT, SPEED_WEIGHT = SimpleHeuristicsPlayer.HP_FRACTION_COEFICIENT, SimpleHeuristicsPlayer.SPEED_TIER_COEFICIENT
+ATK, DEF, SPA, SPD, SPE = range(5)
+
+
+@wp.struct
+class Rules:
+    """poke-env's data that only the heuristics need, by move code, species or type id"""
+    physical: int
+    power: wp.array(dtype=wp.float64)
+    accuracy: wp.array(dtype=wp.float64)
+    hits: wp.array(dtype=wp.float64)
+    hazard: wp.array(dtype=int)  # 1 + the side condition it sets
+    clears: wp.array(dtype=int)
+    setup: wp.array(dtype=int)  # bits of the stats it raises, if by two stages or more in all
+    base_stats: wp.array2d(dtype=int)
+    multiplier: wp.array3d(dtype=wp.float64)  # by the attack's type and the target's two
+
+
+# Orders
+
+
+@wp.func
+def order_code(v: Views, i: int, order: int) -> int:
+    """The move code of a move order"""
+    return code_of(v, i, v[0].me, v[0].available[order - MOVE_ORDER, i])
+
+
+@wp.func(inline=False)
+def listed(v: Views, i: int, n: int) -> int:
+    """The code of the move that action 6 + ``n`` names, or -1: a known move, or the only one available if it is not known"""
+    me = v[0].me
+    now = v[0].active[me, i] + 0
+    if v[0].available[0, i] >= 0 and v[0].available[1, i] < 0:
+        only = code_of(v, i, me, v[0].available[0, i])
+        there = bool(False)
+        for place in range(MOVES):
+            ref = shown(v, i, me, now, place)
+            if ref < 0:
+                break
+            if code_of(v, i, me, ref) == only:
+                there = True
+        if not there:
+            return wp.where(n == 0, only, -1)
+    ref = shown(v, i, me, now, n)
+    if ref < 0:
+        return -1
+    return code_of(v, i, me, ref)
+
+
+@wp.func(inline=False)
+def order_of(v: Views, i: int, action: int) -> int:
+    """``action_to_order``, or NONE where that raises an error"""
+    if v[0].wait[i] != 0:
+        return NONE
+    if action < TEAM:
+        k = v[0].order[v[0].me, action, i]
+        if k >= 0 and ((v[0].switches[i] >> k) & 1) != 0:
+            return k
+        return NONE
+    if v[0].force_switch[i] != 0:
+        return NONE
+    code = listed(v, i, action - TEAM)
+    if code < 0:
+        return NONE
+    for n in range(MOVES):
+        if v[0].available[n, i] >= 0 and order_code(v, i, MOVE_ORDER + n) == code:
+            return MOVE_ORDER + n
+    return NONE
+
+
+@wp.func(inline=False)
+def played(v: Views, i: int, order: int) -> int:
+    """What is left of an opponent's order after ``order_to_action`` and back: a move that no action names becomes the first legal action"""
+    if order < MOVE_ORDER:
+        return order
+    code = order_code(v, i, order)
+    for n in range(MOVES):
+        if listed(v, i, n) == code:
+            return order
+    for action in range(TEAM + MOVES):
+        first = order_of(v, i, action)
+        if first != NONE:
+            return first
+    return order
+
+
+@wp.func
+def count_moves(v: Views, i: int) -> int:
+    count = int(0)
+    if v[0].force_switch[i] == 0:
+        for n in range(MOVES):
+            count += int(v[0].available[n, i] >= 0)
+    return count
+
+
+@wp.func
+def nth_switch(v: Views, b: Batch, i: int, n: int) -> int:
+    """The ``n``-th of ``available_switches``, which are in the party's order, or NONE"""
+    left = int(n)
+    for position in range(b[0].size[v[0].me, i]):
+        k = b[0].order[v[0].me, position, i]
+        if ((v[0].switches[i] >> k) & 1) != 0:
+            if left == 0:
+                return k
+            left -= 1
+    return NONE
+
+
+@wp.func
+def count_switches(v: Views, i: int) -> int:
+    count = int(0)
+    for k in range(TEAM):
+        count += (v[0].switches[i] >> k) & 1
+    return count
+
+
+@wp.func(inline=False)
+def random_order(v: Views, b: Batch, i: int, draw: float) -> int:
+    """``choose_random_singles_move``. ``draw`` is in [0, 1)."""
+    if v[0].wait[i] != 0:
+        return NONE
+    switches = count_switches(v, i)
+    moves = count_moves(v, i)
+    pick = wp.min(int(draw * float(switches + moves)), switches + moves - 1)
+    if pick < 0:
+        return NONE
+    if pick < switches:
+        return nth_switch(v, b, i, pick)
+    return MOVE_ORDER + pick - switches
+
+
+@wp.func(inline=False)
+def choice_of(v: Views, b: Batch, i: int, order: int) -> int:
+    """The engine's action for an order. Without one Showdown takes the first legal choice."""
+    me = v[0].me
+    if order == NONE:
+        for action in range(MOVES + TEAM):
+            if legal(b, i, me, action):
+                return action
+        return NO_ACTION
+    if order < MOVE_ORDER:
+        for position in range(b[0].size[me, i]):
+            if b[0].order[me, position, i] == order:
+                return MOVES + position
+        return NO_ACTION
+    if locked_move(b, i, me) != -1:
+        return 0
+    if not (usable(b, i, me, 0) or usable(b, i, me, 1) or usable(b, i, me, 2) or usable(b, i, me, 3)):
+        return 0
+    row = key_of(v, order_code(v, i, order))
+    for slot in range(MOVES):
+        if b[0].slot_move[me, slot, i] == row:
+            return slot
+    return 0
+
+
+@wp.func(inline=False)
+def refuse(v: Views, b: Batch, i: int, choice: int):
+    """Showdown refuses a choice for a reason the player was not told, and tells it with a new request"""
+    if choice >= MOVES:
+        v[0].told_trapped[i] = 1
+    else:
+        v[0].told_disabled[i] = v[0].told_disabled[i] | (1 << choice)
+    request(v, b, i)
+
+
+# Opponents
+
+
+@wp.func(inline=False)
+def times(x: wp.float64, y: wp.float64) -> wp.float64:
+    """A product rounded on its own, as in Python: the compiler would fuse it with a sum"""
+    return x * y
+
+
+@wp.func
+def hp_share(v: Views, b: Batch, i: int, s: int, k: int) -> wp.float64:
+    """``current_hp_fraction``"""
+    if v[0].hp[s, k, i] == 0:
+        return wp.float64(0.0)
+    return wp.float64(v[0].hp[s, k, i]) / wp.float64(b[0].max_hp[s, k, i])
+
+
+@wp.func
+def multiplier(v: Views, r: Rules, i: int, kind: int, s: int, k: int) -> wp.float64:
+    """``damage_multiplier`` of a type against a Pokemon"""
+    return r.multiplier[kind, type_id_of(v, i, s, k, 0), type_id_of(v, i, s, k, 1)]
+
+
+@wp.func
+def base_stat(v: Views, r: Rules, i: int, s: int, k: int, stat: int) -> int:
+    copied = v[0].stats_of[s, k, i]
+    return r.base_stats[wp.where(copied != 0, copied - 1, v[0].shape[s, k, i]), stat]
+
+
+@wp.func
+def worst(v: Views, r: Rules, i: int, s: int, k: int, t: int, n: int) -> wp.float64:
+    """The best multiplier of Pokemon ``k``'s types against ``n``"""
+    first = multiplier(v, r, i, type_id_of(v, i, s, k, 0), t, n)
+    second = type_id_of(v, i, s, k, 1)
+    if second == 0:
+        return first
+    return wp.max(first, multiplier(v, r, i, second, t, n))
+
+
+@wp.func(inline=False)
+def matchup(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> wp.float64:
+    """``_estimate_matchup`` of an own Pokemon against one of the opponent"""
+    me = v[0].me
+    foe = 1 - me
+    score = worst(v, r, i, me, k, foe, n) - worst(v, r, i, foe, n, me, k)
+    own = base_stat(v, r, i, me, k, SPE)
+    theirs = base_stat(v, r, i, foe, n, SPE)
+    if own > theirs:
+        score = score + wp.float64(SPEED_WEIGHT)
+    elif theirs > own:
+        score = score - wp.float64(SPEED_WEIGHT)
+    score = score + times(hp_share(v, b, i, me, k), wp.float64(HP_WEIGHT))
+    return score - times(hp_share(v, b, i, foe, n), wp.float64(HP_WEIGHT))
+
+
+@wp.func
+def estimate(v: Views, r: Rules, i: int, s: int, k: int, stat: int) -> wp.float64:
+    """``_stat_estimation``"""
+    stage = v[0].boosts[s, k, stat, i]
+    factor = wp.float64(2.0) / wp.float64(2 - wp.min(stage, 1))
+    if stage > 1:
+        factor = wp.float64(2 + stage) / wp.float64(2.0)
+    return times(wp.float64(2 * base_stat(v, r, i, s, k, stat) + 36), factor)
+
+
+@wp.func(inline=False)
+def should_switch(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> bool:
+    """``_should_switch_out``"""
+    me = v[0].me
+    good = bool(False)
+    for m in range(TEAM):
+        if ((v[0].switches[i] >> m) & 1) != 0:
+            if matchup(v, b, r, i, m, n) > wp.float64(0.0):
+                good = True
+    if not good:
+        return False
+    if v[0].boosts[me, k, DEF, i] <= -3 or v[0].boosts[me, k, SPD, i] <= -3:
+        return True
+    if v[0].boosts[me, k, ATK, i] <= -3 and v[0].stat[k, ATK, i] >= v[0].stat[k, SPA, i]:
+        return True
+    if v[0].boosts[me, k, SPA, i] <= -3 and v[0].stat[k, ATK, i] <= v[0].stat[k, SPA, i]:
+        return True
+    return matchup(v, b, r, i, k, n) < wp.float64(SWITCH_THRESHOLD)
+
+
+@wp.func(inline=False)
+def heuristic_move(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> int:
+    """The move that ``choose_singles_move`` takes when it stays in"""
+    me = v[0].me
+    foe = 1 - me
+    standing = int(0)
+    left = int(TEAM)
+    conditions = int(0)
+    for m in range(TEAM):
+        standing += int(v[0].known[me, m, i] != 0 and v[0].status[me, m, i] != FAINTED)
+        left -= int(v[0].known[foe, m, i] != 0 and v[0].status[foe, m, i] == FAINTED)
+    for side in range(N_SIDES):
+        conditions += v[0].side[me, side, i]
+    for m in range(MOVES):
+        if v[0].available[m, i] < 0:
+            break
+        code = order_code(v, i, MOVE_ORDER + m)
+        hazard = r.hazard[code]
+        if left >= 3 and hazard != 0:
+            if v[0].side[foe, hazard - 1, i] == 0:
+                return MOVE_ORDER + m
+        if conditions != 0 and r.clears[code] != 0 and standing >= 2:
+            return MOVE_ORDER + m
+    if v[0].hp[me, k, i] == b[0].max_hp[me, k, i] and matchup(v, b, r, i, k, n) > wp.float64(0.0):
+        for m in range(MOVES):
+            if v[0].available[m, i] < 0:
+                break
+            setup = r.setup[order_code(v, i, MOVE_ORDER + m)]
+            if setup != 0:
+                lowest = int(6)
+                for stat in range(7):
+                    if ((setup >> stat) & 1) != 0:
+                        lowest = wp.min(lowest, v[0].boosts[me, k, stat, i])
+                if lowest < 6:
+                    return MOVE_ORDER + m
+    physical = estimate(v, r, i, me, k, ATK) / estimate(v, r, i, foe, n, DEF)
+    special = estimate(v, r, i, me, k, SPA) / estimate(v, r, i, foe, n, SPD)
+    best = int(-1)
+    top = wp.float64(0.0)
+    for m in range(MOVES):
+        if v[0].available[m, i] < 0:
+            break
+        code = order_code(v, i, MOVE_ORDER + m)
+        kind = v[0].r_moves[code, 7]
+        score = r.power[code]
+        if kind == type_id_of(v, i, me, k, 0) or kind == type_id_of(v, i, me, k, 1):
+            score = times(score, wp.float64(1.5))
+        score = times(score, wp.where(v[0].r_moves[code, 6] == r.physical, physical, special))
+        score = times(times(times(score, r.accuracy[code]), r.hits[code]), multiplier(v, r, i, kind, foe, n))
+        if best < 0 or score > top:
+            best = m
+            top = score
+    return MOVE_ORDER + best
+
+
+@wp.func(inline=False)
+def heuristic_order(v: Views, b: Batch, r: Rules, i: int, draw: float) -> int:
+    """``SimpleHeuristicsPlayer.choose_singles_move``"""
+    k = v[0].active[v[0].me, i] + 0
+    n = v[0].active[1 - v[0].me, i] + 0
+    if k < 0 or n < 0:
+        return random_order(v, b, i, draw)
+    switches = count_switches(v, i)
+    if v[0].available[0, i] >= 0:
+        leaves = switches != 0
+        if leaves:
+            leaves = should_switch(v, b, r, i, k, n)
+        if not leaves:
+            return heuristic_move(v, b, r, i, k, n)
+    if switches == 0:
+        return random_order(v, b, i, draw)
+    best = int(NONE)
+    top = wp.float64(0.0)
+    for m in range(switches):
+        other = nth_switch(v, b, i, m)
+        score = matchup(v, b, r, i, other, n)
+        if best == NONE or score > top:
+            best = other
+            top = score
+    return best
+
+
+@wp.func(inline=False)
+def strongest_order(v: Views, b: Batch, r: Rules, i: int, draw: float) -> int:
+    """``MaxBasePowerPlayer.choose_singles_move``"""
+    best = int(NONE)
+    top = wp.float64(0.0)
+    for m in range(MOVES):
+        if v[0].available[m, i] < 0:
+            break
+        power = r.power[order_code(v, i, MOVE_ORDER + m)]
+        if best == NONE or power > top:
+            best = MOVE_ORDER + m
+            top = power
+    if best == NONE:
+        return random_order(v, b, i, draw)
+    return best
+
+
+@wp.func(inline=False)
+def weighted_order(v: Views, b: Batch, i: int, first: float, second: float) -> int:
+    """``SwitchWeightedRandomPlayer.choose_move``"""
+    switches = count_switches(v, i)
+    moves = count_moves(v, i)
+    if switches + moves == 0:
+        return NONE
+    if moves == 0 or (switches > 0 and first < SWITCH_PROBABILITY):
+        return nth_switch(v, b, i, wp.min(int(second * float(switches)), switches - 1))
+    return MOVE_ORDER + wp.min(int(second * float(moves)), moves - 1)
+
+
+@wp.func
+def opponent_order(v: Views, b: Batch, r: Rules, i: int, policy: int, first: float, second: float) -> int:
+    if v[0].wait[i] != 0:
+        return NONE
+    if policy == RANDOM:
+        return weighted_order(v, b, i, first, second)
+    if policy == MAX_BASE_POWER:
+        return strongest_order(v, b, r, i, first)
+    return heuristic_order(v, b, r, i, first)
+
+
+# A step
+
+
+@wp.func
+def submit(v: Views, b: Batch, i: int, order: int, pending: wp.array2d(dtype=int)):
+    """Send a choice to Showdown, which keeps it until the other side has chosen too, or refuses it"""
+    choice = choice_of(v, b, i, order)
+    if legal(b, i, v[0].me, choice):
+        pending[v[0].me, i] = choice
+    else:
+        refuse(v, b, i, choice)
+
+
+@wp.kernel
+def _act(agent: Views, opponent: Views, b: Batch, r: Rules, policy: int, seeds: wp.array(dtype=int), ticks: wp.array(dtype=int),
+         actions: wp.array(dtype=int), pending: wp.array2d(dtype=int), chosen: wp.array2d(dtype=int)):
+    i = wp.tid()
+    state = wp.rand_init(seeds[i], ticks[i])
+    ticks[i] = ticks[i] + 1
+    first = wp.randf(state)
+    second = wp.randf(state)
+    third = wp.randf(state)
+    chosen[0, i] = SKIP
+    chosen[1, i] = SKIP
+    if b[0].ended[i] != 0:
+        return
+    if pending[0, i] == NO_ACTION and b[0].request[0, i] != WAIT:
+        order = order_of(agent, i, actions[i])
+        if order == NONE:
+            order = random_order(agent, b, i, first)
+        submit(agent, b, i, order, pending)
+    if pending[1, i] == NO_ACTION and b[0].request[1, i] != WAIT:
+        submit(opponent, b, i, played(opponent, i, opponent_order(opponent, b, r, i, policy, second, third)), pending)
+    for s in range(2):
+        if pending[s, i] == NO_ACTION and b[0].request[s, i] != WAIT:
+            return
+    for s in range(2):
+        chosen[s, i] = pending[s, i]
+        pending[s, i] = NO_ACTION
+
+
+@wp.func(inline=False)
+def state_value(v: Views, b: Batch, i: int) -> wp.float64:
+    """The value whose change ``_state_reward`` pays"""
+    me = v[0].me
+    value = wp.float64(0.0)
+    for s in range(2):
+        side = wp.where(s == 0, me, 1 - me)
+        sign = wp.float64(1 - 2 * s)
+        for place in range(v[0].seen[side, i]):
+            k = v[0].order[side, place, i]
+            own = hp_share(v, b, i, side, k)
+            if v[0].status[side, k, i] == FAINTED:
+                own = own - wp.float64(FAINTED_VALUE)
+            value = value + sign * own
+        value = value + sign * wp.float64(b[0].size[side, i] - v[0].seen[side, i])
+    if b[0].ended[i] != 0:
+        if b[0].winner[i] == me:
+            value = value + wp.float64(VICTORY_VALUE)
+        elif b[0].winner[i] == 1 - me:
+            value = value - wp.float64(VICTORY_VALUE)
+    return value
+
+
+@wp.kernel
+def _pay(v: Views, b: Batch, value: wp.array(dtype=wp.float64), reward: wp.array(dtype=wp.float64), terminated: wp.array(dtype=bool),
+         truncated: wp.array(dtype=bool)):
+    i = wp.tid()
+    now = state_value(v, b, i)
+    reward[i] = now - value[i]
+    value[i] = now
+    left = wp.vec2i(0, 0)
+    for s in range(2):
+        left[s] = b[0].size[s, i]
+        for k in range(b[0].size[s, i]):
+            left[s] = left[s] - int(v[0].known[s, k, i] != 0 and v[0].status[s, k, i] == FAINTED)
+    ended = b[0].ended[i] != 0
+    terminated[i] = ended and (left[0] == 0) != (left[1] == 0)
+    truncated[i] = ended and not terminated[i]
+
+
+@wp.kernel
+def _refuse(v: Views, b: Batch, choices: wp.array(dtype=int)):
+    """Refuse the choices given, NO_ACTION for none; for the tests"""
+    i = wp.tid()
+    if choices[i] != NO_ACTION:
+        refuse(v, b, i, choices[i])
+
+
+@wp.kernel
+def _orders(v: Views, b: Batch, r: Rules, out: wp.array2d(dtype=int)):
+    """What each action means, then the orders of the two opponents that do not draw; for the tests"""
+    i = wp.tid()
+    for action in range(TEAM + MOVES):
+        out[action, i] = order_of(v, i, action)
+    out[TEAM + MOVES, i] = NONE
+    out[TEAM + MOVES + 1, i] = NONE
+    if v[0].wait[i] == 0:
+        out[TEAM + MOVES, i] = strongest_order(v, b, r, i, 0.0)
+        out[TEAM + MOVES + 1, i] = heuristic_order(v, b, r, i, 0.0)
+
+
+def rules_of(t: Tables, encoder, device) -> Rules:
+    dex, codes = GenData.from_gen(t.gen), [*MOVE_IDS, *(f"hiddenpower{name.lower()}" for name in t.type_id), "recharge"]
+    moves = [Move(name, gen=t.gen) if name == "recharge" or name in dex.moves else None for name in codes]
+    hazards = {name: SIDE_CONDITIONS.index(name) for name in SimpleHeuristicsPlayer.ENTRY_HAZARDS if name in SIDE_CONDITIONS}
+    assert all(SimpleHeuristicsPlayer.ENTRY_HAZARDS[name] is SideCondition.from_data(name) for name in hazards)
+
+    def setup(move) -> int:
+        raises = move.boosts and sum(move.boosts.values()) >= 2 and move.target == "self"
+        return sum(1 << BOOSTS.index(stat) for stat, by in move.boosts.items() if by > 0) if raises else 0
+    kinds = [None, *(PokemonType[name.upper()] for name in encoder.types)]
+    chart = np.ones((len(kinds),) * 3)
+    for x, attack in enumerate(kinds[1:], 1):
+        for y, first in enumerate(kinds[1:], 1):
+            for z, second in enumerate(kinds):
+                try:
+                    chart[x, y, z] = attack.damage_multiplier(first, second, type_chart=dex.type_chart)
+                except KeyError:  # a type that the generation does not have
+                    pass
+    r = Rules()
+    r.physical = encoder.move_category_ids[MoveCategory.PHYSICAL.name.lower()]
+    number = lambda values, dtype: wp.array(np.array(values), dtype=dtype, device=device)  # noqa: E731
+    r.power = number([move.base_power if move else 0 for move in moves], wp.float64)
+    r.accuracy = number([move.accuracy if move else 0 for move in moves], wp.float64)
+    r.hits = number([move.expected_hits if move else 1 for move in moves], wp.float64)
+    r.hazard = number([hazards.get(name, -1) + 1 for name in codes], int)
+    r.clears = number([name in SimpleHeuristicsPlayer.ANTI_HAZARDS_MOVES for name in codes], int)
+    r.setup = number([setup(move) if move else 0 for move in moves], int)
+    r.base_stats = number([[dex.pokedex[name]["baseStats"][stat] for stat in STATS] for name in t.species], int)
+    r.multiplier = number(chart, wp.float64)
+    return r
+
+
+class Match:
+    """An engine's battles played as the environments play them: the agent is side 0 and acts through ``SinglesEnv``'s actions, a policy is side 1."""
+
+    def __init__(self, engine, encoder, opponent: str, seeds: np.ndarray):
+        self.engine, self.policy, lanes, device = engine, OPPONENTS[opponent], engine.lanes, engine.device
+        self.agent, self.opponent, self.rules = Observer(engine, encoder, 0), Observer(engine, encoder, 1), rules_of(engine.tables, encoder, device)
+        self.seeds, self.ticks = wp.array(np.asarray(seeds, np.int32), dtype=int, device=device), wp.zeros(lanes, dtype=int, device=device)
+        self.pending = wp.full((2, lanes), NO_ACTION, dtype=int, device=device)
+        self.chosen = wp.full((2, lanes), SKIP, dtype=int, device=device)
+        self.value, self.reward = (wp.zeros(lanes, dtype=wp.float64, device=device) for _ in range(2))
+        self.terminated, self.truncated = (wp.zeros(lanes, dtype=bool, device=device) for _ in range(2))
+
+    def pay(self):
+        wp.launch(_pay, dim=self.engine.lanes, device=self.engine.device,
+                  inputs=[self.agent._views, self.engine._batch, self.value, self.reward, self.terminated, self.truncated])
+
+    def step(self, actions: wp.array):
+        wp.launch(_act, dim=self.engine.lanes, device=self.engine.device,
+                  inputs=[self.agent._views, self.opponent._views, self.engine._batch, self.rules, self.policy, self.seeds, self.ticks, actions,
+                          self.pending, self.chosen])
+        self.engine.step(self.chosen)
+        self.agent.follow()
+        self.opponent.follow()
+        self.pay()

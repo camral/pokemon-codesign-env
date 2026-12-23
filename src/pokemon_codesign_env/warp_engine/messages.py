@@ -1,4 +1,5 @@
-"""What a battle tells its players. The kernels record each message as eight integers (see ``state.say``); ``Script`` turns them into Showdown's lines.
+"""What a battle tells its players. The kernels record each message as eight integers (see ``state.say``); ``Script`` turns them into
+Showdown's lines.
 
 A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the field + its team-sheet slot), an effect id (``what``), another Pokemon
 (``other``), a number (``value``), the Pokemon's HP and status at that moment, and the effect that caused it (``cause``).
@@ -13,7 +14,8 @@ LOG = 128  # the most messages between two choices
 TEXT = dict(
     none="",  # a line that was taken back
     move="|move|{who}|{what}|{target}{from_}{notes}", anim="|-anim|{who}|{what}|{target}{notes}",
-    switch="|switch|{who}|{details}|{hp}{by_}", drag="|drag|{who}|{details}|{hp}", turn="|turn|{value}", upkeep="|upkeep", win="|win|{winner}", tie="|tie",
+    switch="|switch|{who}|{details}|{hp}{by_}", drag="|drag|{who}|{details}|{hp}", turn="|turn|{value}", upkeep="|upkeep", win="|win|{winner}",
+    tie="|tie",
     limit="|message|It is turn 1000. You have hit the turn limit!",
     warning="|bigerror|You will auto-tie if the battle doesn't end in {left} (on turn 1000).", hint="|-hint|{hint}",
     faint="|faint|{who}", damage="|-damage|{who}|{hp}{harm}", struggled="|-damage|{who}|{hp}|[from] recoil", heal="|-heal|{who}|{hp}{help}",
@@ -25,16 +27,19 @@ TEXT = dict(
     status="|-status|{who}|{status}{given}", cured="|-curestatus|{who}|{status}|[msg]", cured_silent="|-curestatus|{who}|{status}|[silent]",
     cured_natural="|-curestatus|{who}|{status}|[from] ability: Natural Cure|[silent]", cured_move="|-curestatus|{who}|{status}{from_}",
     cureteam="|-cureteam|{who}{from_}", nightmare_end="|-end|{who}|Nightmare|[silent]",
-    start="{start}", start_disable="|-start|{who}|Disable|{slot}", end="{end}", perish="|-start|{who}|perish{value}", perish_silent="|-start|{who}|perish3|[silent]",
+    start="{start}", start_disable="|-start|{who}|Disable|{slot}", end="{end}", perish="|-start|{who}|perish{value}",
+    perish_silent="|-start|{who}|perish3|[silent]",
     uproar_goes_on="|-start|{who}|Uproar|[upkeep]", typechange="|-start|{who}|typechange|{type}{from_}",
     future="|-start|{who}|{what}", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
     attract_end="|-end|{who}|move: Attract{from_}", slow_start="|-start|{who}|ability: Slow Start", slow_end="|-end|{who}|Slow Start",
     slow_silent="|-end|{who}|Slow Start|[silent]", bide_end="|-end|{who}|move: Bide",
     seed_end="|-end|{who}|Leech Seed|[from] move: Rapid Spin|[of] {who}", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}",
-    spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}", weather_goes_on="|-weather|{what}|[upkeep]",
+    spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}",
+    weather_goes_on="|-weather|{what}|[upkeep]",
     weather_end="|-weather|none",
     fail="|-fail|{who}", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
-    fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]", fail_heal_block="|-fail|{who}|move: Heal Block",
+    fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]",
+    fail_heal_block="|-fail|{who}|move: Heal Block",
     fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
     fail_own_uproar="|-fail|{who}|slp|[from] Uproar|[msg]",
     notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",

@@ -1,20 +1,34 @@
 """The Warp engine must stay equal to the real Showdown simulator, state and generator, at every decision of battles between random choices."""
 
 import json
+import logging
 import os
 import random
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
 
 wp = pytest.importorskip("warp")
 
-from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, Engine  # noqa: E402
+from poke_env.battle import Battle, Move, Pokemon  # noqa: E402
+from poke_env.environment import SinglesEnv  # noqa: E402
+from poke_env.player import MaxBasePowerPlayer, Player, SimpleHeuristicsPlayer  # noqa: E402
+from poke_env.player.battle_order import SingleBattleOrder  # noqa: E402
+
+from pokemon_codesign_env.configs import FormatConfig  # noqa: E402
+from pokemon_codesign_env.envs.base import HumanVisibleSinglesEnv  # noqa: E402
+from pokemon_codesign_env.observations import HumanVisibleBattleEncoder  # noqa: E402
+from pokemon_codesign_env.protocol import Gen4ProtocolAdapter  # noqa: E402
+from pokemon_codesign_env.spaces import species_are_trackable  # noqa: E402
+from pokemon_codesign_env.warp_engine import play  # noqa: E402
+from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
 from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, CONDITIONS, ITEM_IDS, MOVE_IDS, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOWDOWN = ROOT / "pokemon-showdown"
@@ -96,10 +110,8 @@ def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
     return out
 
 
-def told(lines: list[str]) -> list[str]:
-    """Showdown's lines without what is no part of the battle: the preamble, times, blanks and the second copy of a line made for one side"""
-    if "|start" in lines:
-        lines = lines[lines.index("|start") + 1:]
+def joined(lines: list[str]) -> list[str]:
+    """Showdown's lines without the second copy of a line made for one side"""
     kept, k = [], 0
     while k < len(lines):
         if lines[k].startswith("|split|"):
@@ -108,7 +120,14 @@ def told(lines: list[str]) -> list[str]:
         else:
             kept.append(lines[k])
             k += 1
-    return [line for line in kept if line not in ("", "|") and not line.startswith(("|t:|", "|debug|"))]
+    return kept
+
+
+def told(lines: list[str]) -> list[str]:
+    """Showdown's lines without what is no part of the battle: the preamble, times and blanks"""
+    if "|start" in lines:
+        lines = lines[lines.index("|start") + 1:]
+    return [line for line in joined(lines) if line not in ("", "|") and not line.startswith(("|t:|", "|debug|"))]
 
 
 def compare_lines(engine: Engine, results: list[dict], decision: int) -> list[str]:
@@ -118,7 +137,8 @@ def compare_lines(engine: Engine, results: list[dict], decision: int) -> list[st
         expected = told(results[lane]["told"][decision])
         if got != expected:
             k = next((k for k, (x, y) in enumerate(zip(got, expected)) if x != y), min(len(got), len(expected)))
-            problems.append(f"battle {lane} decision {decision} log warp {got[k:k + 2]} showdown {expected[k:k + 2]} after {expected[max(k - 3, 0):k]}")
+            problems.append(f"battle {lane} decision {decision} log warp {got[k:k + 2]} showdown"
+                            f" {expected[k:k + 2]} after {expected[max(k - 3, 0):k]}")
     return problems
 
 
@@ -161,6 +181,136 @@ def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
     return problems
 
 
+class PokeEnv:
+    """What the Showdown backend's poke-env player makes of a battle, fed with Showdown's messages and requests instead of by a server"""
+
+    def __init__(self, side: int, encoder):
+        self.side, self.encoder, self.adapter = side, encoder, Gen4ProtocolAdapter()
+        self.battle = Battle("battle-gen4customgame-1", f"Player {side + 1}", logging.getLogger("poke-env"), gen=4)
+        self.errors, self.stuck = [], False
+
+    def update(self, lines: list[str], request: str | None):
+        try:
+            for message in self.adapter.adapt([[">battle-gen4customgame-1"], *(line.split("|") for line in joined(lines))])[1:]:
+                if len(message) < 2 or message[1] == "bigerror" or message[1] in Player.MESSAGES_TO_IGNORE:
+                    continue
+                if message[1] == "win":
+                    self.battle.won_by(message[2])
+                elif message[1] == "tie":
+                    self.battle.tied()
+                else:
+                    self.battle.parse_message(message)
+        except Exception as error:  # the client drops the rest of the update
+            self.errors.append(f"{type(error).__name__} {error} at {'|'.join(message)}")
+        if request:
+            try:
+                self.battle.parse_request(json.loads(request), False)
+            except AssertionError:  # poke-env cannot offer a Mimic learned by Sketch: the player never answers, and the Showdown backend times out
+                self.stuck = True
+
+    def observation(self) -> dict[str, np.ndarray]:
+        mask = np.array(SinglesEnv.get_action_mask(self.battle), dtype=np.int8)
+        if not mask.any():
+            mask[0] = 1
+        return self.encoder.encode(self.battle) | {"action_mask": mask}
+
+
+def followed(players: list, results: list[dict], decision: int):
+    """The players whose battle goes on at this decision and whom poke-env has not lost: battle, result, side, player"""
+    for lane, result in enumerate(results):
+        if players[lane] is not None and decision < len(result["states"]):
+            yield from ((lane, result, side, player) for side, player in enumerate(players[lane]) if not player.stuck)
+
+
+def compare_views(players: list, observers: list, results: list[dict], decision: int) -> list[str]:
+    """The observations of both players against poke-env's"""
+    problems = [f"more moves known than fit in battles {np.flatnonzero(observer.view.problem.numpy())[:5]}" for observer in observers
+                if observer.view.problem.numpy().any()]
+    mine = [{name: value.numpy() for name, value in observer.encode().items()} for observer in observers]
+    for lane, result, side, player in followed(players, results, decision):
+        for group, expected in player.observation().items():
+            got = mine[side][group][lane]
+            if not np.array_equal(got, expected):
+                names = player.encoder._feature_names.get(group) or [f"action {k}" for k in range(len(expected))]
+                where = [f"{names[k]}: warp {got[k]} poke-env {expected[k]}" for k in np.flatnonzero(got != expected)[:4]]
+                problems.append(f"battle {lane} side {side} decision {decision} {where} after {told(result['told'][decision])} {player.errors[-1:]}")
+    return problems
+
+
+def compare_orders(players: list, observers: list, results: list[dict], decision: int, rules) -> list[str]:
+    """What each action means, and what the opponents choose that do not draw, against poke-env's players"""
+    problems, orders = [], []
+    for observer in observers:
+        out = wp.zeros((TEAM + MOVES + 2, len(results)), dtype=int, device=observer.engine.device)
+        wp.launch(play._orders, dim=len(results), inputs=[observer._views, observer.engine._batch, rules, out], device=out.device)
+        orders.append((out.numpy(), observer.view.order.numpy()))
+    for lane, result, side, player in followed(players, results, decision):
+        battle, (out, order) = player.battle, orders[side]
+        if result["states"][decision]["ended"]:
+            continue
+
+        def ref(order):
+            if isinstance(order, SingleBattleOrder) and isinstance(order.order, Pokemon):
+                return ("switch", next(k for k, mon in enumerate(battle.team.values()) if mon is order.order))
+            return ("move", order.order.id) if isinstance(order, SingleBattleOrder) and isinstance(order.order, Move) else None
+
+        def meaning(action):
+            try:
+                return ref(SinglesEnv.action_to_order(np.int64(action), battle, strict=True))
+            except (ValueError, IndexError):
+                return None
+        with mock.patch("random.random", lambda: 0.0):
+            policies = [] if battle.wait else [ref(MaxBasePowerPlayer.choose_singles_move(battle)),
+                                               ref(SimpleHeuristicsPlayer.choose_singles_move(battle)[0])]
+        expected = [*map(meaning, range(TEAM + MOVES)), *policies]
+        got = [None if x < 0 else ("switch", order[side, :, lane].tolist().index(x)) if x < play.MOVE_ORDER
+               else ("move", battle.available_moves[x - play.MOVE_ORDER].id) for x in out[:len(expected), lane]]
+        if got != expected:
+            problems.append(f"battle {lane} side {side} decision {decision} orders warp {got} poke-env {expected}")
+    return problems
+
+
+class Rewards(HumanVisibleSinglesEnv):
+    """The rewards of the Showdown backend, without its connections"""
+
+    def __init__(self):
+        self._reward_buffer = {}
+
+
+def compare_rewards(players: list, observers: list, results: list[dict], decision: int, values: list, rewards: Rewards) -> list[str]:
+    problems, device = [], observers[0].engine.device
+    paid = []
+    for observer, value in zip(observers, values):
+        out = [wp.zeros(len(results), dtype=kind, device=device) for kind in (wp.float64, bool, bool)]
+        wp.launch(play._pay, dim=len(results), inputs=[observer._views, observer.engine._batch, value, *out], device=device)
+        paid.append([x.numpy() for x in out])
+    for lane, _, side, player in followed(players, results, decision):
+        got = tuple(x[lane].item() for x in paid[side])
+        expected = (rewards.calc_reward(player.battle), *rewards.calc_term_trunc(player.battle))
+        if got != expected:
+            problems.append(f"battle {lane} side {side} decision {decision} reward warp {got} poke-env {expected}")
+    return problems
+
+
+def refuse(players: list, observers: list, results: list[dict], decision: int) -> bool:
+    """Tell both sides about the choices that Showdown refused at this decision. Returns whether there were any."""
+    refusals = [result["refused"][decision] if decision < len(result["choices"]) else [] for result in results]
+    for n in range(max(map(len, refusals))):
+        for side, observer in enumerate(observers):
+            now = [refused[n] if n < len(refused) and refused[n]["side"] == f"p{side + 1}" else None for refused in refusals]
+            choices = wp.array([action(x and x["choice"]) for x in now], dtype=int, device=observer.engine.device)
+            wp.launch(play._refuse, dim=len(now), inputs=[observer._views, observer.engine._batch, choices], device=choices.device)
+            for lane, x in enumerate(now):
+                if x and players[lane] is not None:
+                    players[lane][side].update([], x["request"])
+    return any(refusals)
+
+
+@pytest.fixture(scope="session")
+def encoder():
+    return HumanVisibleBattleEncoder.from_showdown(FormatConfig.from_showdown("gen4customgame", SHOWDOWN))
+
+
 def action(choice: str | None) -> int:
     if not choice or choice == "pass":
         return NO_ACTION
@@ -187,6 +337,7 @@ POOLS = {
                      move="whirlwind roar meanlook block bind wrap firespin ingrain uturn batonpass tackle rapidspin substitute"),
     "stealing": dict(move="snatch magiccoat toxic swordsdance recover willowisp reflect taunt safeguard substitute refresh leechseed thunderwave"),
     "calling": dict(move="metronome assist sleeptalk copycat mefirst mirrormove naturepower spore rest snore mimic sketch encore disable"),
+    "imprisoned": dict(move="imprison tackle surf protect recover toxic mimic transform", item="choicescarf leftovers"),
     "mirrored": dict(move="mirrormove substitute doublekick triplekick surf tackle toxic counter mirrorcoat metalburst"),
     "delayed": dict(ability="magicguard levitate sturdy", item="rowapberry jabocaberry lifeorb leftovers",
                     move="futuresight doomdesire bide counter mirrorcoat wish yawn tackle surf uturn protect endure perishsong"),
@@ -240,7 +391,7 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
 
 @pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(), reason="needs Node and a built pokemon-showdown")
 @pytest.mark.parametrize("pool", POOLS)
-def test_battles_match_showdown(pool):
+def test_battles_match_showdown(pool, encoder):
     rng, tables = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(4)
     pools = pools_of(tables, POOLS[pool])
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
@@ -248,18 +399,37 @@ def test_battles_match_showdown(pool):
     if "ties" in POOLS[pool]:
         for mon in (mon for pair in teams for team in pair for mon in team):
             mon.update({key: teams[0][0][0][key] for key in ("species", "level", "ivs", "evs", "nature")})
-    results = play_in_showdown([dict(id=i, format="gen4customgame", seed=seed(), policySeed=seed(), teams=[packed(team, tables) for team in pair])
+    results = play_in_showdown([dict(id=i, format="gen4customgame", seed=seed(), policySeed=seed(), withRequests=True,
+                                     teams=[packed(team, tables) for team in pair])
                                 for i, pair in enumerate(teams)])
     assert not [result["error"] for result in results if "error" in result]
     assert all(result["ended"] for result in results)
 
     engine = Engine(teams, np.array([[int(x) for x in result["seed"].split(",")] for result in results]))
+    # poke-env mixes up Pokemon with the same name on a team, which the environments refuse to build
+    clear = [all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), 4) for team in pair) for pair in teams]
+    players = [[PokeEnv(side, encoder) for side in range(2)] if fine else None for fine in clear]
+    observers = [Observer(engine, encoder, side) for side in range(2)]
+    rules, rewards = play.rules_of(tables, encoder, engine.device), Rewards()
+    values = [wp.zeros(BATTLES, dtype=wp.float64, device=engine.device) for _ in range(2)]
     for decision in range(max(len(result["states"]) for result in results)):
         if decision:
             chosen = [result["choices"][decision - 1] if decision <= len(result["choices"]) else {} for result in results]
             engine.step(wp.array(np.array([[action(choice.get(side)) for choice in chosen] for side in ("p1", "p2")]), dtype=int,
                                  device=engine.device))
+            for observer in observers:
+                observer.follow()
         problems = compare(engine, results, decision) + compare_lines(engine, results, decision)
+        for _, result, side, player in followed(players, results, decision):
+            player.update(result["told"][decision], result["requests"][decision][side])
+        problems += compare_views(players, observers, results, decision) + compare_orders(players, observers, results, decision, rules)
+        if decision:
+            problems += compare_rewards(players, observers, results, decision, values, rewards)
+        if refuse(players, observers, results, decision):
+            problems += [f"refused: {x}" for x in compare_views(players, observers, results, decision)]
         assert not problems, "\n".join(problems[:20])
+    everyone = [player for pair in players if pair for player in pair]
+    print(f"{sum(clear)} of {len(clear)} battles compared with poke-env, {sum(player.stuck for player in everyone)} players stuck, "
+          f"{sum(len(player.errors) for player in everyone)} updates cut short")
     winners = [{"Player 1": 0, "Player 2": 1}.get(result["winner"], -1) for result in results]
     assert engine.battles.winner.numpy().tolist() == winners

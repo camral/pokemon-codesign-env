@@ -15,6 +15,7 @@ from .tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATS,
 from .turn import MOVE, NO_ACTION, SWITCH, WAIT, choose, legal, start_battle  # noqa: F401
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
+SKIP = -2
 ACTIONS = MOVES + TEAM  # 0-3 use a move, 4-9 switch to that party position
 
 
@@ -28,6 +29,9 @@ def _start(b: Batch, mask: wp.array(dtype=bool)):
 @wp.kernel
 def _step(b: Batch, actions: wp.array2d(dtype=int)):
     i = wp.tid()
+    if actions[0, i] == SKIP:
+        b[0].log_length[i] = 0
+        return
     choose(b, i, actions[0, i], actions[1, i])
 
 
@@ -118,7 +122,7 @@ class Engine:
         wp.launch(_start, dim=self.lanes, inputs=[self._batch, wp.array(mask, dtype=bool, device=self.device)], device=self.device)
 
     def step(self, actions: wp.array):
-        """Play ``actions[side, lane]`` until each battle asks for another choice or ends."""
+        """Play ``actions[side, lane]`` until each battle asks for another choice or ends. A battle with SKIP waits."""
         wp.launch(_step, dim=self.lanes, inputs=[self._batch, actions], device=self.device)
 
     def lines(self, lanes=None) -> list[list[str]]:

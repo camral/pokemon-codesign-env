@@ -94,7 +94,7 @@ def add_slot(b: Batch, i: int, s: int, condition: int, source: int) -> int:
     turns = int(b[0].duration[condition - CB])
     if condition == V.wish:
         turns = 2
-        if b[0].turn[i] == 256:  # Showdown says that the wish will never come true, but Custom Games do not wrap the turn count around
+        if b[0].turn[i] == 256 and b[0].gen > 4:  # Showdown says that the wish will never come true, but Custom Games do not wrap the turn count around
             hint(b, i, HINT.wish, b[0].turn[i])
     put(b, i, s, condition, turns)
     b[0].by[s, condition - CB, i] = active(b, i, source)
@@ -585,7 +585,7 @@ def sky_drop(b: Batch, i: int, u: int, t: int) -> int:
 @wp.func
 def try_hit_code(b: Batch, i: int, u: int, t: int) -> int:
     """The move's ``onTryHit``: TRUE to go on, NOT_FAIL if it told already why it fails"""
-    NOT_FAIL; TRUE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    NOT_FAIL; TRUE; NULL  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     row = mv(b, i, C.row)
     if (b[0].gen > 4 and row == M.mirrormove) or (b[0].gen > 5 and row == M.naturepower):
         if row == M.naturepower:
@@ -648,6 +648,9 @@ def try_hit_code(b: Batch, i: int, u: int, t: int) -> int:
     elif row == M.gastroacid or row == M.worryseed:
         if b[0].ability_table[b[0].ability[t, i], AC.cantsuppress] != 0:
             return FALSE
+        if row == M.gastroacid and has_item(b, i, t, I.abilityshield):
+            say(b, i, T.block, t, what=I.abilityshield)
+            return NULL
     elif row == M.healingwish or row == M.lunardance:
         if bench_left(b, i, u) == 0:
             if b[0].gen > 4:
@@ -858,6 +861,8 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
                     if (b[0].hinted[i] & (2 << t)) == 0:
                         b[0].hinted[i] = b[0].hinted[i] | (2 << t)
                         hint(b, i, HINT.firefang, 0)
+                elif row == M.skydrop and not has(b, i, u, V.skydrop):
+                    continue
                 elif mv(b, i, C.category) != 2 and (kind != b[0].no_type or (b[0].gen > 4 and row != M.struggle)):
                     if move_effectiveness(b, i, t, kind) <= 0 or move_immune(b, i, t, kind, mv(b, i, C.ignores_immunity)):
                         say(b, i, T.immune, t, cause=effect)
@@ -1191,7 +1196,7 @@ def copy_crit_volatiles(b: Batch, i: int, u: int, t: int, row: int):
 @wp.func
 def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
     """``transformInto``"""
-    if fainted(b, i, t) or b[0].transformed[t, i] != 0:
+    if fainted(b, i, t) or b[0].transformed[t, i] != 0 or b[0].disguise[t, active(b, i, t), i] + b[0].disguise[u, active(b, i, u), i] != 0:
         return FALSE
     if b[0].gen > 4 and (has(b, i, t, V.substitute) or b[0].transformed[u, i] != 0):
         return FALSE
@@ -1229,7 +1234,7 @@ def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
     say(b, i, T.transform, u, by=t, cause=cause)
     if b[0].gen > 4:
         old = b[0].ability[u, i] + 0
-        end_ability(b, i, u)
+        leave_ability(b, i, u)
         b[0].ability[u, i] = b[0].ability[t, i]
         b[0].ability_data[u, i] = 0
         if b[0].ability[u, i] != old:
@@ -1254,7 +1259,7 @@ def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
 @wp.func
 def new_ability(b: Batch, i: int, s: int, ability: int, by: int, cause: int):
     """End the old ability and start a new one, which can be Trace. Without a ``cause`` nothing is told."""
-    end_ability(b, i, s)
+    leave_ability(b, i, s)
     if cause != 0:
         say(b, i, T.new_ability, s, what=ability, by=by, value=b[0].ability[s, i], cause=cause)
     b[0].ability[s, i] = ability
@@ -1273,6 +1278,10 @@ def swap_abilities(b: Batch, i: int, u: int, t: int) -> int:
     for s in range(2):
         if b[0].gen == 4 and held(b, i, s) == I.griseousorb and not ignores_item(b, i, s):
             return FALSE
+    if ability_shielded(b, i, t, u, 0):
+        return NULL
+    if ability_shielded(b, i, u, u, 0):
+        return NULL
     say(b, i, T.skill_swap, u, what=theirs, by=t, value=own)
     end_ability(b, i, u)
     end_ability(b, i, t)
@@ -1576,7 +1585,7 @@ def instruct(b: Batch, i: int, u: int, t: int) -> int:
 @wp.func
 def newer_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
     """``onHit`` of status moves that came after Gen 4"""
-    ATK; DEF; SPA; SPE; TRUE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    ATK; DEF; SPA; SPE; TRUE; FALSE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if row == M.soak or row == M.magicpowder or row == M.reflecttype or row == M.forestscurse or row == M.trickortreat:
         return type_code(b, i, u, t, row)
     if row == M.healpulse or row == M.floralhealing or row == M.junglehealing or row == M.lunarblessing or row == M.purify or row == M.shoreup or (
@@ -1588,14 +1597,19 @@ def newer_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
         if row == M.entrainment:
             new = b[0].ability[u, i] + 0
             by = u
-        return wp.where(set_ability(b, i, t, new, by, FX.move + row), UNDEF, FALSE)
+        changed = set_ability(b, i, t, new, by, FX.move + row)
+        if changed == TRUE:
+            return UNDEF
+        return changed
     if row == M.doodle:
         theirs = b[0].ability[t, i] + 0
-        worked = False
+        drawn_up = int(FALSE)
         if b[0].ability_table[theirs, AC.failroleplay] == 0 and b[0].ability[u, i] != theirs:
-            worked = set_ability(b, i, u, theirs, -1, FX.move + row)
-        if not worked:
-            fail(b, i, u)
+            drawn_up = set_ability(b, i, u, theirs, -1, FX.move + row)
+        if drawn_up != TRUE:
+            if drawn_up == FALSE:
+                say(b, i, T.fail, u)
+            note(b, i, STILL)
             return NOT_FAIL
     elif row == M.bestow:
         if held(b, i, t) != 0:
@@ -1665,9 +1679,10 @@ def newer_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
 @wp.func
 def suppress(b: Batch, i: int, u: int, t: int):
     """Core Enforcer takes away the ability of a target that has already acted"""
-    if b[0].ability_table[b[0].ability[t, i], AC.cantsuppress] != 0 or b[0].newly_switched[t, i] != 0 or will_move(b, i, t) >= 0:
+    if b[0].ability_table[b[0].ability[t, i], AC.cantsuppress] != 0 or b[0].newly_switched[t, i] != 0 or will_move(b, i, t) >= 0 or has_item(b, i, t, I.abilityshield):
         return
-    add_volatile(b, i, t, V.gastroacid, u, FX.move + M.coreenforcer)
+    if add_volatile(b, i, t, V.gastroacid, u, FX.move + M.coreenforcer) == TRUE:
+        clear_gas(b, i, t)
 
 
 @wp.func
@@ -1702,11 +1717,14 @@ def status_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
             return FALSE
         if hp(b, i, u) == 0 or (b[0].gen > 4 and b[0].ability_table[b[0].ability[t, i], AC.cantsuppress] != 0):
             return FALSE
+        if ability_shielded(b, i, u, t, FX.move + M.roleplay):
+            return NULL
         new_ability(b, i, u, b[0].ability[t, i] + 0, t, FX.move + M.roleplay)
         return UNDEF
     if row == M.worryseed:
-        if not set_ability(b, i, t, A.insomnia, -1, FX.move + M.worryseed):
-            return FALSE
+        given = set_ability(b, i, t, A.insomnia, -1, FX.move + M.worryseed)
+        if given != TRUE:
+            return given
         if status(b, i, t) == SLP:
             cure_status(b, i, t)
         return UNDEF
@@ -2120,7 +2138,9 @@ def newer_answer(b: Batch, i: int, u: int, t: int, effect: int, amount: int):
     kind = mv(b, i, C.type)
     category = mv(b, i, C.category)
     touches = mv(b, i, C.contact) != 0 and b[0].absent[i] == 0
-    if effect == A.poisontouch or effect == A.toxicchain:  # the attacker's
+    if effect == A.illusion:
+        drop_disguise(b, i, t)
+    elif effect == A.poisontouch or effect == A.toxicchain:  # the attacker's
         if has_ability(b, i, t, A.shielddust) or has_item(b, i, t, I.covertcloak) or (effect == A.poisontouch and not touches):
             return
         if roll(b, i, 10) < 3:
@@ -2158,10 +2178,11 @@ def newer_answer(b: Batch, i: int, u: int, t: int, effect: int, amount: int):
     elif effect == A.lingeringaroma or effect == A.mummy:
         old = b[0].ability[u, i] + 0
         if touches and hp(b, i, u) > 0 and old != effect and b[0].ability_table[old, AC.cantsuppress] == 0:
-            end_ability(b, i, u)
-            say(b, i, T.mummified, t, what=effect, by=u, value=old)
-            b[0].ability[u, i] = effect
-            b[0].ability_data[u, i] = 0
+            if not ability_shielded(b, i, u, t, effect):
+                leave_ability(b, i, u)
+                say(b, i, T.mummified, t, what=effect, by=u, value=old)
+                b[0].ability[u, i] = effect
+                b[0].ability_data[u, i] = 0
     elif effect == A.perishbody:
         if touches and not has(b, i, u, V.perishsong):
             say(b, i, T.ability, t, what=effect)
@@ -2570,7 +2591,10 @@ def main_effects(b: Batch, i: int, u: int, t: int, dealt: int, real: bool) -> wp
             did = combine(did, result)
         volatile = mv(b, i, C.main_volatile)
         if volatile != 0:
-            did = combine(did, add_volatile(b, i, t, volatile, u, effect))
+            added = add_volatile(b, i, t, volatile, u, effect)
+            did = combine(did, added)
+            if volatile == V.gastroacid and added == TRUE:
+                clear_gas(b, i, t)
             if volatile == V.magiccoat:
                 b[0].extra[t, V.magiccoat - CB, i] = mv(b, i, C.boosted)
         side = mv(b, i, C.side)

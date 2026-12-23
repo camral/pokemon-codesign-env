@@ -271,6 +271,62 @@ def forget_gains(b: Batch, i: int, s: int):
         b[0].gain[s, stat, i] = 0
 
 
+@wp.func
+def drop_disguise(b: Batch, i: int, s: int):
+    """The ``End`` of Illusion, which a Pokemon that is called back keeps"""
+    slot = active(b, i, s)
+    if b[0].disguise[s, slot, i] != 0 and b[0].called_back[s, i] == 0:
+        b[0].disguise[s, slot, i] = 0
+        say(b, i, T.replace, s, value=b[0].forme[s, i])
+        say(b, i, T.illusion_end, s)
+
+
+@wp.func
+def spread_gas(b: Batch, i: int, s: int):
+    """Neutralizing Gas enters: disguises and strong weathers end."""
+    say(b, i, T.ability, s, what=A.neutralizinggas)
+    b[0].ability_data[s, i] = 0
+    for t in range(2):
+        if b[0].in_play[t, i] == 0:
+            continue
+        if has_item(b, i, t, I.abilityshield):
+            say(b, i, T.block, t, what=I.abilityshield)
+            continue
+        drop_disguise(b, i, t)
+        ability = b[0].ability[t, i]
+        if ability == A.desolateland or ability == A.primordialsea or ability == A.deltastream:
+            end_ability(b, i, t)
+
+
+@wp.func(inline=False)
+def clear_gas(b: Batch, i: int, s: int):
+    """The ``End`` of Neutralizing Gas: the ability of the foe starts again. Apart from ``end_ability``, which starting an ability can reach."""
+    foe = 1 - s
+    if b[0].ability[s, i] != A.neutralizinggas or b[0].transformed[s, i] != 0 or (b[0].in_play[foe, i] != 0 and has_ability(b, i, foe, A.neutralizinggas)):
+        return
+    say(b, i, T.gas_end, s)
+    if b[0].ability_data[s, i] != 0:
+        return
+    b[0].ability_data[s, i] = 1
+    first_active(b, i)
+    ability = b[0].ability[foe, i] + 0
+    if b[0].in_play[foe, i] == 0 or b[0].ability_table[ability, AC.cantsuppress] != 0 or has_item(b, i, foe, I.abilityshield):
+        return
+    if ability == A.trace:  # finds nothing to copy yet
+        b[0].ability_data[foe, i] = int(not ignores_ability(b, i, foe))
+        return
+    begin_ability(b, i, foe)
+    if ability == A.gluttony:
+        b[0].ability_data[foe, i] = 0
+
+
+@wp.func
+def leave_ability(b: Batch, i: int, s: int):
+    """The ability's ``End``, whichever it is"""
+    end_ability(b, i, s)
+    clear_gas(b, i, s)
+
+
 @wp.func(inline=False)
 def end_ability(b: Batch, i: int, s: int):
     """The ability's ``End``"""
@@ -292,6 +348,8 @@ def end_ability(b: Batch, i: int, s: int):
         say(b, i, T.paradox_silent, s, what=ability)
     elif ability == A.slowstart and b[0].called_back[s, i] == 0:
         say(b, i, T.slow_silent, s)
+    elif ability == A.illusion:
+        drop_disguise(b, i, s)
     elif ability == A.flashfire:
         remove(b, i, s, V.flashfire)
     elif ability == A.supremeoverlord:
@@ -463,7 +521,10 @@ def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
                     say(b, i, T.active_move, source, what=FX.move + M.grudge, value=b[0].last_move[source, i])
         if has(b, i, s, V.skydrop) and has(b, i, s, V.twoturnmove):
             write(b, i, T.sky_drop_ends, 16 * (1 - s) + 8 + b[0].by[s, V.skydrop - CB, i], 0, -1, 0, 0)
-        end_ability(b, i, s)
+        if has_ability(b, i, s, A.illusion):
+            b[0].disguise[s, slot, i] = 0
+        leave_ability(b, i, s)
+        b[0].disguise[s, slot, i] = 0
         clear_volatile(b, i, s, False, False)
         b[0].fainted[s, slot, i] = 1
         b[0].in_play[s, i] = 0
@@ -1664,7 +1725,7 @@ def status_refused(b: Batch, i: int, s: int, new: int, source: int, effect: int)
             return NULL
         if (handler == V.electricterrain and new == SLP) or handler == V.mistyterrain:
             if on_terrain(b, i, s):
-                tells = effect == V.yawn
+                tells = effect == V.yawn or effect == A.synchronize
                 if is_move(effect) and not tells:
                     tells = wp.where(handler == V.mistyterrain, mv(b, i, C.main_status) != 0, mv(b, i, C.secondaries) == 0)
                 if tells:
@@ -1991,20 +2052,33 @@ def begin_ability(b: Batch, i: int, s: int):
 
 
 @wp.func(inline=False)
-def set_ability(b: Batch, i: int, s: int, ability: int, by: int, cause: int) -> bool:
+def ability_shielded(b: Batch, i: int, s: int, by: int, cause: int) -> bool:
+    """The ``SetAbility`` event: Ability Shield keeps the ability."""
+    if not has_item(b, i, s, I.abilityshield):
+        return False
+    if cause > 0 and cause < ITEM_BASE and cause != A.trace:
+        say(b, i, T.ability, by, what=cause)
+    say(b, i, T.block, s, what=I.abilityshield)
+    return True
+
+
+@wp.func(inline=False)
+def set_ability(b: Batch, i: int, s: int, ability: int, by: int, cause: int) -> int:
     """``setAbility`` with the checks of the ``SetAbility`` event, for a new ability other than Trace"""
     if hp(b, i, s) == 0:
-        return False
+        return FALSE
     if b[0].ability_table[ability, AC.cantsuppress] + b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] != 0:
-        return False
+        return FALSE
     if b[0].gen == 4 and held(b, i, s) == I.griseousorb and not ignores_item(b, i, s):
-        return False
-    end_ability(b, i, s)
+        return FALSE
+    if ability_shielded(b, i, s, by, cause):
+        return NULL
+    leave_ability(b, i, s)
     say(b, i, T.new_ability, s, what=ability, by=by, value=b[0].ability[s, i], cause=cause)
     b[0].ability[s, i] = ability
     b[0].ability_data[s, i] = 0
     begin_ability(b, i, s)
-    return True
+    return TRUE
 
 
 @wp.func(inline=False)
@@ -2026,6 +2100,9 @@ def start_ability(b: Batch, i: int, s: int):
     if b[0].ability[s, i] == A.trace:
         if not ignores_ability(b, i, s):
             b[0].ability_data[s, i] = int(not (hp(b, i, 1 - s) > 0 and b[0].ability[1 - s, i] == A.noability))
+            if has_item(b, i, s, I.abilityshield):
+                say(b, i, T.block, s, what=I.abilityshield)
+                b[0].ability_data[s, i] = 0
             trace(b, i, s)
     else:
         begin_ability(b, i, s)

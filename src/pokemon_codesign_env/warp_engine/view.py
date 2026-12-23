@@ -843,6 +843,12 @@ def ignored(kind: int) -> bool:
             or kind == T.pay_day or kind == T.perish_song)
 
 
+@wp.func
+def plain_ref(ref: int) -> int:
+    """Without the disguise of Illusion"""
+    return wp.where(ref < 0, ref, ref & 31)
+
+
 @wp.func(inline=False)
 def read(v: Views, b: Batch, i: int):
     """Follow the messages of the last step"""
@@ -851,9 +857,9 @@ def read(v: Views, b: Batch, i: int):
         kind = b[0].log[0, m, i]
         if ignored(kind):
             continue
-        who = b[0].log[1, m, i]
+        who = plain_ref(b[0].log[1, m, i])
         what = b[0].log[2, m, i]
-        other = b[0].log[3, m, i]
+        other = plain_ref(b[0].log[3, m, i])
         value = b[0].log[4, m, i]
         hp = b[0].log[5, m, i]
         ill = b[0].log[6, m, i]
@@ -953,8 +959,6 @@ def request(v: Views, b: Batch, i: int):
         read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].status[me, k, i])
         read_details(v, i, me, k, b[0].species[me, k, i])
         item = b[0].item[me, k, i]
-        if b[0].knocked_off[me, k, i] != 0:
-            item = 0
         v[0].item[me, k, i] = wp.where(item == 0, EMPTY, item)
         v[0].ability[me, k, i] = b[0].base_ability[me, k, i]
         species = b[0].species[me, k, i]

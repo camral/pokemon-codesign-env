@@ -41,7 +41,8 @@ TEXT = dict(
     swap_sides="|-swapsideconditions", quick_guarded="|-activate|{who}|Quick Guard", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}", side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
     spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}",
     weather_goes_on="|-weather|{what}|[upkeep]",
-    weather_end="|-weather|none", weather_refused="|-fail|{who}|{what}|[from] {sky}", weather_kept="|-ability|{who}|{what}|[from] {sky}|[fail]",
+    weather_end="|-weather|none", replace="|replace|{who}|{details}", illusion_end="|-end|{who}|Illusion", gas_end="|-end|{who}|ability: Neutralizing Gas",
+    weather_refused="|-fail|{who}|{what}|[from] {sky}", weather_kept="|-ability|{who}|{what}|[from] {sky}|[fail]",
     parched="|-fail|{who}|{what}{by_}", delta="|-fieldactivate|Delta Stream", pulse="|-activate|{who}|Orichalcum Pulse|[source]",
     paradox="|-start|{who}|{paradox}{best}", paradox_end="|-end|{who}|{by_name}", paradox_silent="|-end|{who}|{by_name}|[silent]",
     mimicry="|-start|{who}|typechange|{types}|[from] ability: Mimicry", mimicry_end="|-end|{who}|typechange|[silent]",
@@ -184,7 +185,12 @@ class _Fields(dict):
         return getattr(self, "get_" + key.strip("_"))()
 
     def _pokemon(self, ref: int) -> str:
-        return f"p{(ref >> 4) + 1}{'a' if ref & 8 else ''}: {self.script.names[ref >> 4][ref & 7]}"
+        side = ref >> 4 & 1
+        return f"p{side + 1}{'a' if ref & 8 else ''}: {self.script.names[side][self._seen(ref)]}"
+
+    def _seen(self, ref: int) -> int:
+        """The slot of the Pokemon that a player sees: Illusion adds 32 * (1 + slot)"""
+        return (ref >> 5) - 1 if ref >> 5 else ref & 7
 
     def _name(self, effect: int) -> str:
         return self.tables.effect_name(effect)[0]
@@ -247,7 +253,7 @@ class _Fields(dict):
         return f"|[of] {self._pokemon(self.b)}" if self.b >= 0 else ""
 
     def get_side(self):
-        return f"p{(self.a >> 4) + 1}: {self.script.players[self.a >> 4]}"
+        return f"p{(self.a >> 4 & 1) + 1}: {self.script.players[self.a >> 4 & 1]}"
 
     def get_winner(self):
         return self.script.players[self.number_]
@@ -263,7 +269,7 @@ class _Fields(dict):
         if self.health == 0:
             return "0 fnt"
         ill = _STATUS[self.ill]
-        return f"{self.health}/{self.script.max_hp[self.a >> 4][self.a & 7]}{' ' + ill if ill else ''}"
+        return f"{self.health}/{self.script.max_hp[self.a >> 4 & 1][self.a & 7]}{' ' + ill if ill else ''}"
 
     def get_future(self):
         return self.get_what() if self.effect == MOVE_EFFECT + M.doomdesire else self.get_full()
@@ -291,7 +297,7 @@ class _Fields(dict):
         return f"|[from] {'drain' if self.effect == DRAIN else self._full(self.effect)}{self.get_of()}"
 
     def get_name(self):
-        return self.script.names[self.b >> 4][self.b & 7]
+        return self.script.names[self.b >> 4 & 1][self.b & 7]
 
     def get_stat(self):
         return BOOSTS[self.effect]
@@ -342,7 +348,8 @@ class _Fields(dict):
         return self.script.species[self.number_]["name"]
 
     def get_details(self):
-        _, level, gender, _, shiny = map(int, self.script.facts[self.a >> 4, self.a & 7])
+        level = int(self.script.facts[self.a >> 4 & 1, self.a & 7][1])
+        _, _, gender, _, shiny = map(int, self.script.facts[self.a >> 4 & 1, self._seen(self.a)])
         return f"{self.get_species()}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}"
 
     def get_sky(self):

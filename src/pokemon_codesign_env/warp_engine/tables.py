@@ -93,7 +93,7 @@ COLUMN = {name: k for k, name in enumerate([*MOVE_COLUMNS, *ACTIVE_COLUMNS])}
 SECONDARY_CODE = ("triattack", "alluringvoice", "anchorshot", "burningjealousy", "direclaw", "eeriespell", "spiritshackle", "throatchop")
 
 # Abilities after Gen 4 that answer a hit (``newer_answer`` in hits.py)
-ANSWERS = ("cottondown", "cursedbody", "electromorphosis", "gooey", "innardsout", "ironbarbs", "justified", "lingeringaroma", "mummy", "perishbody",
+ANSWERS = ("cottondown", "cursedbody", "electromorphosis", "gooey", "illusion", "innardsout", "ironbarbs", "justified", "lingeringaroma", "mummy", "perishbody",
            "poisontouch", "rattled", "sandspit", "seedsower", "stamina", "steamengine", "tanglinghair", "thermalexchange", "toxicchain", "toxicdebris",
            "wanderingspirit", "watercompaction", "weakarmor", "windpower")
 

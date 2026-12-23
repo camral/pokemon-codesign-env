@@ -62,7 +62,8 @@ STATE = dict(
     times_attacked=(2, TEAM), ate_berry=(2, TEAM), raised_now=(2,), lowered_now=(2,), extra_type=(2,), weight=(2,), called_up=(2,),
     # Per side: how many have fainted in all, and whether one did this turn and in the last. ``last_success`` is the move that last worked this turn
     # Abilities that act once per battle and have done so (bits by Pokemon); what Opportunist will copy: 256 * its place + the stages
-    spent=(2, TEAM), gain=(2, 7),
+    # and the Pokemon that Illusion makes each one look like (1 + slot, 0 for none)
+    spent=(2, TEAM), gain=(2, 7), disguise=(2, TEAM),
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
@@ -195,6 +196,14 @@ def ref(b: Batch, i: int, s: int) -> int:
     return 16 * s + 8 * int(b[0].in_play[s, i] != 0) + active(b, i, s)
 
 
+@wp.func
+def seen_as(b: Batch, i: int, who: int) -> int:
+    """A ``ref`` for a message: with 32 * (1 + slot) of the Pokemon that Illusion shows instead"""
+    if who < 0:
+        return who
+    return who + 32 * b[0].disguise[who >> 4, who & 7, i]
+
+
 @wp.func(inline=False)
 def write(b: Batch, i: int, kind: int, who: int, what: int, other: int, value: int, cause: int):
     """``add``: record a message about the Pokemon ``who`` (a ``ref``), with its HP and status"""
@@ -208,9 +217,9 @@ def write(b: Batch, i: int, kind: int, who: int, what: int, other: int, value: i
         health = b[0].hp[who >> 4, who & 7, i]
         ill = b[0].status[who >> 4, who & 7, i]
     b[0].log[0, n, i] = kind
-    b[0].log[1, n, i] = who
+    b[0].log[1, n, i] = seen_as(b, i, who)
     b[0].log[2, n, i] = what
-    b[0].log[3, n, i] = other
+    b[0].log[3, n, i] = seen_as(b, i, other)
     b[0].log[4, n, i] = value
     b[0].log[5, n, i] = health
     b[0].log[6, n, i] = ill
@@ -335,13 +344,28 @@ def set_data(b: Batch, i: int, s: int, condition: int, value: int):
 
 
 @wp.func
+def gassed(b: Batch, i: int, s: int) -> bool:
+    """Whether Neutralizing Gas suppresses the ability of side ``s``"""
+    if b[0].ability[0, i] != A.neutralizinggas and b[0].ability[1, i] != A.neutralizinggas:
+        return False
+    shielded = held(b, i, s) == I.abilityshield and not has(b, i, s, V.embargo) and not has(b, i, 0, V.magicroom)
+    if shielded or b[0].ability[s, i] == A.neutralizinggas:
+        return False
+    foe = 1 - s
+    return (b[0].ability[foe, i] == A.neutralizinggas and b[0].in_play[foe, i] != 0 and not has(b, i, foe, V.gastroacid) and b[0].transformed[foe, i] == 0
+            and b[0].ability_data[foe, i] == 0)  # which is 1 while it ends
+
+
+@wp.func
 def ignores_ability(b: Batch, i: int, s: int) -> bool:
     """``ignoringAbility``"""
     if b[0].gen > 4 and b[0].in_play[s, i] == 0:
         return True
     if b[0].transformed[s, i] != 0 and b[0].ability_table[b[0].ability[s, i], AC.notransform] != 0:
         return True
-    return b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] == 0 and has(b, i, s, V.gastroacid)
+    if b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] != 0:
+        return False
+    return has(b, i, s, V.gastroacid) or gassed(b, i, s)
 
 
 @wp.func
@@ -349,7 +373,7 @@ def breaking(b: Batch, i: int, s: int) -> bool:
     """``suppressingAbility``: whether the move in use ignores the abilities of side ``s`` (Mold Breaker)"""
     if b[0].moving[i] == 0 or b[0].mv[C.ignore_ability, i] == 0:
         return False
-    return b[0].in_play[b[0].user[i], i] != 0 and (b[0].user[i] != s or b[0].gen < 8)
+    return b[0].in_play[b[0].user[i], i] != 0 and (b[0].user[i] != s or b[0].gen < 8) and not has_item(b, i, s, I.abilityshield)
 
 
 @wp.func

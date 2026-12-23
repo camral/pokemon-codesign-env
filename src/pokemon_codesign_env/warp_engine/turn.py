@@ -175,6 +175,8 @@ def lay_hazards(b: Batch, i: int, s: int):
         entry_hazard(b, i, s, hazard)
         if b[0].gen > 4:
             faint_messages(b, i, False, True)
+            if b[0].ended[i] != 0:
+                return
 
 
 @wp.func
@@ -205,9 +207,12 @@ def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
                     b[0].status_time[s, active(b, i, s), i] = 0
                 elif status(b, i, s) == SLP and b[0].gen == 5:
                     b[0].status_time[s, active(b, i, s), i] = b[0].sleep_time[s, active(b, i, s), i]
+                # A Pokemon dragged in after the battle has ended still does the first thing on its list
+                last = status(b, i, s) == TOX or (status(b, i, s) == SLP and b[0].gen == 5) or has(b, i, s, V.healingwish) or has(b, i, s, V.lunardance)
+                last = last or has(b, i, s, V.spikes) or has(b, i, s, V.toxicspikes) or has(b, i, s, V.stealthrock) or has(b, i, s, V.stickyweb)
                 heal_wishes(b, i, s)
                 lay_hazards(b, i, s)
-                if b[0].ended[i] != 0:
+                if b[0].ended[i] != 0 and last:
                     return
             ability = abilities[s]
             if entered and hp(b, i, s) > 0 and entry_priority(b, ON, ability) == priority and b[0].ability[s, i] == ability:
@@ -215,6 +220,8 @@ def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
                     if (ability == A.airlock or ability == A.cloudnine) and not ignores_ability(b, i, s):
                         say(b, i, T.ability, s, what=ability)
                     start_ability(b, i, s)
+                    if ability == A.neutralizinggas and not ignores_ability(b, i, s):
+                        spread_gas(b, i, s)
                     if ability == A.imposter and not ignores_ability(b, i, s):
                         transform(b, i, s, 1 - s, ability)
                     faint_messages(b, i, False, True)
@@ -262,6 +269,21 @@ def run_switch(b: Batch, i: int, s: int):
         drop(b, i, 1 - s, V.substitutebroken)
 
 
+@wp.func
+def put_on_disguise(b: Batch, i: int, s: int) -> int:
+    """Illusion takes the looks of the last healthy Pokemon on the bench. The species that the players see"""
+    slot = active(b, i, s)
+    if has_ability(b, i, s, A.illusion):
+        b[0].disguise[s, slot, i] = 0
+        for position in range(1, b[0].size[s, i]):
+            other = b[0].order[s, position, i]
+            if b[0].fainted[s, other, i] == 0:
+                b[0].disguise[s, slot, i] = 1 + other
+    if b[0].disguise[s, slot, i] != 0:
+        slot = b[0].disguise[s, slot, i] - 1
+    return b[0].species[s, slot, i]
+
+
 @wp.func(inline=False)
 def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool:
     """``switchIn``: False if Pursuit felled the Pokemon that was leaving. ``move`` is the row of the move that switches, or -1."""
@@ -283,7 +305,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
             clear_status(b, i, s)
         elif has_ability(b, i, s, A.regenerator):
             b[0].hp[s, old, i] = wp.min(hp(b, i, s) + max_hp(b, i, s) // 3, max_hp(b, i, s))
-        end_ability(b, i, s)
+        leave_ability(b, i, s)
         cancel_actions(b, i, s, old)
         if move >= 0 and b[0].gen == 4:
             last = b[0].last_move[s, i] + 0
@@ -321,7 +343,8 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
             swap_power_trick(b, i, s)
         if has(b, i, s, V.gastroacid) and b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] != 0:
             drop(b, i, s, V.gastroacid)
-    say(b, i, wp.where(drag, T.drag, T.switch), s, value=b[0].species[s, slot, i], cause=wp.where(move >= 0, FX.move + move, 0))
+    seen = put_on_disguise(b, i, s)
+    say(b, i, wp.where(drag, T.drag, T.switch), s, value=seen, cause=wp.where(move >= 0, FX.move + move, 0))
     if drag and b[0].gen > 4:
         run_switch_modern(b, i, s == 0, s == 1)
         return True
@@ -889,7 +912,7 @@ def end_turn(b: Batch, i: int):
             if row >= 0 and row == b[0].last_move[s, i]:
                 if b[0].move[row, C.cantusetwice] != 0:
                     b[0].slot_disabled[s, k, i] = 1
-        if b[0].gen > 6 and not fainted(b, i, s):  # from Gen 7 both players see the types of every Pokemon
+        if b[0].gen > 6 and not fainted(b, i, s) and b[0].disguise[s, active(b, i, s), i] == 0:  # from Gen 7 both players see the types of every Pokemon
             one = type_of(b, i, s, 0)
             two = type_of(b, i, s, 1)
             if one != b[0].seen_types[s, 0, i] or two != b[0].seen_types[s, 1, i]:
@@ -1319,6 +1342,7 @@ def start_battle(b: Batch, i: int):
             b[0].kept_item[s, slot, i] = 0
             b[0].times_attacked[s, slot, i] = 0
             b[0].ate_berry[s, slot, i] = 0
+            b[0].disguise[s, slot, i] = 0
             b[0].order[s, slot, i] = slot
             for k in range(MOVES):
                 row = b[0].start_moves[s, slot, k, i]
@@ -1388,7 +1412,8 @@ def start_battle(b: Batch, i: int):
         for k in range(MOVES):
             b[0].slot_used[s, k, i] = 0
             b[0].slot_disabled[s, k, i] = 0
-        say(b, i, T.switch, s, value=b[0].species[s, 0, i])
+        seen = put_on_disguise(b, i, s)
+        say(b, i, T.switch, s, value=seen)
         b[0].speed[s, i] = action_speed(b, i, s)
         speed = action_speed(b, i, s)
         insert_action(b, i, Action(RUN_SWITCH, 0, speed, s, 0, 0))

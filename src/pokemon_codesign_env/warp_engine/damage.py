@@ -93,7 +93,7 @@ def out_of_reach(b: Batch, i: int, u: int, t: int) -> bool:
     if no_guard(b, i, u, t) or locked_on(b, i, u, t):
         return False
     row = mv(b, i, C.row)
-    if b[0].absent[i] == 0 and has(b, i, u, V.skydrop) and u != t:
+    if b[0].absent[i] == 0 and has(b, i, u, V.skydrop) and u != t and b[0].by[u, V.skydrop - CB, i] == active(b, i, t):
         return False
     if has(b, i, t, V.fly) or has(b, i, t, V.bounce) or sky_dropped(b, i, t):
         return not (row == M.gust or row == M.twister or row == M.skyuppercut or row == M.thunder or row == M.hurricane

@@ -904,7 +904,7 @@ def hit_steps_modern(b: Batch, i: int, u: int, t: int) -> int:
         return FALSE
     if b[0].gen > 6 and mv(b, i, C.boosted) != 0 and t != u and has_type(b, i, t, b[0].dark) and has_ability(b, i, u, A.prankster):
         inflicts = mv(b, i, C.main_status)
-        if inflicts == 0 or not type_shields(b, i, t, CB + inflicts - 1):
+        if inflicts == 0 or b[0].disguise[t, active(b, i, t), i] != 0 or not type_shields(b, i, t, CB + inflicts - 1):
             hint(b, i, HINT.prankster, 0)
         say(b, i, T.immune, t)
         return FALSE

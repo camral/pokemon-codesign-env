@@ -536,6 +536,12 @@ POOLS = {
                                          "weatherball hydrosteam solarbeam solarblade electroshot thunder hurricane growth moonlight morningsun surf flamethrower "
                                          "icebeam thunderbolt rockslide freezedry stompingtantrum gastroacid skillswap simplebeam worryseed uturn batonpass transform "
                                          "swordsdance agility wonderroom futuresight explosion powder electrodrift stealthrock"),
+    "newer gas and illusion": dict(species="weezing zoroark ditto tyranitar gyarados dragonite snorlax charizard",
+                             ability="neutralizinggas illusion illusion desolateland intimidate slowstart gluttony trace airlock deltastream drought imposter download "
+                                     "levitate regenerator unburden flashfire mummy wanderingspirit lingeringaroma moldbreaker prankster soulheart quarkdrive innardsout",
+                             item="abilityshield leftovers sitrusberry choicescarf rockyhelmet lifeorb",
+                             move="gastroacid worryseed simplebeam roleplay skillswap entrainment uturn batonpass roar partingshot coreenforcer transform "
+                                  "doodle healbell soak conversion thunderwave toxic tackle surf explosion futuresight fakeout wish magicroom embargo dragontail"),
     "newer effects": dict(move="alluringvoice burningjealousy direclaw anchorshot spiritshackle eeriespell clearsmog fellstinger steelbeam mindblown "
                                "firstimpression clangoroussoul filletaway upperhand thunderclap axekick supercellslam bloodmoon gigatonhammer psychicnoise "
                                "recover swordsdance quickattack protect uturn dragondarts populationbomb"),
@@ -556,8 +562,9 @@ NEWER = dict(species="", ability="""
     purifyingsalt rattled receiver regenerator ripen sandspit screencleaner seedsower soulheart stamina steamengine supersweetsyrup supremeoverlord
     sweetveil swordofruin symbiosis tabletsofruin tanglinghair thermalexchange toxicchain toxicdebris unnerve vesselofruin wanderingspirit
     watercompaction weakarmor wimpout windpower windrider
+    illusion neutralizinggas
     deltastream desolateland electricsurge grassysurge hadronengine mimicry mistysurge orichalcumpulse primordialsea protosynthesis psychicsurge quarkdrive
-""", item="terrainextender heavydutyboots", move="""
+""", item="abilityshield terrainextender heavydutyboots", move="""
     accelerock acidspray acrobatics afteryou alluringvoice anchorshot appleacid aquacutter aquastep armorcannon aromaticmist astralbarrage aurawheel
     axekick babydolleyes barbbarrage behemothbash behemothblade bitterblade bittermalice bleakwindstorm bloodmoon blueflare bodypress boltbeak
     boltstrike boomburst branchpoke breakingswipe brutalswing bulldoze burningjealousy celebrate chillingwater chipaway chloroblast circlethrow

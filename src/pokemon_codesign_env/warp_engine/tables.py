@@ -9,6 +9,7 @@ Every effect has one id in a single range: abilities, items, conditions (statuse
                                 effect]`` is the row in ``spec`` with that callback's order, priority and subOrder, 0 if there is none.
 """
 
+import functools
 import json
 from pathlib import Path
 
@@ -23,7 +24,11 @@ GENDERS = {"N": 0, "M": 1, "F": 2}  # an unset one is drawn when a battle starts
 MAX_SECONDARIES = 3  # King's Rock and Fling can add one to a move's own two
 
 # Conditions in kernel order. The statuses come first, in the order of STATUS.
-VOLATILES = ("aquaring", "attract", "beatup", "bide", "bounce", "charge", "choicelock", "confusion", "counter", "curse", "defensecurl",
+VOLATILES = ("allyswitch", "aquaring", "attract", "autotomize", "banefulbunker", "beakblast", "beatup", "bide", "bounce", "burningbulwark",
+             "cantusetwice", "chillyreception", "dragoncheer", "electrify", "electroshot", "freezeshock", "geomancy", "glaiverush", "iceburn",
+             "kingsshield", "laserfocus", "meteorbeam", "noretreat", "obstruct", "octolock", "phantomforce", "saltcure", "shelltrap", "silktrap",
+             "skydrop", "smackdown", "solarblade", "sparklingaria", "spikyshield", "syrupbomb", "tarshot", "telekinesis", "throatchop", "toxic",
+             "charge", "choicelock", "confusion", "counter", "curse", "defensecurl",
              "destinybond", "dig", "disable", "dive", "embargo",
              "encore", "endure", "flashfire", "flinch", "fling", "fly", "focusenergy", "focuspunch", "focussash", "foresight", "furycutter",
              "gastroacid", "grudge", "healblock", "iceball",
@@ -34,13 +39,17 @@ VOLATILES = ("aquaring", "attract", "beatup", "bide", "bounce", "charge", "choic
              "shadowforce", "skullbash", "skyattack", "snatch", "solarbeam", "stall", "stockpile", "substitute", "substitutebroken", "taunt",
              "torment", "trapped", "trapper", "truant",
              "twoturnmove", "unburden", "uproar", "watersport", "yawn")
-SIDE_CONDITIONS = ("lightscreen", "luckychant", "mist", "reflect", "safeguard", "spikes", "stealthrock", "tailwind", "toxicspikes")
+SIDE_CONDITIONS = ("auroraveil", "craftyshield", "lightscreen", "luckychant", "matblock", "mist", "quickguard", "reflect", "safeguard", "spikes",
+                   "stealthrock", "stickyweb", "tailwind", "toxicspikes", "wideguard")
 SLOT_CONDITIONS = ("futuremove", "healingwish", "lunardance", "wish")
-FIELD_CONDITIONS = ("gravity", "trickroom")
-WEATHERS = ("raindance", "sunnyday", "sandstorm", "hail", "snowscape")
+FIELD_CONDITIONS = ("echoedvoice", "fairylock", "gravity", "iondeluge", "magicroom", "mudsportfield", "trickroom", "watersportfield",
+                    "wonderroom")
+SPORTS = ("mudsport", "watersport")  # volatiles that became conditions of the field in Gen 6, named so here
+TERRAINS = ("electricterrain", "grassyterrain", "mistyterrain", "psychicterrain")
+WEATHERS = ("raindance", "sunnyday", "sandstorm", "hail", "snowscape", "primordialsea", "desolateland", "deltastream")
 LISTED = {*VOLATILES, *SIDE_CONDITIONS, *FIELD_CONDITIONS}
 OWN_NAMES = dict(raindance="RainDance", sunnyday="SunnyDay", confusion="confusion")  # the others are named as their moves
-CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, *SLOT_CONDITIONS, *FIELD_CONDITIONS, *WEATHERS)
+CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, *SLOT_CONDITIONS, *FIELD_CONDITIONS, *TERRAINS, *WEATHERS)
 
 PREFIX_NAMES = ("", "Ally", "Any", "Foe", "Source", "Side", "Field")
 PREFIXES = len(PREFIX_NAMES)
@@ -70,14 +79,17 @@ MOVE_COLUMNS = ["row", "power", "accuracy", "priority", "type", "category", "bas
                 "max_hits", "multiaccuracy", "drain_num", "drain_den",
                 "recoil_num", "recoil_den", "heal_num", "heal_den", "selfdestruct", "ohko", "fixed_damage", "struggle", "crash", "breaks_protect",
                 "will_crit", "ignore_defense", "ignore_evasion", "attack_stat", "defense_stat", "foe_attacks", "power_hook", "thaws_target",
-                "ignores_ability", "own_recoil", "steals_boosts", "calls", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
-                "weather", "field", "side", "slot",
+                "ignores_ability", "newer", "own_recoil", "steals_boosts", "calls", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
+                "weather", "field", "side", "slot", "wide",
                 "force_switch", "self_switch", "sleep_usable", "number", *FLAGS, "secondaries", *(f"chance_{k}" for k in range(MAX_SECONDARIES)),
                 *(f"{part}_{name}" for part in ("main", *(f"sec{k}" for k in range(MAX_SECONDARIES))) for name in _EFFECT)]
 # What a move gathers while it is used
 ACTIVE_COLUMNS = ["hit", "total_damage", "crit", "type_mod", "ignore_ability", "bounced", "caller", "infiltrates", "self_dropped", "allies", "item",
                   "cents", "skips_hit", "crashing", "whole", "typed_by"]
 COLUMN = {name: k for k, name in enumerate([*MOVE_COLUMNS, *ACTIVE_COLUMNS])}
+
+# Moves with a secondary effect that is code
+SECONDARY_CODE = ("triattack", "alluringvoice", "anchorshot", "burningjealousy", "direclaw", "eeriespell", "spiritshackle", "throatchop")
 
 _KNOWN = {"num", "name", "handlers", "hooks", "basePower", "accuracy", "priority", "type", "category", "pp", "noPPBoosts", "critRatio", "target",
           "flags", "ignoreImmunity", "multihit", "drain", "recoil",
@@ -91,6 +103,11 @@ _KNOWN = {"num", "name", "handlers", "hooks", "basePower", "accuracy", "priority
 
 def _load(gen: int) -> dict:
     return json.loads((DATA / f"gen{gen}.json").read_text())
+
+
+@functools.cache
+def _load_moves(gen: int) -> dict:
+    return _load(gen)["moves"]
 
 
 GENERATIONS = (4, 5, 6, 7, 8, 9)
@@ -139,8 +156,10 @@ class Tables:
 
     def __init__(self, gen: int):
         data = _load(gen)
+        if gen > 5:
+            data = data | dict(conditions={name + "field" * (name in SPORTS): entry for name, entry in data["conditions"].items()})
         self.gen, self.species, self.natures, self.abilities, self.items = gen, data["species"], data["natures"], data["abilities"], data["items"]
-        self.random = data["random"]  # what the generator of random teams needs
+        self.conditions, self.random = {*data["conditions"]}, data["random"]  # what the generator of random teams needs
         self.type_id = {name: k for k, name in enumerate(data["types"])}
         self.move_names = {name: move["name"] for name, move in data["moves"].items()}
         self.no_type = len(self.type_id)
@@ -197,7 +216,7 @@ class Tables:
         groups = [("ability", ABILITY_IDS, data["abilities"], 7), ("item", ITEM_IDS, data["items"], 8),
                   ("condition", CONDITION_IDS, data["conditions"], 2)]
         places = ((STATUS, ("status", 0)), (VOLATILES, ("volatile", 2)), (SIDE_CONDITIONS, ("side", 4)), (SLOT_CONDITIONS, ("slot", 3)),
-                  (FIELD_CONDITIONS, ("field", 2)), (WEATHERS, ("field", 5)))
+                  (FIELD_CONDITIONS, ("field", 2)), (TERRAINS + WEATHERS, ("field", 5)))
         for kind, ids, entries, default in groups:
             for name, effect in ids.items():
                 for hook, (order, priority, sub) in entries.get(name, {"hooks": {}})["hooks"].items():
@@ -209,6 +228,9 @@ class Tables:
                         group, default = next(value for names, value in places if name in names)
                     self.hook[callback, effect] = len(spec)
                     spec.append((order or LAST, priority, sub or (9 if name == "stall" and kind == "ability" else default)))
+                    if name in FIELD_CONDITIONS + TERRAINS and kind == "condition":
+                        # Showdown takes these for conditions of a Pokemon until one of their handlers has run, and only then for the field's
+                        spec[-1:] = [(order or LAST, priority, sub or 2), (order or LAST, priority, sub or 5)]
                     self.kinds[callback] |= KIND.get(group, 0)
                     if kind == "condition" and name in LISTED:
                         lists[callback].append(effect)
@@ -221,7 +243,7 @@ class Tables:
                 order, priority, sub, acts = entries.get(name, {}).get("residual", (0, 0, 0, 0))
                 default = {"ability": 7, "item": 8}.get(kind) or (
                     2 * (name in VOLATILES) + 4 * (name in SIDE_CONDITIONS) + 3 * (name in SLOT_CONDITIONS) + 5 * (name in FIELD_CONDITIONS
-                            + WEATHERS))
+                            + TERRAINS + WEATHERS))
                 self.residual[effect] = order or LAST, priority, sub or default, acts
         # The volatiles, side and field conditions with each callback, so that an event looks only at those
         self.listed = np.zeros((len(lists), max(map(len, lists)) + 1), np.int32)
@@ -241,7 +263,7 @@ class Tables:
         self.item = np.zeros((CONDITION_BASE, len(ITEM_COLUMNS)), np.int32)
         none = self.no_type
         self.item[:, [ITEM_COLUMNS.index(column) for column in ("plate", "gift_type", "boosts_type",
-                                                                "resists")]] = none  # also for no item and for abilities
+                                                                "resists", "memory", "drive")]] = none  # also for no item and for abilities
         for name, k in ITEM_IDS.items():
             if name not in self.items:
                 continue
@@ -255,7 +277,8 @@ class Tables:
                                or item["plate"], none),
                        resists=self.type_id.get(RESISTS.get(name), none), heals=self._heals(name), dislikes=STATS.index(DISLIKES[name]) + 1 if name in DISLIKES else 0,
                        pinch=STATS.index(PINCH[name]) + 1 if name in PINCH else 0, cures=CURES.get(name,
-                               0), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"])
+                               0), memory=self.type_id.get(item["name"].removesuffix(" Memory"), none) if name.endswith("memory") else none,
+                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"])
             self.item[k] = [int(row[column]) for column in ITEM_COLUMNS]
 
     def _heals(self, name: str) -> int:
@@ -270,15 +293,14 @@ class Tables:
                     category=CATEGORIES[move["category"]], crit_ratio=move["critRatio"], base_pp=move["pp"],
                     pp=move["pp"] if move.get("noPPBoosts") or name == "trumpcard" else move["pp"] * 8 // 5,
                     target=TARGETS.index(_TARGET[move["target"]]) if _TARGET[move["target"]] in TARGETS else -1,
-                    ignores_immunity=move.get("ignoreImmunity", move["category"] == "Status"),
+                    ignores_immunity=bool(move.get("ignoreImmunity", move["category"] == "Status")),
                     min_hits=hits[0] if isinstance(hits, list) else hits, max_hits=hits[1] if isinstance(hits,
                             list) else hits, multiaccuracy=move.get("multiaccuracy", False),
                     selfdestruct={"always": 1, "ifHit": 2}.get(move.get("selfdestruct"), 0), ohko={None: 0, True: 1, "Ice": 2}[move.get("ohko")],
                     fixed_damage=-1 if move.get("damage") == "level" else move.get("damage", 0),
                     struggle=move.get("struggleRecoil", False), crash=move.get("hasCrashDamage", False), breaks_protect=move.get("breaksProtect",
                             False),
-                    weather=CONDITION_IDS.get(move.get("weather", "").lower(), 0), field=CONDITION_IDS.get(move.get("pseudoWeather"),
-                            0), side=CONDITION_IDS.get(move.get("sideCondition"), 0),
+                    wide=move["target"] in ("allAdjacent", "allAdjacentFoes"), weather=CONDITION_IDS.get(move.get("weather", "").lower(), 0), field=CONDITION_IDS.get(move.get("pseudoWeather", "") + "field" * (name in SPORTS and self.gen > 5), 0), side=CONDITION_IDS.get(move.get("sideCondition"), 0),
                     slot=CONDITION_IDS.get(move.get("slotCondition", "").lower().replace(" ", ""), 0), force_switch=move.get("forceSwitch",
                             False), self_switch="selfSwitch" in move,
                     sleep_usable=move.get("sleepUsable", False), number=move["num"], **{flag: flag in flags for flag in FLAGS})
@@ -287,7 +309,7 @@ class Tables:
                     # The stat a move uses in place of its category's, plus 1
                     attack_stat=_stat(move.get("overrideOffensiveStat")), defense_stat=_stat(move.get("overrideDefensiveStat")),
                     power_hook="onBasePower" in move["hooks"], thaws_target=move.get("thawsTarget", False),
-                    ignores_ability=move.get("ignoreAbility", False), steals_boosts=move.get("stealsBoosts", False), calls=move.get("callsMove", False),
+                    ignores_ability=move.get("ignoreAbility", False), newer="basePowerCallback" in move["handlers"] and name not in _load_moves(4), steals_boosts=move.get("stealsBoosts", False), calls=move.get("callsMove", False),
                     own_recoil="mindBlownRecoil" in move or 2 * ("chloroblastRecoil" in move), terrain=CONDITION_IDS.get(move.get("terrain"), 0),
                     self_chance=(move.get("self") or {}).get("chance", 100),
                     **{f"after_{stat}": move.get("selfBoost", {}).get("boosts", {}).get(stat, 0) for stat in BOOSTS})
@@ -311,7 +333,7 @@ class Tables:
         for stat in BOOSTS:
             row[f"{part}_boost_{stat}"], row[f"{part}_self_{stat}"] = effect.get("boosts", {}).get(stat, 0), own.get("boosts", {}).get(stat, 0)
         row[f"{part}_self_volatile"] = CONDITION_IDS.get(own.get("volatileStatus"), 0)
-        row[f"{part}_onhit"] = part != "main" and name == "triattack"
+        row[f"{part}_onhit"] = part != "main" and name in SECONDARY_CODE
 
     @staticmethod
     def hidden_power(ivs: dict) -> tuple[str, int]:
@@ -334,7 +356,7 @@ HIDDEN_TYPES = ("Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost"
                 "Dragon", "Dark")
 ITEM_COLUMNS = ("berry", "choice", "plate", "ignores_klutz", "gift_power", "gift_type", "fling_power", "fling_status", "fling_volatile",
                 "boosts_type", "resists", "heals", "dislikes", "pinch",
-                "cures", "eaten", "halves_speed", "keeper")
+                "cures", "eaten", "halves_speed", "keeper", "memory", "drive")
 # Items whose Showdown callbacks differ only in a type, a stat or an amount. Plates name their type themselves.
 BOOSTS_TYPE = dict(oddincense="Psychic", rockincense="Rock", roseincense="Grass", seaincense="Water", waveincense="Water", blackbelt="Fighting",
                    blackglasses="Dark", charcoal="Fire", dragonfang="Dragon",
@@ -345,6 +367,7 @@ RESISTS = dict(babiriberry="Steel", chartiberry="Rock", chilanberry="Normal", ch
                habanberry="Dragon", kasibberry="Ghost", kebiaberry="Poison",
                occaberry="Fire", passhoberry="Water", payapaberry="Psychic", rindoberry="Grass", shucaberry="Ground", tangaberry="Bug",
                wacanberry="Electric", yacheberry="Ice", roseliberry="Fairy")
+DRIVES = dict(burndrive="Fire", chilldrive="Ice", dousedrive="Water", shockdrive="Electric")
 DISLIKES = dict(aguavberry="spd", figyberry="atk", iapapaberry="def", magoberry="spe", wikiberry="spa")
 PINCH = dict(liechiberry="atk", ganlonberry="def", petayaberry="spa", apicotberry="spd", salacberry="spe")
 CURES = dict(aspearberry=1 << 6, cheriberry=1 << 4, chestoberry=1 << 5, pechaberry=1 << 2 | 1 << 3, rawstberry=1 << 1)  # bits by STATUS

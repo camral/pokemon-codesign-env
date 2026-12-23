@@ -94,7 +94,10 @@ def entry_hazard(b: Batch, i: int, s: int, hazard: int):
     if not grounded(b, i, s, False):
         return
     layers = data(b, i, s, hazard)
-    if hazard == V.spikes:
+    if hazard == V.stickyweb:
+        say(b, i, T.active, s, what=FX.move + M.stickyweb)
+        boost_one(b, i, s, SPE, -1, 1 - s, FX.move + M.stickyweb)
+    elif hazard == V.spikes:
         damage(b, i, s, wp.where(layers == 1, 3, wp.where(layers == 2, 4, 6)) * full // 24, -1, hazard, False)
     elif has_type(b, i, s, b[0].poison):
         drop(b, i, s, V.toxicspikes)
@@ -154,11 +157,11 @@ def sort_entry(b: Batch, i: int, s: int):
 def lay_hazards(b: Batch, i: int, s: int):
     """Hazards in the order they were laid"""
     done = int(0)
-    for turn in range(3):
+    for turn in range(4):
         hazard = int(0)
         oldest = int(1 << 30)
-        for k in range(3):
-            c = wp.where(k == 0, V.spikes, wp.where(k == 1, V.stealthrock, V.toxicspikes))
+        for k in range(4):
+            c = wp.where(k == 0, V.spikes, wp.where(k == 1, V.stealthrock, wp.where(k == 2, V.toxicspikes, V.stickyweb)))
             since = b[0].on[s, c - CB, i]
             if since > done and since < oldest:
                 oldest = since
@@ -197,6 +200,8 @@ def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
             if entered and priority == 0:
                 if status(b, i, s) == TOX:
                     b[0].status_time[s, active(b, i, s), i] = 0
+                elif status(b, i, s) == SLP and b[0].gen == 5:
+                    b[0].status_time[s, active(b, i, s), i] = b[0].sleep_time[s, active(b, i, s), i]
                 heal_wishes(b, i, s)
                 lay_hazards(b, i, s)
                 if b[0].ended[i] != 0:
@@ -456,6 +461,12 @@ def expire(b: Batch, i: int, s: int, effect: int):
     if is_weather(effect):
         clear_weather(b, i)
         return
+    if is_terrain(effect):
+        clear_terrain(b, i)
+        return
+    if effect == V.magicroom:
+        end_magic_room(b, i)
+        return
     if effect == V.futuremove:
         future_hit(b, i, s)
         return
@@ -500,6 +511,20 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
         damage(b, i, s, wp.max(full // 16, 1) * b[0].status_time[s, slot, i], -1, effect, False)
     elif effect == V.aquaring or effect == V.ingrain:
         heal_plain(b, i, s, full // 16, effect)
+    elif effect == V.saltcure:
+        soft = has_type(b, i, s, b[0].water) or has_type(b, i, s, b[0].steel)
+        damage(b, i, s, full // wp.where(soft, 4, 8), -1, effect, False)
+    elif effect == V.syrupbomb:
+        boost_one(b, i, s, SPE, -1, foe, effect)
+    elif effect == V.octolock:
+        if active(b, i, foe) != b[0].by[s, effect - CB, i] or b[0].in_play[foe, i] == 0 or hp(b, i, foe) == 0 or b[0].active_turns[foe, i] == 0:
+            drop(b, i, s, effect)
+            say(b, i, T.octolock_end, s)
+        else:
+            change = Stages()
+            change[DEF] = -1
+            change[SPD] = -1
+            boost(b, i, s, change, foe, FX.move + M.octolock, False)
     elif effect == V.curse or effect == V.nightmare:
         damage(b, i, s, full // 4, -1, effect, False)
     elif effect == V.leechseed:
@@ -597,12 +622,18 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
 def residual(b: Batch, i: int):
     """The ``Residual`` field event"""
     b[0].late_length[i] = 0
-    add_late_conditions(b, i, 0, V.gravity - CB, 2, 0)
+    add_late_conditions(b, i, 0, FIRST_FIELD - CB, FIELD_COUNT, 0)
     if b[0].weather[i] != 0:
         add_late(b, i, b[0].weather[i], 0, 0, b[0].on[0, b[0].weather[i] - CB, i])
+    terrain = b[0].terrain[i] + 0
+    if terrain != 0:
+        n = b[0].late_length[i] + 0
+        add_late(b, i, terrain, 0, 0, b[0].on[0, terrain - CB, i])
+        b[0].late[1, n, i] = 27  # the terrain's own turn count, whatever Grassy Terrain does before
+        b[0].late[4, n, i] = 7
     for s in range(2):
         speed = b[0].speed[s, i] + 0
-        add_late_conditions(b, i, s, V.lightscreen - CB, V.toxicspikes - V.lightscreen + 1, 0)
+        add_late_conditions(b, i, s, FIRST_SIDE - CB, SIDE_COUNT, 0)
         if status(b, i, s) != 0 and b[0].residual[CB + status(b, i, s) - 1, 3] != 0:
             add_late(b, i, CB + status(b, i, s) - 1, s, speed, 0)
         add_late_conditions(b, i, s, FIRST_VOLATILE, VOLATILE_COUNT, speed)
@@ -611,13 +642,20 @@ def residual(b: Batch, i: int):
         if b[0].residual[held(b, i, s), 3] != 0:
             add_late(b, i, held(b, i, s), s, speed, b[0].item_order[s, i])
         add_late_conditions(b, i, s, V.futuremove - CB, 4, speed)
+        if terrain == V.grassyterrain:
+            add_late(b, i, terrain, s, speed, -b[0].on[0, terrain - CB, i])
     sort_late(b, i)
     for k in range(b[0].late_length[i]):
         effect = b[0].late[0, k, i]
         s = b[0].late[5, k, i]
         since = b[0].late[6, k, i]
         c = effect - CB
-        if effect >= CB:
+        if since < 0:
+            if b[0].on[0, c, i] != -since or fainted(b, i, s):
+                continue
+            if on_terrain(b, i, s):
+                heal_plain(b, i, s, max_hp(b, i, s) // 16, effect)
+        elif effect >= CB:
             volatile = c >= FIRST_VOLATILE and c < FIRST_VOLATILE + VOLATILE_COUNT
             if (volatile or c < FIRST_VOLATILE) and fainted(b, i, s):
                 continue
@@ -636,7 +674,7 @@ def residual(b: Batch, i: int):
                         if b[0].ended[i] != 0:
                             return
                         continue
-            if b[0].residual[effect, 3] != 0:
+            if b[0].residual[effect, 3] != 0 and not is_terrain(effect):
                 residual_condition(b, i, s, effect)
         else:
             if fainted(b, i, s):
@@ -699,6 +737,8 @@ def disable_moves(b: Batch, i: int, s: int):
                     off = b[0].move[row, C.gravity] != 0
                 elif effect == V.healblock:
                     off = b[0].move[row, C.heal] != 0
+                elif effect == V.throatchop:
+                    off = b[0].move[row, C.sound] != 0
                 elif effect == V.taunt:
                     off = b[0].move[row, C.category] == 2
                 elif effect == V.torment:
@@ -734,7 +774,10 @@ def trap_check(b: Batch, i: int, s: int):
             elif effect == A.shadowtag:
                 if not has_ability(b, i, s, A.shadowtag):
                     by = 2
-            elif effect == V.partiallytrapped:
+            elif effect == V.skydrop:
+                if b[0].by[holder_of(h, k), V.skydrop - CB, i] == active(b, i, s) and holder_of(h, k) != s:
+                    caught = 1
+            elif effect == V.partiallytrapped or effect == V.octolock:
                 if active(b, i, foe) == b[0].by[s, effect - CB, i] and b[0].in_play[foe, i] != 0:
                     by = 1
             else:  # Ingrain, Mean Look
@@ -762,7 +805,14 @@ def end_turn(b: Batch, i: int):
         b[0].used_item[s, i] = 0
         if b[0].turn[i] != 1:
             b[0].hurt_this_turn[s, i] = 0
+            b[0].raised_now[s, i] = 0
+            b[0].lowered_now[s, i] = 0
         disable_moves(b, i, s)
+        for k in range(MOVES):
+            row = b[0].slot_move[s, k, i]
+            if row >= 0 and row == b[0].last_move[s, i]:
+                if b[0].move[row, C.cantusetwice] != 0:
+                    b[0].slot_disabled[s, k, i] = 1
         if b[0].gen > 6 and not fainted(b, i, s):  # from Gen 7 both players see the types of every Pokemon
             one = type_of(b, i, s, 0)
             two = type_of(b, i, s, 1)
@@ -779,6 +829,10 @@ def end_turn(b: Batch, i: int):
         trap_check(b, i, s)
         if not fainted(b, i, s):
             b[0].active_turns[s, i] = b[0].active_turns[s, i] + 1
+    b[0].last_success[i] = -1
+    for s in range(2):
+        b[0].fainted_before[s, i] = b[0].fainted_now[s, i]
+        b[0].fainted_now[s, i] = 0
     left = MAX_TURNS - b[0].turn[i]
     if left < 0:
         b[0].ended[i] = 1
@@ -824,11 +878,15 @@ def sort_queue(b: Batch, i: int, first: int):
 
 
 @wp.func
-def move_priority(b: Batch, row: int) -> int:
-    """In tenths"""
+def move_priority(b: Batch, i: int, s: int, row: int) -> int:
+    """The ``ModifyPriority`` event, in tenths"""
     if row < 0:
         return 0
-    return 10 * b[0].move[row, C.priority]
+    priority = b[0].move[row, C.priority] + 0
+    if row == M.grassyglide and b[0].terrain[i] == V.grassyterrain:
+        if grounded(b, i, s, False):
+            priority += 1
+    return 10 * priority
 
 
 @wp.func
@@ -840,7 +898,7 @@ def requeue(b: Batch, i: int):
         if a[3] < 0:
             continue
         if a[0] == USE_MOVE:
-            a[1] = move_priority(b, a[5]) + (a[1] + 101) % 10 - 1
+            a[1] = move_priority(b, i, a[3], a[5]) + (a[1] + 101) % 10 - 1
         a[2] = action_speed(b, i, a[3])
         place_action(b, i, k, a)
     sort_queue(b, i, 0)
@@ -946,7 +1004,9 @@ def run_action(b: Batch, i: int, a: Action):
         if active(b, i, s) != slot or b[0].in_play[s, i] == 0:
             return
         if kind == USE_MOVE:
-            run_move(b, i, s, a[5], -1)
+            b[0].priority_now[i] = whole_priority(a[1]) // 10
+            run_move(b, i, s, a[5], b[0].called_up[s, i] - 1)
+            b[0].priority_now[i] = 0
         else:
             row = a[5]
             add_volatile(b, i, s, wp.where(row == M.focuspunch, V.focuspunch, wp.where(row == M.pursuit, V.pursuit,
@@ -1100,7 +1160,7 @@ def resolve(b: Batch, i: int, s: int, request: int, choice: int):
         if row == M.focuspunch:
             add_action(b, i, Action(CHARGE_MOVE, 0, action_speed(b, i, s), s, slot, row))
         early = head_start(b, i, s, row)
-        add_action(b, i, Action(USE_MOVE, move_priority(b, row) + early, action_speed(b, i, s), s, slot, row))
+        add_action(b, i, Action(USE_MOVE, move_priority(b, i, s, row) + early, action_speed(b, i, s), s, slot, row))
         return
     late = int(0)
     if (held(b, i, s) == I.laggingtail or held(b, i, s) == I.fullincense) and not ignores_item(b, i, s):
@@ -1130,6 +1190,8 @@ def choose(b: Batch, i: int, first: int, second: int):
     for s in range(2):
         request = b[0].request[s, i] + 0
         b[0].request[s, i] = WAIT
+        if request == MOVE:
+            b[0].called_up[s, i] = 0
         if request == MOVE or (request == SWITCH and choices[s] >= MOVES):
             resolve(b, i, s, request, choices[s])
     sort_queue(b, i, waiting)
@@ -1164,6 +1226,8 @@ def start_battle(b: Batch, i: int):
             b[0].fainted[s, slot, i] = int(slot < b[0].size[s, i] and b[0].hp[s, slot, i] == 0)
             b[0].knocked_off[s, slot, i] = 0
             b[0].kept_item[s, slot, i] = 0
+            b[0].times_attacked[s, slot, i] = 0
+            b[0].ate_berry[s, slot, i] = 0
             b[0].order[s, slot, i] = slot
             for k in range(MOVES):
                 row = b[0].start_moves[s, slot, k, i]
@@ -1184,7 +1248,14 @@ def start_battle(b: Batch, i: int):
         b[0].speed[s, i] = 0
         b[0].ability_data[s, i] = 0
         b[0].skip_switch_out[s, i] = 0
+        b[0].total_fainted[s, i] = 0
+        b[0].fainted_now[s, i] = 0
+        b[0].fainted_before[s, i] = 0
+        b[0].called_up[s, i] = 0
+    b[0].last_success[i] = -1
     b[0].weather[i] = 0
+    b[0].terrain[i] = 0
+    b[0].priority_now[i] = 0
     b[0].moving[i] = 0
     b[0].user[i] = 0
     b[0].aim[i] = 0
@@ -1210,6 +1281,7 @@ def start_battle(b: Batch, i: int):
                 write(b, i, T.status, 16 * s + slot, 0, -1, 0, 0)
                 if ill == SLP:
                     b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen == 4, 4, 3))
+                    b[0].sleep_time[s, slot, i] = b[0].status_time[s, slot, i]
                 if ill == FRZ and b[0].species[s, slot, i] == S.shayminsky:  # ``thaw_shaymin`` on the bench
                     b[0].species[s, slot, i] = S.shaymin
                     b[0].base_ability[s, slot, i] = A.naturalcure

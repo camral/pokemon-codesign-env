@@ -5,7 +5,7 @@ A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the fiel
 (``other``), a number (``value``), the Pokemon's HP and status at that moment, and the effect that caused it (``cause``).
 """
 
-from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
+from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
 
 FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause")
 LOG = 128  # the most messages between two choices
@@ -23,7 +23,8 @@ TEXT = dict(
     wished="|-heal|{who}|{hp}|[from] move: {what}", wish="|-heal|{who}|{hp}|[from] move: Wish|[wisher] {name}",
     split_silent="|-sethp|{who}|{hp}|[from] move: Pain Split|[silent]", split="|-sethp|{who}|{hp}|[from] move: Pain Split",
     boost="|-boost|{who}|{stat}|{value}{from_}", unboost="|-unboost|{who}|{stat}|{value}{from_}", setboost="|-setboost|{who}|atk|{value}{from_}",
-    ability_boost="|-ability|{who}|{what}|boost", restored="|-clearnegativeboost|{who}|[silent]", clear_all="|-clearallboost",
+    ability_boost="|-ability|{who}|{what}|boost", restored="|-clearnegativeboost|{who}|[silent]", clear="|-clearboost|{who}",
+    taken="|-clearpositiveboost|{who}|{other}|{full}", clear_all="|-clearallboost",
     copyboost="|-copyboost|{who}|{other}{from_}", swapboost="|-swapboost|{who}|{other}{swapped}{from_}",
     status="|-status|{who}|{status}{given}", cured="|-curestatus|{who}|{status}|[msg]", cured_silent="|-curestatus|{who}|{status}|[silent]",
     cured_natural="|-curestatus|{who}|{status}|[from] ability: Natural Cure|[silent]", cured_move="|-curestatus|{who}|{status}{from_}",
@@ -34,21 +35,24 @@ TEXT = dict(
     future="|-start|{who}|{what}", types_shown="|-start|{who}|typechange|{types}|[silent]", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
     attract_end="|-end|{who}|move: Attract{from_}", slow_start="|-start|{who}|ability: Slow Start", slow_end="|-end|{who}|Slow Start",
     slow_silent="|-end|{who}|Slow Start|[silent]", bide_end="|-end|{who}|move: Bide",
-    seed_end="|-end|{who}|Leech Seed|[from] move: Rapid Spin|[of] {who}", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}", side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
+    seed_end="|-end|{who}|Leech Seed{from_}|[of] {who}", side_tidied="|-sideend|{side}|{what}",
+    swap_sides="|-swapsideconditions", quick_guarded="|-activate|{who}|Quick Guard", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}", side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
     spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}",
     weather_goes_on="|-weather|{what}|[upkeep]",
     weather_end="|-weather|none",
     fail="|-fail|{who}", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
     fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]",
-    fail_move="|-fail|{who}|{full}", fail_heal_block="|-fail|{who}|move: Heal Block",
+    fail_move="|-fail|{who}|{full}", fail_forme="|-fail|{who}|{full}|[forme]", fail_heal_block="|-fail|{who}|move: Heal Block",
     fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
     fail_own_uproar="|-fail|{who}|slp|[from] Uproar|[msg]",
     notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",
     immune_ohko="|-immune|{who}|[ohko]", immune_confusion="|-immune|{who}|confusion{from_}", immune_oblivious="|-immune|{who}|[from] Oblivious",
     supereffective="|-supereffective|{who}", resisted="|-resisted|{who}", crit="|-crit|{who}", ohko="|-ohko", hitcount="|-hitcount|{who}|{value}",
     cant="|cant|{who}|{reason}{using}", damp="|cant|{who}|ability: Damp|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
+    prepare_at="|-prepare|{who}|{what}|{other}", sky_drop_end="|-end|{who}|Sky Drop", sky_drop_ends="|-end|{who}|Sky Drop|[interrupt]",
+    too_heavy="|-fail|{who}|{full}|[heavy]", octolock_end="|-end|{who}|Octolock|[partiallytrapped]|[silent]",
     active="|-activate|{who}|{full}{of_}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
-    mimic="|-start|{who}|Mimic|{move}", leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|move: Spite|{move}|{number}",
+    mimic="|-start|{who}|Mimic|{move}", leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|{full}|{move}|{number}",
     broken="|-activate|{who}|{full}|[broken]", protected="|-activate|{who}|Protect", sub_hit="|-activate|{who}|Substitute|[damage]",
     magnitude="|-activate|{who}|move: Magnitude|{magnitude}", beat_up="|-activate|{who}|move: Beat Up|[of] {name}",
     skill_swap="|-activate|{who}|Skill Swap|||[of] {other}", pay_day="|-fieldactivate|move: Pay Day", perish_song="|-fieldactivate|move: Perish Song",
@@ -63,8 +67,9 @@ MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move:
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
 KINDS = list(TEXT)
-STILL, MISSED, NO_TARGET = 1, 2, 3  # what can be added to the line of a move
-NOTES = {STILL: "[still]", MISSED: "[miss]", NO_TARGET: "[notarget]"}
+STILL, MISSED, NO_TARGET, FULL_POWER, BY_TYPE, BY_CATEGORY = range(1, 7)  # what can be added to the line of a move, three bits each
+NOTES = {STILL: "[still]", MISSED: "[miss]", NO_TARGET: "[notarget]", FULL_POWER: "[anim] Fickle Beam All Out", BY_TYPE: "[anim] {what} {type}",
+         BY_CATEGORY: "[anim] {what} {category}"}
 
 HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.", "Fake Out only works on your first turn out.",
          "In Gen 4, Fire Fang is always able to hit through Wonder Guard.",
@@ -75,8 +80,17 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "In Gen 7, Stockpile keeps track of how many times it successfully altered each stat individually.",
          "A Pokemon can't switch between when it runs out of HP and when it faints",
          "In Gen 8+, Wish will never resolve when used on the {what}th turn.",
-         "Only a Pokemon whose form is Darkrai can use this move.")
-HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid"))})
+         "Only a Pokemon whose form is Darkrai can use this move.",
+         "First Impression only works on your first turn out.",
+         "Only a Pokemon whose form is Morpeko or Morpeko-Hangry can use this move.",
+         "Only a Pokemon whose form is Hoopa Unbound can use this move.",
+         "Some effects can force a Pokemon to use {what} again in a row.",
+         "Physical Shell Side Arm", "Special Shell Side Arm",
+         "{what}'s BP doubled on grounded target.", "{what} uses Def boosts when Wonder Room is active.",
+         "Normal-type moves become Electric-type after using {what}.", "Mat Block only works on your first turn out.",
+         "Psychic Terrain doesn't affect airborne Pok\u00e9mon.")
+HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid",
+                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
@@ -84,29 +98,44 @@ _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable
                imprison="move: Imprison", ingrain="move: Ingrain", leechseed="move: Leech Seed", magnetrise="Magnet Rise", miracleeye="Miracle Eye",
                mudsport="Mud Sport", nightmare="Nightmare", powertrick="Power Trick", stockpile="stockpile{value}", substitute="Substitute",
                taunt="move: Taunt", torment="Torment", uproar="Uproar", watersport="move: Water Sport", attract="Attract{from_}{of_}",
-               confusion="confusion{fatigue}", curse="Curse|[of] {other}", yawn="move: Yawn|[of] {other}")
-_SIDES = dict(lightscreen="move: Light Screen", luckychant="move: Lucky Chant", mist="Mist", reflect="Reflect", safeguard="Safeguard",
+               confusion="confusion{fatigue}", autotomize="Autotomize", laserfocus="move: Laser Focus{hushed}", noretreat="move: No Retreat",
+               octolock="move: Octolock|[of] {other}", saltcure="Salt Cure", smackdown="Smack Down", syrupbomb="Syrup Bomb", tarshot="Tar Shot",
+               telekinesis="Telekinesis", throatchop="Throat Chop|[silent]", curse="Curse|[of] {other}", yawn="move: Yawn|[of] {other}")
+_SIDES = dict(auroraveil="move: Aurora Veil", lightscreen="move: Light Screen", luckychant="move: Lucky Chant", mist="Mist", reflect="Reflect", safeguard="Safeguard",
               tailwind="move: Tailwind")
 STARTS = {name: "|-start|{who}|" + text for name, text in _BEGINS.items()} | {name: "|-sidestart|{side}|" + text for name, text in _SIDES.items()}
 STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="move: Endure", focuspunch="move: Focus Punch", protect="Protect",
+                                                                     banefulbunker="move: Protect", burningbulwark="move: Protect", spikyshield="move: Protect",
+                                                                     kingsshield="Protect", obstruct="Protect", silktrap="Protect",
+                                                                     electrify="move: Electrify", powder="Powder",
+                                                                     craftyshield="Crafty Shield", matblock="Mat Block", quickguard="Quick Guard", wideguard="Wide Guard",
                                                                      magiccoat="move: Magic Coat", roost="move: Roost", snatch="Snatch").items()}
-STARTS |= {name: "|-singlemove|{who}|" + text for name, text in dict(destinybond="Destiny Bond", grudge="Grudge", rage="Rage").items()}
+STARTS |= {name: "|-singlemove|{who}|" + text for name, text in dict(destinybond="Destiny Bond", glaiverush="Glaive Rush|[silent]", grudge="Grudge", rage="Rage").items()}
 STARTS |= dict(gastroacid="|-endability|{who}", mustrecharge="|-mustrecharge|{who}", trapped="|-activate|{who}|trapped",
                partiallytrapped="|-activate|{who}|move: {move}|[of] {other}", spikes="|-sidestart|{side}|Spikes",
+               stickyweb="|-sidestart|{side}|move: Sticky Web", iondeluge="|-fieldactivate|move: Ion Deluge", fairylock="|-fieldactivate|move: Fairy Lock",
+               magicroom="|-fieldstart|move: Magic Room|[of] {other}", wonderroom="|-fieldstart|move: Wonder Room|[of] {other}",
+               **{f"{name.lower()}terrain": f"|-fieldstart|move: {name} Terrain{{from_}}{{of_}}" for name in ("Electric", "Grassy", "Misty", "Psychic")},
                stealthrock="|-sidestart|{side}|move: Stealth Rock", toxicspikes="|-sidestart|{side}|move: Toxic Spikes",
-               gravity="|-fieldstart|move: Gravity", trickroom="|-fieldstart|move: Trick Room|[of] {other}")
+               gravity="|-fieldstart|move: Gravity", mudsportfield="|-fieldstart|move: Mud Sport|[of] {other}",
+               watersportfield="|-fieldstart|move: Water Sport|[of] {other}", trickroom="|-fieldstart|move: Trick Room|[of] {other}")
 ENDS = {name: "|-end|{who}|" + text for name, text in dict(
     attract="Attract|[silent]", bide="move: Bide|[silent]", charge="Charge|[silent]", confusion="confusion", disable="Disable", embargo="Embargo",
     encore="Encore", flashfire="ability: Flash Fire|[silent]", healblock="move: Heal Block", magnetrise="Magnet Rise",
     partiallytrapped="{move}|[partiallytrapped]", powertrick="Power Trick", stockpile="Stockpile", substitute="Substitute", taunt="move: Taunt",
-    torment="Torment", uproar="Uproar", yawn="move: Yawn|[silent]").items()}
+    laserfocus="move: Laser Focus|[silent]", saltcure="Salt Cure", syrupbomb="Syrup Bomb|[silent]", telekinesis="Telekinesis",
+    throatchop="Throat Chop|[silent]", torment="Torment", uproar="Uproar", yawn="move: Yawn|[silent]").items()}
 ENDS |= {name: "|-sideend|{side}|" + text for name, text in _SIDES.items()}
-ENDS |= dict(gravity="|-fieldend|move: Gravity", trickroom="|-fieldend|move: Trick Room")
+ENDS |= dict(gravity="|-fieldend|move: Gravity", mudsportfield="|-fieldend|move: Mud Sport", watersportfield="|-fieldend|move: Water Sport",
+             trickroom="|-fieldend|move: Trick Room", wonderroom="|-fieldend|move: Wonder Room", magicroom="|-fieldend|move: Magic Room|[of] {other}",
+             electricterrain="|-fieldend|move: Electric Terrain", grassyterrain="|-fieldend|move: Grassy Terrain",
+             mistyterrain="|-fieldend|Misty Terrain", psychicterrain="|-fieldend|move: Psychic Terrain")
 
 # Why a Pokemon cannot move, by the effect that stops it, and whether the line names the move
-CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
+CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.throatchop: ("move: Throat Chop", 0), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
         A.truant: ("ability: Truant", 0), V.disable: ("Disable", 1), V.gravity: ("move: Gravity", 1), V.healblock: ("move: Heal Block", 1),
         V.taunt: ("move: Taunt", 1), V.imprison: ("move: Imprison", 1), V.focuspunch: ("Focus Punch", 1), 0: ("nopp", 1)}
+CRASHES = {MOVE_EFFECT + MOVE_IDS[name]: name for name in ("jumpkick", "highjumpkick", "axekick", "supercellslam", "steelbeam", "mindblown")}
 _MAGNITUDE = {10: 4, 30: 5, 50: 6, 70: 7, 90: 8, 110: 9, 150: 10}
 _STATUS = {number: name for name, number in STATUS.items()}
 _GENDER = ("", ", M", ", F")
@@ -118,6 +147,8 @@ class Script:
     def __init__(self, tables: Tables, facts, players=("Player 1", "Player 2")):
         self.tables, self.facts, self.max_hp, self.players = tables, facts, facts[..., 3], players
         self.text = TEXT if tables.gen == 4 else TEXT | MODERN
+        if tables.gen == 5:
+            self.text = self.text | dict(sub_hit="|-activate|{who}|Substitute|[damage]")
         self.types, self.species = list(tables.type_id), [tables.species.get(name) for name in SPECIES]
         self.names = [[self.species[mon[0]]["baseSpecies"] for mon in team] for team in facts]
 
@@ -164,12 +195,15 @@ class _Fields(dict):
     def _notes(self) -> list[int]:
         notes, left = [], self.health
         while left:
-            notes.insert(0, left % 4)
-            left //= 4
+            notes.insert(0, left % 8)
+            left //= 8
         return notes
 
     def get_notes(self):
-        return "".join("|" + NOTES[note] for note in self._notes())
+        return "".join("|" + NOTES[note].format_map(self) for note in self._notes())
+
+    def get_category(self):
+        return ("Physical", "Special")[self.number_]
 
     def get_what(self):
         return self._name(self.effect)
@@ -218,10 +252,12 @@ class _Fields(dict):
         return "|[silent]" if self.reason_ in (MOVE_EFFECT + M.psychup, MOVE_EFFECT + M.transform) else ""
 
     def get_harm(self):
-        if self.tables.gen > 4 and self.b < 0 and self.effect in (MOVE_EFFECT + M.jumpkick, MOVE_EFFECT + M.highjumpkick):
-            return "|[from] " + ("jumpkick" if self.effect == MOVE_EFFECT + M.jumpkick else "highjumpkick")  # Showdown looks up a condition in vain
+        if self.tables.gen > 4 and self.b < 0 and self.effect in CRASHES:
+            return "|[from] " + CRASHES[self.effect]  # Showdown looks up a condition in vain
         if self.effect == 0 or self.effect >= MOVE_EFFECT:
             return ""
+        if self.effect == V.powder:
+            return "|[silent]"
         if self.effect == V.partiallytrapped:
             return f"|[from] move: {self.get_move()}|[partiallytrapped]"
         text = {CONFUSED: "confusion", RECOIL: "Recoil", V.tox: "psn"}.get(self.effect) or self._full(self.effect)

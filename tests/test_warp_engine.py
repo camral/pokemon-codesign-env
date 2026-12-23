@@ -36,7 +36,7 @@ from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.turn import WAIT  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
 from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, GENERATIONS, ITEM_IDS, MOVE_IDS  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import SPECIES, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import SPECIES, SPORTS, STATUS, Tables  # noqa: E402
 from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,7 +132,7 @@ def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
 
     def put(s, conditions):
         for name, (duration, value) in conditions.items():
-            k = CONDITIONS.index(name)
+            k = CONDITIONS.index(name + "field" * (name in SPORTS and tables.gen > 5))
             out["on"][s, k], out["turns"][s, k] = 1, duration
             out["data"][s, k] = value if not isinstance(value, str) else MOVE_IDS[value]
     put(0, state["field"])
@@ -443,20 +443,86 @@ POOLS = {
                     move="gigadrain explosion drainpunch bulletseed furyattack bite megapunch slash uturn airslash"),
     "stats": dict(move="conversion conversion2 camouflage roost powerswap guardswap heartswap psychup acupressure haze swordsdance irondefense "
                        "powertrick painsplit endeavor memento"),
+    "newer moves": dict(newer=True),
+    "newer power": dict(item="lifeorb leftovers ironball oranberry",
+                        move="acrobatics boltbeak dragonenergy echoedvoice electroball fishiousrend hardpress heatcrash heavyslam hex lastrespects powertrip "
+                             "storedpower ragefist round stompingtantrum temperflare tripleaxel venoshock ficklebeam fusionbolt fusionflare lashout "
+                             "retaliate comeuppance finalgambit ruination toxic thunderwave swordsdance shellsmash coil uturn"),
+    "newer types": dict(ability="moldbreaker levitate wonderguard noguard static", item="ironball leftovers expertbelt",
+                        move="aurawheel ivycudgel ragingbull multiattack technoblast revelationdance photongeyser shellsidearm freezedry flyingpress "
+                             "synchronoise hurricane sunsteelstrike moongeistbeam hydrosteam raindance sunnyday spectralthief swordsdance soak "
+                             "conversion reflect lightscreen"),
+    "newer fields": dict(ability="moldbreaker levitate insomnia runaway cloudnine", item="ironball leftovers terrainextender heavydutyboots lifeorb",
+                         move="electricterrain grassyterrain mistyterrain psychicterrain magicroom wonderroom trickroom iondeluge fairylock steelroller "
+                              "icespinner terrainpulse expandingforce psyblade mistyexplosion risingvoltage grassyglide secretpower naturepower camouflage "
+                              "earthquake energyball thunderbolt outrage psychic bodypress yawn spore confuseray toxic rest quickattack fly dig futuresight "
+                              "defog psyshock plasmafists tackle machpunch bide uturn"),
+    "newer sides": dict(ability="moldbreaker levitate clearbody runaway snowwarning infiltrator", item="lightclay leftovers heavydutyboots ironball laggingtail",
+                        move="stickyweb spikes toxicspikes stealthrock auroraveil reflect lightscreen quickguard wideguard craftyshield matblock courtchange "
+                             "tidyup mortalspin rapidspin ceaselessedge stoneaxe defog substitute hail snowscape tailwind mist safeguard feint protect extremespeed "
+                             "quickattack earthquake surf growl uturn hyperspacehole copycat metronome allyswitch rockslide brickbreak"),
+    "newer shields": dict(ability="moldbreaker noguard static runaway contrary clearbody", item="leftovers powerherb lifeorb laggingtail",
+                          move="banefulbunker burningbulwark kingsshield obstruct silktrap spikyshield protect detect endure tackle quickattack closecombat "
+                               "thunderwave growl toxic feint shadowforce phantomforce surf uturn hyperspacehole outrage willowisp mightycleave"),
+    "newer volatiles": dict(ability="moldbreaker levitate contrary runaway sturdy magicguard", item="leftovers ironball shedshell powerherb mentalherb",
+                            move="noretreat octolock jawlock thousandwaves throatchop saltcure syrupbomb smackdown telekinesis glaiverush laserfocus "
+                                 "dragoncheer electrify powder tarshot autotomize focusenergy hypervoice perishsong flamethrower earthquake fly gravity ingrain "
+                                 "batonpass psychup transform uturn block heavyslam lowkick thunderbolt stoneedge magnetrise"),
+    "newer charges": dict(ability="moldbreaker noguard levitate runaway static", item="powerherb leftovers lifeorb ejectbutton",
+                          move="freezeshock iceburn geomancy phantomforce meteorbeam electroshot solarblade skydrop fly bounce dig solarbeam raindance sunnyday "
+                               "gravity gust twister earthquake thunder protect substitute roar uturn metronome swift sandstorm smackdown telekinesis encore"),
+    "newer effects": dict(move="alluringvoice burningjealousy direclaw anchorshot spiritshackle eeriespell clearsmog fellstinger steelbeam mindblown "
+                               "firstimpression clangoroussoul filletaway upperhand thunderclap axekick supercellslam bloodmoon gigatonhammer psychicnoise "
+                               "recover swordsdance quickattack protect uturn dragondarts populationbomb"),
 }
 
 
+# What came after Gen 4 and the engine knows by now
+NEWER = dict(species="", ability="", item="terrainextender heavydutyboots", move="""
+    accelerock acidspray acrobatics afteryou alluringvoice anchorshot appleacid aquacutter aquastep armorcannon aromaticmist astralbarrage aurawheel
+    axekick babydolleyes barbbarrage behemothbash behemothblade bitterblade bittermalice bleakwindstorm bloodmoon blueflare bodypress boltbeak
+    boltstrike boomburst branchpoke breakingswipe brutalswing bulldoze burningjealousy celebrate chillingwater chipaway chloroblast circlethrow
+    clangingscales clangoroussoul clearsmog coaching coil collisioncourse comeuppance confide cottonguard darkestlariat dazzlinggleam decorate
+    diamondstorm direclaw disarmingvoice doubleironbash dragonascent dragondarts dragonenergy dragonhammer dragontail drainingkiss drillrun
+    drumbeating dualchop dualwingbeat dynamaxcannon echoedvoice eerieimpulse eeriespell electroball electrodrift electroweb esperwing eternabeam
+    fairywind falsesurrender fellstinger ficklebeam fierydance fierywrath filletaway finalgambit firelash firepledge firstimpression fishiousrend
+    flamecharge fleurcannon flipturn flowertrick flyingpress foulplay freezedry freezingglare frostbreath fusionbolt fusionflare geargrind
+    gigatonhammer glaciallance glaciate grasspledge
+    gravapple happyhour hardpress headcharge headlongrush heartstamp heatcrash heavyslam hex highhorsepower holdhands honeclaws hornleech hurricane
+    hydrosteam hyperdrill hyperspacefury hyperspacehole icehammer iciclecrash infernalparade inferno infestation ivycudgel jetpunch kowtowcleave
+    landswrath lashout lastrespects leafage leaftornado lifedew lightofruin liquidation lowsweep luminacrash lunge makeitrain malignantchain
+    matchagotcha meteorassault mightycleave mindblown moonblast moongeistbeam mountaingale multiattack mysticalfire mysticalpower naturesmadness
+    nightdaze nobleroar nuzzle oblivionwing originpulse overdrive paraboliccharge petalblizzard photongeyser playnice playrough
+    populationbomb pounce powertrip poweruppunch precipiceblades prismaticlaser psychicfangs psychicnoise psyshieldbash psyshock psystrike pyroball
+    quash quiverdance ragefist ragepowder ragingbull ragingfury razorshell retaliate revelationdance round ruination sacredsword sandsearstorm scald
+    scaleshot scorchingsands searingshot secretsword shadowbone shellsidearm shellsmash shelter shiftgear skittersmack sludgewave smartstrike
+    snaptrap snarl snipeshot snowscape spectralthief spicyextract spinout spiritbreak spiritshackle spotlight springtidestorm steameruption
+    steamroller steelbeam stompingtantrum storedpower stormthrow strangesteam strugglebug sunsteelstrike supercellslam surgingstrikes synchronoise
+    tachyoncutter tailslap tearfullook technoblast temperflare thundercage thunderclap thunderouskick torchsong toxicthread trailblaze triplearrows
+    tripleaxel tripledive tropkick twinbeam upperhand vcreate venoshock victorydance voltswitch waterpledge watershuriken wavecrash wickedblow
+    wildboltstorm wildcharge workup zingzap
+    allyswitch auroraveil ceaselessedge courtchange craftyshield electricterrain expandingforce fairylock grassyglide grassyterrain icespinner iondeluge
+    magicroom matblock mistyexplosion mistyterrain mortalspin plasmafists psyblade psychicterrain quickguard risingvoltage steelroller stickyweb stoneaxe
+    terrainpulse tidyup wideguard wonderroom
+    autotomize banefulbunker burningbulwark dragoncheer electrify electroshot freezeshock geomancy glaiverush iceburn jawlock kingsshield laserfocus
+    meteorbeam noretreat obstruct octolock phantomforce powder saltcure silktrap skydrop smackdown solarblade spikyshield syrupbomb tarshot telekinesis
+    thousandwaves throatchop
+""")
+
+
 def pools_of(tables: Tables, chosen: dict) -> dict:
-    """The names to draw from. After Gen 4 only those that Gen 4 has too, until the engine knows the others."""
+    """The names to draw from. After Gen 4 only those that Gen 4 has too and ``NEWER``, until the engine knows the others."""
     alternate = [name for name in tables.species if name.startswith(("castform", "cherrim")) and name not in ("castform", "cherrim")]
     every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in tables.move_names if name != "struggle"],
                  ability=[name for name in tables.abilities if name != "noability"],
                  item=list(tables.items))
-    pools = {kind: chosen[kind].split() if kind in chosen else names for kind, names in every.items()}
+    if "newer" in chosen:
+        chosen = NEWER
+    pools = {kind: chosen[kind].split() if chosen.get(kind) else names for kind, names in every.items()}
     if tables.gen > 4:
         old = tables_of(4)
         known = dict(species=old.species, move=old.move_names, ability=old.abilities, item=old.items)
-        pools = {kind: [name for name in names if name in every[kind] and name in known[kind]] for kind, names in pools.items()}
+        pools = {kind: [name for name in names if name in every[kind] and (name in known[kind] or name in NEWER[kind].split())] for kind, names in pools.items()}
     return pools
 
 
@@ -498,7 +564,7 @@ def tables_of(gen: int) -> Tables:
         return Tables(gen)
 
 
-GENS = [4, 9]
+GENS = [4, 5, 6, 7, 8, 9]
 
 
 @needs_showdown
@@ -506,7 +572,7 @@ GENS = [4, 9]
 def test_battles_match_showdown(gen, pool, encoder):
     rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), tables_of(gen), gen == 4
     pools = pools_of(tables, POOLS[pool])
-    if not all(pools.values()):
+    if not all(pools.values()) or (seen and "newer" in pool):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]

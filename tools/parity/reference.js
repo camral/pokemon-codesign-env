@@ -72,8 +72,8 @@ function legal(side) {
 function snapshot(battle, rosters) {
 	return {
 		seed: battle.prng.getSeed(), turn: battle.turn, ended: battle.ended,
-		field: { ...conditions(battle.field.pseudoWeather), ...(battle.field.weather && { [battle.field.weather]: [battle.field.weatherState.duration || 0,
-          0] }) },
+		field: { ...conditions(battle.field.pseudoWeather), ...(battle.field.weather && { [battle.field.weather]: [battle.field.weatherState.duration || 0, 0] }),
+			...(battle.field.terrain && { [battle.field.terrain]: [battle.field.terrainState.duration || 0, 0] }) },
 		sides: battle.sides.map((side, s) => {
 			const active = side.active[0];
 			const request = side.activeRequest;

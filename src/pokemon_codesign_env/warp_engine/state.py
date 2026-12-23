@@ -14,10 +14,10 @@ references to the arrays, so kernels assign one variable per line. A variable ch
 
 import warp as wp
 
-from .messages import HINT, LOG, MISSED, NO_TARGET, STILL, T  # noqa: F401
+from .messages import BY_CATEGORY, BY_TYPE, FULL_POWER, HINT, LOG, MISSED, NO_TARGET, STILL, T  # noqa: F401
 from .rng import Seed, below, draw, next_seed
-from .tables import (BOOSTS, COLUMN, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, ITEM_COLUMNS, MOVE_EFFECT,  # noqa: F401
-                     RECOIL, STATUS, VOLATILES, A, I, M, S, V)
+from .tables import (BOOSTS, COLUMN, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, FIELD_CONDITIONS, ITEM_BASE, ITEM_COLUMNS, MOVE_EFFECT,  # noqa: F401
+                     RECOIL, SIDE_CONDITIONS, STATUS, VOLATILES, A, I, M, S, V)
 
 TEAM, MOVES, QUEUE = 6, 4, 16
 CB, FIRST_VOLATILE, VOLATILE_COUNT = CONDITION_BASE, CONDITION_IDS[VOLATILES[0]] - CONDITION_BASE, len(VOLATILES)
@@ -27,6 +27,8 @@ C = type("C", (), COLUMN)  # C.power is the column of a move's power
 IC = type("IC", (), {name: k for k, name in enumerate(ITEM_COLUMNS)})  # columns of the item table
 AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress",
                                                        "suppresses_weather"))})
+FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
+FIELD_COUNT = len(FIELD_CONDITIONS)
 FX = type("FX", (), dict(confused=CONFUSED, recoil=RECOIL, drain=DRAIN, move=MOVE_EFFECT))
 LOCKS = wp.types.vector(length=7, dtype=int)(V.lockedmove, V.twoturnmove, V.mustrecharge, V.bide, V.uproar, V.rollout, V.iceball)
 
@@ -46,7 +48,7 @@ TEAMS = dict(size=(2,), level=(2, TEAM), max_hp=(2, TEAM), start_gender=(2, TEAM
 STATE = dict(
     # Pokemon. ``carried`` marks a status from the battle before.
     carried=(2, TEAM),
-    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
+    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), sleep_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
             TEAM), knocked_off=(2, TEAM), moves=(2, TEAM, MOVES), pp=(2, TEAM, MOVES), order=(2, TEAM),
     # The active Pokemon
     ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), seen_types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,
@@ -55,13 +57,18 @@ STATE = dict(
             7), speed=(2,), active_turns=(2,), move_actions=(2,), last_move=(2,), last_used=(2,), last_used_type=(2,),
     result=(2,), last_result=(2,), hurt_this_turn=(2,), newly_switched=(2,), called_back=(2,), switch_flag=(2,), force_switch=(2,),
     skip_switch_out=(2,), trapped=(2,), maybe_trapped=(2,),
+    # What newer moves ask about: times hit and Berries eaten (they stay with the Pokemon), stages raised or lowered this turn, a third type (0 or
+    # 1 + type), its weight, and 1 + the move that made the Pokemon move next (Round)
+    times_attacked=(2, TEAM), ate_berry=(2, TEAM), raised_now=(2,), lowered_now=(2,), extra_type=(2,), weight=(2,), called_up=(2,),
+    # Per side: how many have fainted in all, and whether one did this turn and in the last. ``last_success`` is the move that last worked this turn
+    total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
     attack_move=(2, TEAM), attack_time=(2, TEAM), damage_taken=(2, TEAM), damage_time=(2, TEAM), damaged_this_turn=(2,
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
     # Conditions
     on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)), data=(2, len(CONDITIONS)), extra=(2, len(CONDITIONS)), by=(2,
-            len(CONDITIONS)), weather=(), last_item=(2,), used_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
+            len(CONDITIONS)), weather=(), terrain=(), priority_now=(), last_item=(2,), used_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
     # The move in use: a copy of its row, its user and target. ``moving`` is 0 when there is none
     # ``absent`` is 1 + the slot of a user that has left (Future Sight). ``call`` is a move that a move or condition calls: row, user, caller, how
     # the calling move goes on
@@ -231,7 +238,15 @@ def note(b: Batch, i: int, mark: int):
         b[0].log[0, n, i] = T.none
         b[0].last_line[i] = -1
         return
-    b[0].log[5, n, i] = 4 * b[0].log[5, n, i] + mark
+    b[0].log[5, n, i] = 8 * b[0].log[5, n, i] + mark
+
+
+@wp.func
+def animate(b: Batch, i: int, mark: int, value: int):
+    """``attrLastMove`` with another animation, which names a type or category"""
+    if b[0].last_line[i] >= 0 and b[0].last_line[i] < LOG:
+        b[0].log[4, b[0].last_line[i], i] = value
+    note(b, i, mark)
 
 
 @wp.func
@@ -264,6 +279,15 @@ def put(b: Batch, i: int, s: int, condition: int, turns: int):
     b[0].data[s, c, i] = 0
     b[0].extra[s, c, i] = 0
     b[0].by[s, c, i] = -1
+    if condition >= FIRST_FIELD:
+        b[0].data[1, c, i] = 0
+
+
+@wp.func
+def touch(b: Batch, i: int, effect: int):
+    """Note that a handler of a field condition or terrain has run, which changes its place among the others (see ``Tables._hooks``)."""
+    if effect >= FIRST_FIELD and effect < FX.move and not is_weather(effect):
+        b[0].data[1, effect - CB, i] = 1
 
 
 @wp.func
@@ -326,9 +350,11 @@ def has_ability(b: Batch, i: int, s: int, ability: int) -> bool:
 @wp.func
 def ignores_item(b: Batch, i: int, s: int) -> bool:
     """``ignoringItem``"""
+    if held(b, i, s) == I.redorb or held(b, i, s) == I.blueorb:
+        return False
     if b[0].gen > 4 and b[0].in_play[s, i] == 0:
         return True
-    return has(b, i, s, V.embargo) or (b[0].item_table[held(b, i, s), IC.ignores_klutz] == 0 and has_ability(b, i, s, A.klutz))
+    return has(b, i, s, V.embargo) or has(b, i, 0, V.magicroom) or (b[0].item_table[held(b, i, s), IC.ignores_klutz] == 0 and has_ability(b, i, s, A.klutz))
 
 
 @wp.func
@@ -372,6 +398,25 @@ def weather(b: Batch, i: int) -> int:
 
 
 # Types
+
+
+@wp.func
+def sky_dropped(b: Batch, i: int, s: int) -> bool:
+    """``isSkyDropped``: holding the foe up in the air, or held by it"""
+    if has(b, i, s, V.skydrop):
+        return True
+    return has(b, i, 1 - s, V.skydrop) and b[0].by[1 - s, V.skydrop - CB, i] == active(b, i, s)
+
+
+@wp.func
+def semi_invulnerable(b: Batch, i: int, s: int) -> bool:
+    return sky_dropped(b, i, s) or has(b, i, s, V.fly) or has(b, i, s, V.bounce) or has(b, i, s, V.dig) or has(b, i, s, V.dive) or has(b, i, s, V.shadowforce) or has(
+        b, i, s, V.phantomforce)
+
+
+@wp.func
+def is_terrain(effect: int) -> bool:
+    return effect >= V.electricterrain and effect < V.raindance
 
 
 @wp.func
@@ -432,7 +477,7 @@ def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
 @wp.func(inline=False)
 def grounded(b: Batch, i: int, s: int, ignore_flying: bool) -> bool:
     """``isGrounded``"""
-    if has(b, i, 0, V.gravity) or has(b, i, s, V.ingrain):
+    if has(b, i, 0, V.gravity) or has(b, i, s, V.ingrain) or has(b, i, s, V.smackdown):
         return True
     if held(b, i, s) == I.ironball and not ignores_item(b, i, s):
         return True
@@ -440,7 +485,21 @@ def grounded(b: Batch, i: int, s: int, ignore_flying: bool) -> bool:
         return False
     if has_ability(b, i, s, A.levitate) and not suppressed(b, i, s, A.levitate):
         return False
-    return not has(b, i, s, V.magnetrise)
+    return not has(b, i, s, V.magnetrise) and not has(b, i, s, V.telekinesis) and not has_item(b, i, s, I.airballoon)
+
+
+@wp.func
+def on_terrain(b: Batch, i: int, s: int) -> bool:
+    """Whether the terrain touches this Pokemon"""
+    return grounded(b, i, s, False) and not semi_invulnerable(b, i, s)
+
+
+@wp.func
+def room_stat(b: Batch, i: int, s: int, k: int) -> int:
+    """``storedStats`` as damage uses it: Wonder Room swaps Def and Sp. Def"""
+    if (k == DEF or k == SPD) and has(b, i, 0, V.wonderroom):
+        return b[0].stat[s, DEF + SPD - k, i] + 0
+    return b[0].stat[s, k, i] + 0
 
 
 @wp.func
@@ -462,6 +521,8 @@ def set_forme(b: Batch, i: int, s: int, forme: int):
     b[0].own_forme[s, i] = forme
     b[0].types[s, 0, i] = b[0].species_table[forme, 1]
     b[0].types[s, 1, i] = b[0].species_table[forme, 2]
+    b[0].extra_type[s, i] = 0
+    b[0].weight[s, i] = b[0].species_table[forme, 3]
     see_types(b, i, s)
     for k in range(5):
         b[0].stat[s, k, i] = spread_stat(b, i, s, slot, forme, k)

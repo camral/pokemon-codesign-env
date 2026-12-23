@@ -151,7 +151,8 @@ const keeper = item => (item.onTakeItem === false ? -1 : gen > 4 ? Number((Strin
 for (const id of Object.keys(items)) items[id].keeper = keeper(dex.items.get(id));
 const conditions = {};
 const named = [...Object.keys(dex.data.Conditions), ...['Moves', 'Items', 'Abilities'].flatMap(kind =>
-	Object.keys(dex.data[kind]).filter(id => dex.data[kind][id].condition && real(dex[kind.toLowerCase()].get(id))))];
+	// A removed move's condition can still come from another move: Psychic Noise blocks healing
+	Object.keys(dex.data[kind]).filter(id => dex.data[kind][id].condition && (real(dex[kind.toLowerCase()].get(id)) || kind === 'Moves' && dex.moves.get(id).gen <= gen)))];
 for (const id of named) {
 	const condition = dex.conditions.getByID(id);
 	conditions[id] = { type: condition.effectType, duration: condition.duration || 0, noCopy: !!condition.noCopy, residual: residual(condition),

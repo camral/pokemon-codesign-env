@@ -21,8 +21,8 @@ from poke_env.battle.side_condition import STACKABLE_CONDITIONS
 from poke_env.data import GenData, to_id_str
 
 from .messages import ENDS, MISSED, NO_TARGET, STARTS, STILL, T
-from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, locked_move, spread_stat
-from .tables import (ABILITY_IDS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, WEATHERS,
+from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, is_terrain, locked_move, spread_stat
+from .tables import (ABILITY_IDS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, TERRAINS, WEATHERS,
                      A, M, Tables, V, rows)
 from .turn import MOVE, SWITCH, WAIT
 
@@ -33,7 +33,10 @@ MIMIC, OTHER = 32 * (TEAM + 2), 512
 UNKNOWN, EMPTY = -1, -2  # items: not known, and the empty string of a request (0 is None)
 FAINTED = 7  # after the engine's statuses
 SPORTS = ("mudsport", "watersport")
-FIELDS = ("gravity", "mudsport", "trickroom", "watersport")  # in poke-env's order
+FIELDS = ("electricterrain", "grassyterrain", "gravity", "magicroom", "mistyterrain", "mudsport", "psychicterrain", "trickroom", "watersport",
+          "wonderroom")  # in poke-env's order
+MUD, WATER = FIELDS.index("mudsport"), FIELDS.index("watersport")
+ELECTRIC, GRASSY, MISTY, PSYCHIC = map(FIELDS.index, TERRAINS)
 
 # What the start or end of a condition does to the view
 NOTHING, EFFECT, SIDE, FIELD, SPORT, ABILITY_OFF, RECHARGE, BY_MOVE, BY_VALUE = range(9)
@@ -465,7 +468,7 @@ def stop_sports(v: Views, i: int, s: int, reading: bool) -> bool:
         if v[0].sport[sport, s, i] != 0:
             v[0].sport[sport, s, i] = 0
             if v[0].sport[sport, 1 - s, i] == 0 and reading and fine:
-                fine = end_field(v, i, 1 + 2 * sport)
+                fine = end_field(v, i, wp.where(sport == 0, MUD, WATER))
     return fine
 
 
@@ -477,6 +480,11 @@ def condition_starts(v: Views, i: int, s: int, k: int, condition: int, value: in
         v[0].side[s, arg, i] = v[0].side[s, arg, i] + 1
         return True
     if does == FIELD:
+        if is_terrain(condition):
+            v[0].field[ELECTRIC, i] = 0
+            v[0].field[GRASSY, i] = 0
+            v[0].field[MISTY, i] = 0
+            v[0].field[PSYCHIC, i] = 0
         v[0].field[arg, i] = 1
         return True
     meet(v, i, s, k)
@@ -558,22 +566,22 @@ def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int
     failed = bool(False)
     still = bool(False)
     while left != 0:
-        still = still or left % 4 == STILL
-        left //= 4
+        still = still or left % 8 == STILL
+        left //= 8
     left = notes
-    if left % 4 == MISSED:
-        left //= 4
+    if left % 8 == MISSED:
+        left //= 8
         failed = True
-    if left % 4 == STILL:
-        left //= 4
+    if left % 8 == STILL:
+        left //= 8
         failed = True
-    if left % 4 == NO_TARGET:
-        left //= 4
+    if left % 8 == NO_TARGET:
+        left //= 8
         failed = True
-    if left % 4 == NO_TARGET:
-        left //= 4
-    while left % 4 == STILL:
-        left //= 4
+    if left % 8 == NO_TARGET:
+        left //= 8
+    while left % 8 == STILL:
+        left //= 8
     use = bool(True)
     reveal = bool(True)
     caller = int(-1)
@@ -863,7 +871,7 @@ def read(v: Views, b: Batch, i: int):
         elif kind == T.start and v[0].r_begin[what - CB, 0] == SPORT:
             sport = v[0].r_begin[what - CB, 1]
             if v[0].sport[sport, 0, i] + v[0].sport[sport, 1, i] == 0 and reading:
-                v[0].field[1 + 2 * sport, i] = 1
+                v[0].field[wp.where(sport == 0, MUD, WATER), i] = 1
             v[0].sport[sport, s, i] = 1
             continue
         elif kind == T.move and cause >= MOVE_EFFECT:
@@ -1283,7 +1291,7 @@ class Observer:
         effect_names = [t.effect_name(effect)[1] if 0 < effect < CB + len(CONDITIONS) else "" for effect in range(MOVE_EFFECT)]
         effect_names += [t.effect_name(MOVE_EFFECT + row)[1] for row in MOVE_IDS.values()]
         logger, texts = logging.getLogger("poke-env"), lambda texts: {name: text.split("|") for name, text in texts.items()}
-        starts, ends = texts(STARTS), texts(ENDS)
+        starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions}) for lines in (STARTS, ENDS))
         fixed = dict(minimize="MINIMIZE", charge="Charge", yawn="yawn", nightmare="Nightmare", disable="Disable", uproar="Uproar",
         typechange="typechange",
                      slowstart="Slow Start", bide="move: Bide", leechseed="Leech Seed", attract="move: Attract", protect="Protect",
@@ -1304,12 +1312,12 @@ class Observer:
         def does(name: str, parts: list[str] | None) -> tuple[int, int]:
             if parts is None:
                 return NOTHING, 0
-            if name in SIDE_CONDITIONS:
+            if name in SIDE_CONDITIONS and parts[1].startswith("-side"):
                 return SIDE, SIDE_CONDITIONS.index(name)
             if name in SPORTS:
                 return SPORT, SPORTS.index(name)
-            if name in FIELD_CONDITIONS:
-                return FIELD, FIELDS.index(name)
+            if name in FIELD_CONDITIONS + TERRAINS:  # Ion Deluge and Fairy Lock are only told as they start
+                return (NOTHING, 0) if parts[1] == "-fieldactivate" else (FIELD, FIELDS.index(name.removesuffix("field")))
             if parts[1] in ("-endability", "-mustrecharge"):
                 return (ABILITY_OFF, 0) if parts[1] == "-endability" else (RECHARGE, 0)
             if "{move}" in parts[3]:
@@ -1363,7 +1371,8 @@ class Observer:
             gender_id=[enum(gender, encoder.gender_ids) for gender in (PokemonGender.NEUTRAL, PokemonGender.MALE, PokemonGender.FEMALE)],
             status_id=[0, *(enum(Status[statuses[k].upper()], encoder.status_ids) for k in range(1, FAINTED)), enum(Status.FNT, encoder.status_ids)],
             weather_id=[enum(Weather[name.upper()], encoder.weather_ids) if name in WEATHERS else 0 for name in CONDITIONS],
-            field_id=[enum(Field[name], encoder.field_ids) for name in ("GRAVITY", "MUD_SPORT", "TRICK_ROOM", "WATER_SPORT")],
+            field_id=[enum(Field[name], encoder.field_ids) for name in ("ELECTRIC_TERRAIN", "GRASSY_TERRAIN", "GRAVITY", "MAGIC_ROOM", "MISTY_TERRAIN",
+                                                                          "MUD_SPORT", "PSYCHIC_TERRAIN", "TRICK_ROOM", "WATER_SPORT", "WONDER_ROOM")],
             side_id=[enum(self._side(name), encoder.side_condition_ids) for name in SIDE_CONDITIONS],
             most=[STACKABLE_CONDITIONS.get(self._side(name), 0) for name in SIDE_CONDITIONS],
             battle_at=[at(name) for name in BATTLE.values()], mon_at=[[at(f"{team}.0.{name}") for name in MON.values()] for team in teams], step=step)

@@ -476,6 +476,7 @@ def try_hit(b: Batch, i: int, u: int, t: int) -> int:
 @wp.func
 def crash(b: Batch, i: int, u: int, t: int):
     """Jump Kick and High Jump Kick hurt their user when they miss."""
+    set_mv(b, i, C.crashing, 1)
     amount = get_damage(b, i, u, t, True)
     if amount <= 0:
         amount = max_hp(b, i, t)
@@ -644,10 +645,12 @@ def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
         source = FROM_ITEM
     b[0].last_move[u, i] = row
     use_move(b, i, row, u, source)
+    breaks = mv(b, i, C.ignore_ability) + 0
     after_move(b, i, u)
     faint_messages(b, i, False, True)
     check_win(b, i)
     load_move(b, i, row)
+    set_mv(b, i, C.ignore_ability, breaks)  # Mold Breaker still counts when the target is dragged out
     b[0].moving[i] = 1
 
 

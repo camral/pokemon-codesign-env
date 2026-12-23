@@ -70,7 +70,7 @@ MOVE_COLUMNS = ["row", "power", "accuracy", "priority", "type", "category", "bas
                 *(f"{part}_{name}" for part in ("main", *(f"sec{k}" for k in range(MAX_SECONDARIES))) for name in _EFFECT)]
 # What a move gathers while it is used
 ACTIVE_COLUMNS = ["hit", "total_damage", "crit", "type_mod", "ignore_ability", "bounced", "caller", "infiltrates", "self_dropped", "allies", "item",
-                  "cents", "skips_hit", "whole"]
+                  "cents", "skips_hit", "crashing", "whole"]
 COLUMN = {name: k for k, name in enumerate([*MOVE_COLUMNS, *ACTIVE_COLUMNS])}
 
 _KNOWN = {"num", "name", "handlers", "hooks", "basePower", "accuracy", "priority", "type", "category", "pp", "noPPBoosts", "critRatio", "target",

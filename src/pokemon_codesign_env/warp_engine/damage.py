@@ -485,9 +485,11 @@ def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
         elif effect == V.fly:
             factor = wp.where(row == M.gust or row == M.twister, 8192, 0)
         elif effect < CB:  # a Berry that weakens one type
+            if effect == I.chopleberry and mv(b, i, C.crashing) != 0:
+                continue
             kind = b[0].item_table[effect, IC.resists]
-            if kind == mv(b, i, C.type) and kind != b[0].no_type and (strong > 0 or effect == I.chilanberry) and (not has(b, i, t, V.substitute)
-                    or mv(b, i, C.bypasssub) != 0):
+            reached = not has(b, i, t, V.substitute) or mv(b, i, C.bypasssub) != 0
+            if kind == mv(b, i, C.type) and kind != b[0].no_type and (strong > 0 or effect == I.chilanberry) and reached:
                 if eat_item(b, i, t):
                     factor = 2048
         if factor != 0:

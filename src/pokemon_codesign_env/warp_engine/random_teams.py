@@ -1,8 +1,11 @@
-"""Showdown's generator of random teams (data/random-battles/gen4/teams.ts) as a kernel: the same seed gives the same team.
+"""Showdown's generators of random teams as kernels: the same seed gives the same team. This file has ``RandomTeams`` for every generation, and the
+Gen 4 generator (data/random-battles/gen4/teams.ts); those of Gens 5 to 9 are in ``random_teams_5`` to ``random_teams_9``.
 
 Its data is the ``random`` part of the generation's JSON. The code keeps the names and the order of the original, because every draw and the order
 of every list decide what comes next. A list that ``fastPop`` shortens moves its last member into the gap.
 """
+
+from importlib import import_module
 
 import numpy as np
 import warp as wp
@@ -771,70 +774,77 @@ def random_team(g: Gen, b: Batch, i: int, s: int):
 
 
 @wp.kernel
-def _generate(g: Gen, b: Batch, side: int, mask: wp.array(dtype=bool)):
+def generate(g: Gen, b: Batch, side: int, mask: wp.array(dtype=bool)):
     i = wp.tid()
     if mask[i]:
         random_team(g, b, i, side)
 
 
+def build(engine, seeds: np.ndarray) -> Generator:
+    """The data of the Gen 4 generator"""
+    t, lanes, device = engine.tables, engine.lanes, engine.device
+    g, data = Generator(), t.random
+    moves = [*NAMED, *(name for name in data["moves"] if name not in NAMED)]
+    at, mons = {name: k for k, name in enumerate(moves)}, data["mons"]
+    number = lambda values, dtype=int: wp.array(np.array(values), dtype=dtype, device=device)  # noqa: E731
+    zeros = lambda *shape, dtype=int: wp.zeros((*shape, lanes), dtype=dtype, device=device)  # noqa: E731
+
+    def facts(name: str) -> list[int]:
+        if name not in data["moves"]:
+            return [0] * len(FACTS)
+        move = data["moves"][name]
+        hidden = name.startswith("hiddenpower")
+        row = dict(row=MOVE_IDS["hiddenpower" if hidden else name], hidden=hidden,
+                   type=TYPES.index(move["type"]) if move["type"] in TYPES else -1,
+                   category=CATEGORIES[move["category"]], power=move["power"], priority=move["priority"], no_stab=name in data["noStab"],
+                   damaging=move["damaging"], in_recovery=name in RECOVERY.split(), in_setup=name in SETUP.split()) | move["counts"]
+        return [int(row.get(column, 0)) for column in FACTS]
+    g.move = number([facts(name) for name in moves])
+    bases = list(dict.fromkeys(t.species[name]["baseSpecies"] for name in mons))
+    members = [[k for k, name in enumerate(mons) if t.species[name]["baseSpecies"] == base] for base in bases]
+    g.formes = number([k for ks in members for k in ks])
+    g.bases = number([[sum(map(len, members[:k])), len(ks)] for k, ks in enumerate(members)])
+    g.start = number([k for k, ks in enumerate(members) for _ in range(min(-(-len(ks) // 3), 3))])
+    rows, sets = [], []
+    for name, mon in mons.items():
+        species = t.species[name]
+        kinds, stats = [TYPES.index(kind) for kind in species["types"]] + [-1], species["baseStats"]
+        rows.append([t.species_id[name], bases.index(species["baseSpecies"]), mon["level"], len(sets), len(mon["sets"]),
+                     ITEM_IDS.get(mon["item"], 0),
+                     t.species_id[mon["cosmetic"][0]] if mon["cosmetic"] else 0, len(mon["cosmetic"]), *kinds[:2], stats["hp"],
+                     *(stats[stat] for stat in STATS), GENDERS[species["gender"]] if species["gender"] else -1, species.get("maxHP") == 1,
+                     name in data["priorityPokemon"], "dryskin" in species["abilities"]])
+        sets += mon["sets"]
+    padded = lambda values, size: [*values, *[0] * (size - len(values))]  # noqa: E731
+    g.mon, g.named = number(rows), number([MONS.index(name) + 1 if name in MONS else 0 for name in mons])
+    g.types = number([t.type_id[name] for name in TYPES])
+    g.weak = number([[sum(t.effect[t.type_id[attack], t.type_id[kind]] for kind in t.species[name]["types"]) for attack in TYPES]
+                     for name in mons])
+    g.sets = number([[ROLES.index(x["role"]), TYPES.index(x["preferredTypes"][0]) if x.get("preferredTypes") else -1, len(x["abilities"]),
+                      len(x["movepool"])] for x in sets])
+    assert all(len(x.get("preferredTypes", ())) <= 1 for x in sets)
+    g.set_moves = number([padded([at[move] for move in x["movepool"]], POOL) for x in sets])
+    g.set_abilities = number([padded([ABILITY_IDS[ability] for ability in x["abilities"]], ABILITIES) for x in sets])
+    g.pairs = number([[at[name] if name in at else -2 for name in pair.split()] for pair in MOVE_PAIRS])
+    lists = [[at[name] for name in (data["statusMoves"] if side == "status" else side.split()) if name in data["moves"]]
+             for rule in INCOMPATIBLE for side in rule]
+    g.rules = number([padded([len(x), *x], 1 + max(map(len, lists))) for x in lists])
+    g.listed = number([[int(k in x) for k in range(len(moves))] for x in lists])
+    g.hidden_ivs = number([[data["hiddenIvs"].get(name, {}).get(stat, 31) for stat in ("hp", *STATS)] for name in TYPES])
+    g.seed = wp.array(np.asarray(seeds, np.uint32), dtype=Seed, device=device)
+    g.bag, g.pool, g.pick = zeros(len(g.start), dtype=wp.int16), zeros(POOL), zeros(POOL)
+    g.moves, g.pool_size, g.size, g.failed = zeros(MOVES), zeros(), zeros(), zeros()
+    return g
+
+
 class RandomTeams:
-    """Fills one side of an engine's battles with teams of the generation's random battles. ``seeds`` are four 16-bit numbers per lane."""
+    """Fills one side of an engine's battles with teams of its generation's random battles. ``seeds`` are four 16-bit numbers per lane."""
 
     def __init__(self, engine, seeds: np.ndarray):
-        t, self.engine, lanes, device = engine.tables, engine, engine.lanes, engine.device
-        g, data = Generator(), t.random
-        moves = [*NAMED, *(name for name in data["moves"] if name not in NAMED)]
-        at, mons = {name: k for k, name in enumerate(moves)}, data["mons"]
-        number = lambda values, dtype=int: wp.array(np.array(values), dtype=dtype, device=device)  # noqa: E731
-        zeros = lambda *shape, dtype=int: wp.zeros((*shape, lanes), dtype=dtype, device=device)  # noqa: E731
-
-        def facts(name: str) -> list[int]:
-            if name not in data["moves"]:
-                return [0] * len(FACTS)
-            move = data["moves"][name]
-            hidden = name.startswith("hiddenpower")
-            row = dict(row=MOVE_IDS["hiddenpower" if hidden else name], hidden=hidden,
-                       type=TYPES.index(move["type"]) if move["type"] in TYPES else -1,
-                       category=CATEGORIES[move["category"]], power=move["power"], priority=move["priority"], no_stab=name in data["noStab"],
-                       damaging=move["damaging"], in_recovery=name in RECOVERY.split(), in_setup=name in SETUP.split()) | move["counts"]
-            return [int(row.get(column, 0)) for column in FACTS]
-        g.move = number([facts(name) for name in moves])
-        bases = list(dict.fromkeys(t.species[name]["baseSpecies"] for name in mons))
-        members = [[k for k, name in enumerate(mons) if t.species[name]["baseSpecies"] == base] for base in bases]
-        g.formes = number([k for ks in members for k in ks])
-        g.bases = number([[sum(map(len, members[:k])), len(ks)] for k, ks in enumerate(members)])
-        g.start = number([k for k, ks in enumerate(members) for _ in range(min(-(-len(ks) // 3), 3))])
-        rows, sets = [], []
-        for name, mon in mons.items():
-            species = t.species[name]
-            kinds, stats = [TYPES.index(kind) for kind in species["types"]] + [-1], species["baseStats"]
-            rows.append([t.species_id[name], bases.index(species["baseSpecies"]), mon["level"], len(sets), len(mon["sets"]),
-                         ITEM_IDS.get(mon["item"], 0),
-                         t.species_id[mon["cosmetic"][0]] if mon["cosmetic"] else 0, len(mon["cosmetic"]), *kinds[:2], stats["hp"],
-                         *(stats[stat] for stat in STATS), GENDERS[species["gender"]] if species["gender"] else -1, species.get("maxHP") == 1,
-                         name in data["priorityPokemon"], "dryskin" in species["abilities"]])
-            sets += mon["sets"]
-        padded = lambda values, size: [*values, *[0] * (size - len(values))]  # noqa: E731
-        g.mon, g.named = number(rows), number([MONS.index(name) + 1 if name in MONS else 0 for name in mons])
-        g.types = number([t.type_id[name] for name in TYPES])
-        g.weak = number([[sum(t.effect[t.type_id[attack], t.type_id[kind]] for kind in t.species[name]["types"]) for attack in TYPES]
-                         for name in mons])
-        g.sets = number([[ROLES.index(x["role"]), TYPES.index(x["preferredTypes"][0]) if x.get("preferredTypes") else -1, len(x["abilities"]),
-                          len(x["movepool"])] for x in sets])
-        assert all(len(x.get("preferredTypes", ())) <= 1 for x in sets)
-        g.set_moves = number([padded([at[move] for move in x["movepool"]], POOL) for x in sets])
-        g.set_abilities = number([padded([ABILITY_IDS[ability] for ability in x["abilities"]], ABILITIES) for x in sets])
-        g.pairs = number([[at[name] if name in at else -2 for name in pair.split()] for pair in MOVE_PAIRS])
-        lists = [[at[name] for name in (data["statusMoves"] if side == "status" else side.split()) if name in data["moves"]]
-                 for rule in INCOMPATIBLE for side in rule]
-        g.rules = number([padded([len(x), *x], 1 + max(map(len, lists))) for x in lists])
-        g.listed = number([[int(k in x) for k in range(len(moves))] for x in lists])
-        g.hidden_ivs = number([[data["hiddenIvs"].get(name, {}).get(stat, 31) for stat in ("hp", *STATS)] for name in TYPES])
-        g.seed = wp.array(np.asarray(seeds, np.uint32), dtype=Seed, device=device)
-        g.bag, g.pool, g.pick = zeros(len(g.start), dtype=wp.int16), zeros(POOL), zeros(POOL)
-        g.moves, g.pool_size, g.size, g.failed = zeros(MOVES), zeros(), zeros(), zeros()
-        self.generator, self._gen = g, wp.array([g], dtype=Generator, device=device)
+        module = import_module(".random_teams" + (f"_{engine.tables.gen}" if engine.tables.gen > 4 else ""), __package__)
+        self.engine, self.generator, self._generate = engine, module.build(engine, seeds), module.generate
+        self._gen = wp.array([self.generator], dtype=module.Generator, device=engine.device)
 
     def fill(self, side: int = 1, mask: wp.array | None = None):
         mask = wp.ones(self.engine.lanes, dtype=bool, device=self.engine.device) if mask is None else mask
-        wp.launch(_generate, dim=self.engine.lanes, inputs=[self._gen, self.engine._batch, side, mask], device=self.engine.device)
+        wp.launch(self._generate, dim=self.engine.lanes, inputs=[self._gen, self.engine._batch, side, mask], device=self.engine.device)

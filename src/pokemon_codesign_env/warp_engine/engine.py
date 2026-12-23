@@ -68,7 +68,8 @@ def _restart_ended(b: Batch, count: wp.array(dtype=int)):
 
 class Engine:
     """A batch of battles. ``teams[lane][side]`` lists dicts of species, level, nature, ivs, evs and moves, and optionally ability, item, gender,
-    happiness (Showdown ids), and the hp, status and pp to start with. Fainted Pokemon come last. Without ``teams``, fill in the arrays of
+    happiness, teraType, gigantamax (Showdown ids), and the hp, status and pp to start with. ``hpType`` is the type of its Hidden Power if the
+    IVs do not say. Fainted Pokemon come last. Without ``teams``, fill in the arrays of
     ``state.TEAMS`` and ``reset``."""
 
     def __init__(self, teams: list | None, seeds: np.ndarray, gen: int = 4, device=None):
@@ -102,7 +103,7 @@ class Engine:
         shape = (count, 2, TEAM)
         out = {name: np.zeros(shape, np.int32) for name in ("level", "max_hp", "start_gender", "happiness", "hidden_type", "hidden_power",
                                                             "start_ability", "raised", "lowered", "shiny", "start_species",
-                                                            "start_item")}
+                                                            "start_item", "tera_type", "gigantamax")}
         out |= dict(size=np.zeros((count, 2), np.int32), spread=np.zeros((*shape, len(STATS)), np.int32),
                     start_moves=np.full((*shape, MOVES), -1, np.int32), start_pp=np.full((*shape, MOVES), -1, np.int32),
                     start_hp=np.full(shape, -1, np.int32), start_status=np.zeros(shape, np.int32))
@@ -116,11 +117,12 @@ class Engine:
                     kind, power = t.hidden_power(mon["ivs"])
                     row = dict(level=mon["level"], max_hp=t.stats(mon)[0],
                                start_gender=GENDERS.get(mon.get("gender") or species["gender"], -1),
-                               happiness=mon.get("happiness", 255), shiny=bool(mon.get("shiny")), hidden_type=t.type_id[kind],
+                               happiness=mon.get("happiness", 255), shiny=bool(mon.get("shiny")), hidden_type=t.type_id[mon.get("hpType") or kind],
                                hidden_power=power, start_ability=ABILITY_IDS[mon.get("ability")
                                        or "noability"], raised=STATS.index(plus) + 1 if plus != minus else 0,
                                lowered=STATS.index(minus) + 1 if plus != minus else 0, start_species=t.species_id[mon["species"]],
-                               start_item=ITEM_IDS[mon["item"]] if mon.get("item") else 0)
+                               start_item=ITEM_IDS[mon["item"]] if mon.get("item") else 0, gigantamax=bool(mon.get("gigantamax")),
+                               tera_type=t.type_id[mon.get("teraType") or species["types"][0]] if t.gen == 9 else 0)
                     for name, value in row.items():
                         out[name][at] = value
                     out["spread"][at] = [mon["ivs"][stat] + mon["evs"][stat] // 4 for stat in STATS]

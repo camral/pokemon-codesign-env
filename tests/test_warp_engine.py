@@ -29,12 +29,14 @@ from pokemon_codesign_env.observations import HumanVisibleBattleEncoder  # noqa:
 from pokemon_codesign_env.protocol import Gen4ProtocolAdapter  # noqa: E402
 from pokemon_codesign_env.spaces import species_are_trackable  # noqa: E402
 from pokemon_codesign_env.warp_engine import league, play  # noqa: E402
+from pokemon_codesign_env.warp_engine import tables as table_module  # noqa: E402
 from pokemon_codesign_env.warp_engine.random_teams import RandomTeams  # noqa: E402
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.turn import WAIT  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, ITEM_IDS, MOVE_IDS, SPECIES, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, ITEM_IDS, MOVE_IDS  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import SPECIES, STATUS, Tables  # noqa: E402
 from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,16 +86,19 @@ def packed(team: list[dict], tables: Tables) -> str:
 
 
 GENERATE = """const { Teams } = require("./dist/sim/teams"), seeds = JSON.parse(require("fs").readFileSync(0));
-process.stdout.write(JSON.stringify(seeds.map(seed => Teams.generate("gen4randombattle", { seed }))))"""
+process.stdout.write(JSON.stringify(seeds.map(seed => Teams.generate(process.argv[1], { seed }))))"""
 
 
-def random_battle_teams(seeds: list[str]) -> list[list[dict]]:
+def random_battle_teams(seeds: list[str], gen: int = 4) -> list[list[dict]]:
     """The teams that Showdown generates for its random battles"""
-    done = subprocess.run(["node", "-e", GENERATE], cwd=SHOWDOWN, input=json.dumps(seeds), capture_output=True, text=True, check=True)
+    done = subprocess.run(["node", "-e", GENERATE, f"gen{gen}randombattle"], cwd=SHOWDOWN, input=json.dumps(seeds), capture_output=True,
+                          text=True, check=True)
     move = lambda name: "hiddenpower" if name.startswith("hiddenpower") else name  # noqa: E731
-    return [[dict(species=to_id_str(mon["species"]), level=mon["level"], nature="serious", moves=[move(name) for name in mon["moves"]],
+    kind = lambda mon: next((name[11:].capitalize() for name in mon["moves"] if name.startswith("hiddenpower")), None)  # noqa: E731
+    return [[dict(species=to_id_str(mon["species"]), level=mon["level"], nature="serious", moves=[move(to_id_str(name)) for name in mon["moves"]],
                   ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"], happiness=255, shiny=mon["shiny"],
-                  ivs=mon["ivs"], evs=mon["evs"]) for mon in team] for team in json.loads(done.stdout)]
+                  ivs=mon["ivs"], evs=mon["evs"], hpType=kind(mon), teraType=mon.get("teraType"),
+                  gigantamax=mon.get("gigantamax", False)) for mon in team] for team in json.loads(done.stdout)]
 
 
 def play_in_showdown(records: list[dict]) -> list[dict]:
@@ -449,17 +454,32 @@ needs_showdown = pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOW
                                     reason="needs Node and a built pokemon-showdown")
 
 
+class Everything(set):
+    """A set with everything in it"""
+
+    def __rsub__(self, names):
+        return set()
+
+
+def engine_for_teams(seeds: np.ndarray, gen: int) -> Engine:
+    """An engine to fill with teams. Those can be made before the engine knows the moves of a generation, so its table of moves stays empty."""
+    with mock.patch.object(table_module, "_KNOWN", Everything()), mock.patch.object(Tables, "_move_row", lambda *_: [0] * len(COLUMN)):
+        return Engine(None, seeds, gen)
+
+
 @needs_showdown
-def test_random_teams_match_showdown():
+@pytest.mark.parametrize("gen", [4, 9])
+def test_random_teams_match_showdown(gen):
     count = 2000
     seeds = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0))).integers(0, 65536, (count, 4))
-    teams = random_battle_teams([",".join(map(str, seed)) for seed in seeds.tolist()])
-    expected, engine = Engine([[team, team] for team in teams], seeds), Engine([[teams[0], teams[0]]] * count, seeds)
+    teams = random_battle_teams([",".join(map(str, seed)) for seed in seeds.tolist()], gen)
+    engine = engine_for_teams(seeds, gen)
+    expected = engine.team_arrays([[team, team] for team in teams])
     generator = RandomTeams(engine, seeds)
     generator.fill(side=1)
     assert not generator.generator.failed.numpy().any()
     for name in TEAMS:
-        assert (getattr(engine.battles, name).numpy()[1] == getattr(expected.battles, name).numpy()[1]).all(), name
+        assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
 
 
 @needs_showdown

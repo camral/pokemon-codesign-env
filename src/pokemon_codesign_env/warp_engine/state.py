@@ -40,6 +40,7 @@ NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "gras
 TEAMS = dict(size=(2,), level=(2, TEAM), max_hp=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
              hidden_power=(2, TEAM), spread=(2, TEAM, 5), raised=(2, TEAM), lowered=(2, TEAM), shiny=(2, TEAM),
              start_species=(2, TEAM), start_item=(2, TEAM), start_ability=(2, TEAM), start_moves=(2, TEAM, MOVES),
+             tera_type=(2, TEAM), gigantamax=(2, TEAM),  # 0 in generations without them
              # What a hard League carries over from the battle before: HP, status and PP. HP and PP are -1 for a fresh Pokemon.
              start_hp=(2, TEAM), start_status=(2, TEAM), start_pp=(2, TEAM, MOVES))
 STATE = dict(

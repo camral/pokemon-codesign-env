@@ -43,7 +43,22 @@ function residual(effect) {
 // Move lists that Showdown keeps inside a callback: read them from its source
 const listed = callback => new Set([...String(callback).matchAll(/"([a-z0-9]+)"/g)].map(match => match[1]));
 const flinches = listed(dex.items.get('kingsrock').onModifyMove), unmirrored = listed(dex.moves.get('mirrormove').onHit);
-const real = entry => entry.exists && entry.gen <= gen && !entry.isNonstandard;
+const generator = require(path.join(path.resolve(process.argv[2] || 'pokemon-showdown'), 'dist/sim/teams')).Teams.getGenerator(`gen${gen}randombattle`);
+/** The formes that the generator's `getForme` draws from, or the only one: answer its draws one after another */
+function drawnFormes(mon) {
+	const names = [];
+	let count = 0;
+	for (let k = 0; k < Math.max(count, 1); k++) {
+		generator.sample = items => { count = items.length; return items[k]; };
+		names.push(dex.toID(generator.getForme(mon)));
+	}
+	delete generator.sample;
+	return { formes: names, drawn: count > 0 };
+}
+// Random battles use a few entries that the games never released: Floette-Eternal, its Light of Ruin and the Gen 7 Magearna-Original
+const played = new Set(Object.entries(generator.randomSets).flatMap(([id, { sets }]) =>
+	[id, ...drawnFormes(dex.species.get(id)).formes, ...sets.flatMap(set => set.movepool)]));
+const real = entry => entry.exists && entry.gen <= gen && (!entry.isNonstandard || gen > 4 && played.has(entry.id));
 const moves = {};
 for (const move of dex.moves.all().filter(entry => real(entry) && !entry.placeholderFor)) { // typed Hidden Powers share the real one's id
 	const facts = {};
@@ -64,8 +79,7 @@ for (const mon of [...every, ...every.flatMap(entry => (entry.cosmeticFormes || 
 }
 /** The data of the random team generator. What its MoveCounter counts for each move is asked of the generator itself. */
 function randomTeams() {
-	const { Teams } = require(path.join(path.resolve(process.argv[2] || 'pokemon-showdown'), 'dist/sim/teams'));
-	const teams = Teams.getGenerator(`gen${gen}randombattle`), mons = {}, used = {};
+	const teams = generator, mons = {}, used = {};
 	for (const [id, { level, sets }] of Object.entries(teams.randomSets)) {
 		const mon = dex.species.get(id), items = mon.requiredItems || [];
 		if (items.length > 1 || mon.requiredMove || mon.battleOnly) throw new Error(`The random team generator is not ready for ${id}`);
@@ -81,6 +95,40 @@ function randomTeams() {
 	}
 	return { mons, moves: used, noStab: teams.noStab, priorityPokemon: teams.priorityPokemon, statusMoves: teams.cachedStatusMoves,
 		hiddenIvs: Object.fromEntries(dex.types.all().map(type => [type.name, type.HPivs || {}])) };
+}
+/** The same for Gens 5 to 9 */
+function modernRandomTeams() {
+	const teams = generator, mons = {}, moves = {};
+	const moveId = name => (name.startsWith('hiddenpower') ? name : dex.moves.get(name).id); // typed Hidden Powers keep their own names
+	const itemId = name => dex.items.get(name).id;
+	const facts = move => ({ type: move.type, category: move.category, power: !!(move.basePower || move.basePowerCallback), priority: move.priority,
+		damaging: !!(move.damage || move.damageCallback) });
+	for (const [id, { sets }] of Object.entries(teams.randomSets)) {
+		const mon = dex.species.get(id);
+		const mega = mon.battleOnly && !mon.requiredAbility; // the generator chooses moves for the ability that a Mega Evolution has
+		mons[id] = { level: teams.getLevel(mon), items: (mon.requiredItems || []).map(itemId), move: mon.requiredMove ? moveId(mon.requiredMove) : '',
+			...drawnFormes(mon), nfe: !!mon.nfe, mega: !!mon.isMega, gigantamax: mon.name.endsWith('-Gmax'),
+			sets: sets.map(set => ({ role: set.role, movepool: set.movepool.map(moveId), abilities: set.abilities.map(name => dex.toID(name)),
+				traits: (gen >= 6 && gen <= 8 && mega ? Object.values(mon.abilities) : set.abilities).map(name => dex.toID(name)),
+				types: set.teraTypes || set.preferredTypes || [] })) };
+		for (const move of mons[id].sets.flatMap(set => set.movepool)) moves[move] = true;
+	}
+	const keys = ['technician', 'skilllink', 'recoil', 'ironfist', 'sheerforce', 'physicalsetup', 'speedsetup', 'setup', 'hazards', 'recovery'];
+	for (const id of Object.keys(moves)) {
+		const counter = teams.queryMoves(new Set([id]), dex.species.get('ditto'), '', []), called = [...counter.basePowerMoves][0];
+		moves[id] = { ...facts(dex.moves.get(id)), counts: Object.fromEntries(keys.map(key => [key, counter.get(key)])),
+			...(called && called.id !== dex.moves.get(id).id && { called: facts(called) }) }; // Nature Power counts as the move that it calls
+	}
+	const [formes, start] = teams.getPokemonPool('', [], false, Object.keys(teams.randomSets));
+	const { ZeroAttackHPIVs } = require(path.join(path.resolve(process.argv[2] || 'pokemon-showdown'), 'dist/data/random-battles/gen7/teams'));
+	const capital = Object.fromEntries(dex.types.names().map(name => [dex.toID(name), name]));
+	return { mons, moves, noStab: teams.noStab, priorityPokemon: teams.priorityPokemon, statusMoves: teams.cachedStatusMoves.filter(id => moves[id]),
+		formes, start, monotypes: dex.types.names().filter(name => name !== 'Stellar').length,
+		hiddenIvs: Object.fromEntries(dex.types.all().map(type => [type.name, type.HPivs || {}])),
+		zeroAttackIvs: Object.fromEntries(Object.entries(ZeroAttackHPIVs).map(([type, ivs]) => [capital[type], ivs])),
+		crystals: gen === 7 ? dex.items.all().filter(item => real(item) && item.zMove).map(item => item.id) : [],
+		typeCrystals: gen === 7 ? Object.fromEntries(dex.types.names().map(name => [name, name === 'Normal' ? 'normaliumz'
+			: itemId(dex.species.get(`Arceus-${name}`).requiredItems[1])])) : {} };
 }
 const abilities = {};
 for (const ability of dex.abilities.all().filter(entry => real(entry) || entry.id === 'noability')) {
@@ -104,4 +152,4 @@ for (const id of named) {
 }
 const types = Object.fromEntries(dex.types.all().filter(real).map(type => [type.name, type.damageTaken]));
 const natures = Object.fromEntries(dex.natures.all().map(nature => [nature.id, [nature.plus || null, nature.minus || null]]));
-process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures, ...(gen === 4 && { random: randomTeams() }) }) + '\n');
+process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures, random: gen === 4 ? randomTeams() : modernRandomTeams() }) + '\n');

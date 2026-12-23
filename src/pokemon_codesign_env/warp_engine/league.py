@@ -23,6 +23,8 @@ def copy_mon(source: Batch, j: int, t: int, place: int, b: Batch, i: int, s: int
     b[0].start_species[s, slot, i] = source[0].start_species[t, place, j]
     b[0].start_item[s, slot, i] = source[0].start_item[t, place, j]
     b[0].start_ability[s, slot, i] = source[0].start_ability[t, place, j]
+    b[0].tera_type[s, slot, i] = source[0].tera_type[t, place, j]
+    b[0].gigantamax[s, slot, i] = source[0].gigantamax[t, place, j]
     b[0].start_hp[s, slot, i] = source[0].start_hp[t, place, j]
     b[0].start_status[s, slot, i] = source[0].start_status[t, place, j]
     for stat in range(5):

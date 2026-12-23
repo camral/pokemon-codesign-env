@@ -1,6 +1,10 @@
 """The package's environments on the Warp engine: every battle in one process on the GPU, without Showdown servers."""
 
+import functools
+import time
+
 import numpy as np
+import torch
 import warp as wp
 from gymnasium import spaces
 from gymnasium.vector import AutoresetMode, VectorEnv
@@ -21,17 +25,30 @@ FORMATS = {"random": "gen4customgame", "max_base_power": "gen6customgame", "simp
 SUPPORTED = (4,)
 
 
+def on_torch_stream(method):
+    """Run a method's Warp kernels on Torch's current CUDA stream, so that neither library reads what the other has not finished"""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        if not self.device.type == "cuda":
+            return method(self, *args, **kwargs)
+        with wp.ScopedStream(wp.stream_from_torch(torch.cuda.current_stream(self.device))):
+            return method(self, *args, **kwargs)
+    return run
+
+
 class WarpVecEnv(VectorEnv):
     """The Warp counterpart of ``ShardedVecEnv`` over ``PokEnv``s: the same spaces, observations, rewards, infos and SAME_STEP autoreset.
 
-    ``reset`` takes the designs in ``options``, one dictionary with an ``embodiment`` per environment. A seed fixes whole battles."""
+    Everything but names is a Torch tensor on ``device``, CUDA by default when there is a GPU. ``info["final_obs"]`` is one dictionary of tensors
+    for all lanes, zero where ``info["_final_obs"]`` is False. ``reset`` takes the designs in ``options``, one dictionary with an ``embodiment``
+    per environment. A seed fixes whole battles."""
 
     metadata = {"autoreset_mode": AutoresetMode.SAME_STEP, "render_modes": ["html"]}
 
     def __init__(self, num_envs: int, opponent: str = "random", format_config: FormatConfig | None = None,
                  embodiment_config: TeamSearchConfig | None = None, observation_config: ObservationConfig | None = None, is_eval_env: bool = False,
                  render_mode: str | None = None, generation: int | None = None, random_league: bool = False, difficulty: int = 0, device=None,
-                 showdown_path=None):
+                 showdown_path=None, monitor: bool = True):
         if render_mode not in (None, "html"):
             raise ValueError(f"unsupported render_mode {render_mode!r}; choose None or 'html'")
         if opponent not in (*FORMATS, "league"):
@@ -67,7 +84,10 @@ class WarpVecEnv(VectorEnv):
         self.single_observation_space, self.single_action_space = spaces.Dict(inner), spaces.Discrete(ACTIONS)
         self.observation_space, self.action_space = (batch_space(space, num_envs) for space in (self.single_observation_space,
                                                                                                 self.single_action_space))
-        self.engine = Engine(None, np.zeros((num_envs, 4)), gen, device)
+        self.engine = Engine(None, np.zeros((num_envs, 4)), gen, str(device) if device is not None else None)
+        self.device = torch.device(wp.device_to_torch(self.engine.device))
+        self.monitor, zeros = monitor, functools.partial(torch.zeros, num_envs, device=self.device)
+        self.returns, self.lengths, self.began = zeros(dtype=torch.float64), zeros(dtype=torch.int64), zeros(dtype=torch.float64)
         self.designs = TeamDesigns(self.engine, embodiment_config, np.zeros((num_envs, 4)))
         policy = "simple_heuristics" if opponent == "league" else opponent
         self.match = Match(self.engine, encoder, policy, self._entropy(), trainers, bool(difficulty), self.designs)
@@ -114,6 +134,7 @@ class WarpVecEnv(VectorEnv):
 
     # Gymnasium
 
+    @on_torch_stream
     def reset(self, *, seed=None, options=None):
         n = self.num_envs
         seeds = [seed] * n if seed is None else [seed + k for k in range(n)] if isinstance(seed, (int, np.integer)) else list(seed)
@@ -138,96 +159,106 @@ class WarpVecEnv(VectorEnv):
         if self.recorder:
             self.recorder.forget()
         self.started = True
-        observation, infos = self._observe(), self._league_info()
-        infos |= self._some("embodiment_rejected", self.rejected)
+        self.returns.zero_()
+        self.lengths.zero_()
+        self.began.fill_(time.perf_counter())
+        observation, infos, rejected = self._observe(), self._league_info(), torch.tensor(self.rejected, device=self.device)
+        infos |= self._some("embodiment_rejected", rejected)
         if self.rejected.any():
             for value in observation.values():
-                value[self.rejected] = 0
-            observation["action_mask"][self.rejected, 0] = 1
+                value[rejected] = 0
+            observation["action_mask"][rejected, 0] = 1
             infos |= self._some("embodiment_rejection_reason", np.array(problems, dtype=object), self.rejected)
         return observation, infos
 
+    @on_torch_stream
     def step(self, actions):
         if not self.started:
             raise RuntimeError("reset() must be called before step()")
         if self.rejected.any():
             raise RuntimeError(f"environments {np.flatnonzero(self.rejected).tolist()} were given an embodiment that was rejected; reset them")
-        actions = np.asarray(actions)
-        if actions.shape != (self.num_envs,) or not np.issubdtype(actions.dtype, np.integer) or (actions < 0).any() or (actions >= ACTIONS).any():
+        actions = torch.as_tensor(actions, device=self.device)
+        if actions.shape != (self.num_envs,) or actions.is_floating_point() or actions.dtype == torch.bool \
+                or ((actions < 0) | (actions >= ACTIONS)).any():
             raise ValueError(f"actions must be {self.num_envs} integers from 0 to {ACTIONS - 1}")
         match = self.match
-        match.play(wp.array(actions, dtype=int, device=self.engine.device))
-        terminated, truncated = match.terminated.numpy(), match.truncated.numpy()
-        over, before = terminated | truncated, match.trainer.numpy() if self.league else None
-        won = self.engine.battles.winner.numpy() == 0 if self.league and over.any() else None
+        before = self._read_out(match.trainer)
+        match.play(wp.from_torch(actions.to(torch.int32).contiguous()))
+        reward, terminated, truncated = (self._read_out(x) for x in (match.reward, match.terminated, match.truncated))
+        over = terminated | truncated
+        self.returns += reward
+        self.lengths += 1
         if self.recorder:
-            self.recorder.step(over)
+            self.recorder.step(over.cpu().numpy())
         if not over.any():
-            return self._observe(), match.reward.numpy(), terminated, truncated, self._league_info()
-        ended = np.flatnonzero(over)
-        last = self._observe(ended)
+            return self._observe(), reward, terminated, truncated, self._league_info()
+        won, last = self._read_out(self.engine.battles.winner) == 0, self._observe()
         match.restart()
-        done = match.done.numpy()
+        done = self._read_out(match.done)
         infos = self._ended_info(over, done, terminated, won, before)
         if done.any():
-            final = np.full(self.num_envs, None, dtype=object)
-            for k, lane in enumerate(ended):
-                if done[lane]:
-                    final[lane] = {name: value[k] for name, value in last.items()}
-            infos |= self._some("final_obs", final, done) | self._some("final_info", self._masked(infos, done), done)
-        return self._observe(), match.reward.numpy(), terminated & done, truncated, infos
+            final = {name: torch.where(done.view(-1, *[1] * (value.ndim - 1)), value, 0) for name, value in last.items()}
+            infos |= self._some("final_info", self._masked(infos, done), done) | self._some("final_obs", final, done)
+            if self.monitor:
+                infos |= self._episode(done)
+        return self._observe(), reward, terminated & done, truncated, infos
 
-    def _observe(self, lanes: np.ndarray | None = None) -> dict[str, np.ndarray]:
-        """The observations of all lanes, or of some"""
-        out, trainer = self.match.agent.encode(), self.match.trainer
-        if lanes is not None:
-            rows = wp.array(lanes, dtype=int, device=self.engine.device)
-            out, trainer = {name: value[rows] for name, value in out.items()}, trainer[rows]
-        host = np.copy if self.engine.device.is_cpu else np.asarray  # an array on the GPU is copied by ``numpy`` already
-        out = {name: host(value.numpy()) for name, value in out.items()}
+    @staticmethod
+    def _read_out(array: wp.array) -> torch.Tensor:
+        """A copy of an engine array, which the next step overwrites"""
+        return wp.to_torch(array).clone()
+
+    def _observe(self) -> dict[str, torch.Tensor]:
+        out = {name: self._read_out(value) for name, value in self.match.agent.encode().items()}
         if self.league:
-            trainer, count = trainer.numpy(), len(self.names)
-            out["league"] = np.stack([trainer, count - trainer, np.full_like(trainer, int(self.difficulty))], -1).astype(np.int64)
-            out["league_generation"] = np.full(len(trainer), self.league.generation, np.int64)
+            trainer = wp.to_torch(self.match.trainer).long()
+            out["league"] = torch.stack([trainer, len(self.names) - trainer, torch.full_like(trainer, int(self.difficulty))], -1)
+            out["league_generation"] = torch.full_like(trainer, self.league.generation)
         return out
 
-    @staticmethod
-    def _some(name: str, values, where=None) -> dict:
+    def _episode(self, done: torch.Tensor) -> dict:
+        """What ``RecordEpisodeStatistics`` tells of the episodes that ended"""
+        now = time.perf_counter()
+        stats = {name: torch.where(done, value, 0) for name, value in dict(r=self.returns, l=self.lengths, t=now - self.began).items()}
+        self.returns[done], self.lengths[done], self.began[done] = 0.0, 0, now
+        return self._some("episode", stats, done)
+
+    def _some(self, name: str, values, where=None) -> dict:
         """An entry of Gymnasium's vector infos, with its mask"""
-        return {name: values, f"_{name}": np.ones(len(values), dtype=bool) if where is None else where.copy()}
+        return {name: values, f"_{name}": torch.ones(self.num_envs, dtype=torch.bool, device=self.device) if where is None else where}
 
-    @staticmethod
-    def _masked(infos: dict, where: np.ndarray) -> dict:
+    def _masked(self, infos: dict, where: torch.Tensor) -> dict:
         """The infos of some lanes, the others as Gymnasium leaves them: 0 or None"""
-        names = [name for name in infos if not name.startswith("_") and (infos[f"_{name}"] & where).any()]
         out = {}
-        for name in names:
-            mask = infos[f"_{name}"] & where
-            value = np.zeros_like(infos[name]) if infos[name].dtype != object else np.full(len(where), None, dtype=object)
-            value[mask] = infos[name][mask]
-            out |= {name: value, f"_{name}": mask}
+        for name in [name for name in infos if not name.startswith("_")]:
+            mask, value = infos[f"_{name}"] & where, infos[name]
+            if mask.any():
+                named = isinstance(value, np.ndarray)
+                out |= self._some(name, np.where(mask.cpu().numpy(), value, None) if named else torch.where(mask, value, 0), mask)
         return out
 
-    def _league_info(self, trainer=None) -> dict:
+    def _league_info(self, trainer: torch.Tensor | None = None) -> dict:
         if not self.league:
             return {}
-        trainer, full = (self.match.trainer.numpy() if trainer is None else trainer).astype(np.int64), lambda x: np.full(self.num_envs, x)
-        entries = dict(generation=full(self.league.generation), random_league=full(False), difficulty=full(int(self.difficulty)),
-                       trainer_index=trainer, trainer=self.names[trainer], trainers_defeated=trainer.copy())
+        trainer = (self._read_out(self.match.trainer) if trainer is None else trainer).long()
+        full = functools.partial(torch.full_like, trainer)
+        entries = dict(generation=full(self.league.generation), random_league=full(0, dtype=torch.bool), difficulty=full(int(self.difficulty)),
+                       trainer_index=trainer, trainer=self.names[trainer.cpu().numpy()], trainers_defeated=trainer.clone())
         return {key: value for name, values in entries.items() for key, value in self._some(name, values).items()}
 
     def _ended_info(self, over, done, terminated, won, before) -> dict:
         if not self.league:
             return {}
-        infos = self._league_info(np.where(done, before, self.match.trainer.numpy()))
-        won, complete = won & terminated, won & terminated & done
-        infos["trainers_defeated"][complete] += 1
-        infos |= self._some("battle_won", won, terminated) | self._some("league_complete", complete, over)
+        infos = self._league_info(torch.where(done, before, self._read_out(self.match.trainer)))
+        won = won & terminated
+        infos["trainers_defeated"] += won & done
+        infos |= self._some("battle_won", won, terminated) | self._some("league_complete", won & done, over)
         ahead = over & ~done
         if ahead.any():
-            infos |= self._some("defeated_trainer", np.where(ahead, self.names[before], None), ahead)
+            infos |= self._some("defeated_trainer", np.where(ahead.cpu().numpy(), self.names[before.cpu().numpy()], None), ahead)
         return infos
 
+    @on_torch_stream
     def render(self, env_idx: int | None = None):
         """The replay of each environment's last finished battle as HTML, None before the first. It plays those battles again, so ask when you need
         them: ``info`` has no ``replay_html``."""

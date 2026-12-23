@@ -134,6 +134,10 @@ def _get_parameter_catalog(
         const supportsTera = (
             dex.gen === 9 && !dex.currentMod.startsWith('champions') && !validator.ruleTable.has('terastalclause')
         ) || validator.ruleTable.has('bonustypemod');
+        // Custom Game accepts any item that Showdown knows, so a Generation 4 team could hold an Ability Shield. Only the
+        // items that a generation's own games have are offered: Showdown marks the others Past, Future, Unobtainable, CAP
+        // or Custom. Generation 1 has no held items.
+        const isEligibleItem = item => dex.gen >= 2 && item.gen <= dex.gen && !item.isNonstandard;
         const catalog = {
             species: speciesPool.map(species => species.name),
             aliases: {},
@@ -142,7 +146,7 @@ def _get_parameter_catalog(
             gender: {},
             tera_type: {},
             item: dex.items.all()
-                .filter(item => item.exists && !validator.checkItem({ name: 'Pokemon' }, item, {}))
+                .filter(item => item.exists && isEligibleItem(item) && !validator.checkItem({ name: 'Pokemon' }, item, {}))
                 .map(item => item.name),
             nature: dex.gen <= 2 ? [null] : dex.natures.all()
                 .filter(nature => nature.exists && !validator.checkNature({ name: 'Pokemon' }, nature, {}))

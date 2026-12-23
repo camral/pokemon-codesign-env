@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 wp = pytest.importorskip("warp")
+torch = pytest.importorskip("torch")
 
 from gymnasium.vector.utils import batch_space  # noqa: E402
 from test_warp_engine import SHOWDOWN, needs_showdown, packed, play_in_showdown, told  # noqa: E402
@@ -15,7 +16,7 @@ from test_warp_engine import SHOWDOWN, needs_showdown, packed, play_in_showdown,
 from pokemon_codesign_env.configs import TeamSearchConfig  # noqa: E402
 from pokemon_codesign_env.gym_utils import make_vec  # noqa: E402
 from pokemon_codesign_env.team_designer import TeamDesigner  # noqa: E402
-from pokemon_codesign_env.warp_engine.designs import TeamDesigns, bundled_format, design_space, playable  # noqa: E402
+from pokemon_codesign_env.warp_engine.designs import TeamDesigns, bundled_format, design_space  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import Engine  # noqa: E402
 from pokemon_codesign_env.warp_engine.play import SKIP  # noqa: E402
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
@@ -71,7 +72,6 @@ def test_random_attributes_follow_the_designer():
             assert len(set(moves)) == len(moves) == min(4, len(legal)) and set(moves) <= legal, (names, name)
     designer = TeamDesigner(config, validate_teams=False)
     designer.rng = np.random.default_rng(1)
-    designer.parameter_spaces["item", None] = dict(type="categorical", values=playable(designer.get_parameter_space("item")["values"]))
     count = 1000
     teams = [read_sheet(designer.yield_team(), tables) for _ in range(count)]
     want = Engine(None, np.zeros((count, 4))).team_arrays([[team, team] for team in teams])
@@ -88,14 +88,19 @@ def test_random_attributes_follow_the_designer():
     assert set(got["start_item"].flat) <= {0, *ITEM_IDS.values()}
 
 
+def host(x):
+    """Tensors as NumPy arrays"""
+    return {name: host(value) for name, value in x.items()} if isinstance(x, dict) else x.cpu().numpy() if torch.is_tensor(x) else x
+
+
 def play(env, steps: int, seed: int = 0):
-    """Random legal actions; yields the result of every step"""
+    """Random legal actions; yields the result of every step, as NumPy arrays"""
     rng = np.random.default_rng(seed)
-    observation, infos = env.reset(seed=seed)
+    observation, infos = map(host, env.reset(seed=seed))
     yield observation, None, None, None, infos
     for _ in range(steps):
         mask = observation["action_mask"]
-        result = env.step((rng.random(mask.shape) * mask).argmax(1))
+        result = [host(x) for x in env.step((rng.random(mask.shape) * mask).argmax(1))]
         observation = result[0]
         yield result
 
@@ -120,7 +125,7 @@ def test_environment_steps(kind):
         assert reward.dtype == np.float64 and not (terminated & truncated).any()
         assert (infos.get("_final_obs", np.zeros(lanes, dtype=bool)) == done).all()
         for lane in np.flatnonzero(done):
-            final = infos["final_obs"][lane]
+            final = {name: value[lane] for name, value in infos["final_obs"].items()}
             assert env.single_observation_space.contains(final)
             if env.league and terminated[lane]:
                 complete = infos["league_complete"][lane]
@@ -134,7 +139,7 @@ def test_environment_steps(kind):
     pages = env.render()
     assert sum(page is not None for page in pages) > lanes // 2 and env.render(3) == pages[3]
     assert all("\n|start\n" in page and ("\n|win|" in page or "\n|tie" in page) for page in pages if page)
-    common = {"embodiment_rejected", "final_obs", "final_info"}
+    common = {"embodiment_rejected", "final_obs", "final_info", "episode"}
     league = {"generation", "random_league", "difficulty", "trainer_index", "trainer", "trainers_defeated", "battle_won", "league_complete",
               "defeated_trainer"}
     assert set(seen) == (common | league if env.league else common)
@@ -150,7 +155,8 @@ def test_seeds_and_designs():
 
     env.embodiment_space.seed(0)
     design, bad = env.embodiment_space.sample(), {"pokemon_0": {}}
-    observation, infos = env.reset(seed=0, options=[dict(embodiment=x) for x in (design, bad, None, env.embodiment_space.to_index(design))])
+    options = [dict(embodiment=x) for x in (design, bad, None, env.embodiment_space.to_index(design))]
+    observation, infos = map(host, env.reset(seed=0, options=options))
     assert infos["embodiment_rejected"].tolist() == [False, True, False, False] and infos["embodiment_rejection_reason"][1]
     assert observation["action_mask"][1].tolist() == [1] + [0] * 9 and not observation["continuous"][1].any()
     with pytest.raises(RuntimeError, match="rejected"):
@@ -169,12 +175,14 @@ def test_make_vec():
     """The Warp backend behind the package's own constructor and wrappers"""
     config = TeamSearchConfig(format=FORMAT, species="optimized")
     env, bases = make_vec(num_envs=8, backend="warp", embodiment_config=config)
-    observation, infos, rejected = env.reset(seed=0, embodiment=bases)
+    observation, infos, rejected = map(host, env.reset(seed=0, embodiment=bases))
     assert not rejected.any() and env.observation_space.contains(observation)
     total, length = np.zeros(8), np.zeros(8)
     ended = 0
     for _ in range(300):
-        observation, reward, terminated, truncated, infos = env.step(observation["action_mask"].argmax(1))
+        kept = env.step(torch.from_numpy(observation["action_mask"].argmax(1)))
+        assert all(torch.is_tensor(x) and x.device == env.env.device for x in (*kept[0].values(), *kept[1:4]))
+        observation, reward, terminated, truncated, infos = map(host, kept)
         total += reward
         length += 1
         for lane in np.flatnonzero(terminated | truncated):
@@ -187,6 +195,25 @@ def test_make_vec():
     env.close()
     with pytest.raises(ValueError, match="backend"):
         make_vec(backend="jax")
+
+
+def test_tensors_are_kept_and_moved_safely():
+    """What a step returned stays as it was, and Torch reads only finished work: both devices give the same episodes"""
+    runs = {}
+    for device in dict.fromkeys(("cuda" if torch.cuda.is_available() else "cpu", "cpu")):
+        env = WarpVecEnv(16, device=device)
+        observation, _ = env.reset(seed=5)
+        kept = []
+        for k in range(40):
+            result = env.step((observation["action_mask"] * torch.arange(1, 11, device=device).roll(k)).argmax(1))
+            observation = result[0]
+            kept.append((observation, host(observation), result[1], host(result[1])))
+        assert all((host(a)[name] == b[name]).all() for a, b, _, _ in kept for name in b) and all((host(r) == s).all() for _, _, r, s in kept)
+        runs[device] = [(b, s) for _, b, _, s in kept]
+    first, *others = runs.values()
+    for other in others:
+        for (a, r), (b, s) in zip(first, other):
+            assert np.allclose(r, s, atol=1e-12) and all(np.allclose(a[name], b[name], atol=1e-6) for name in a)
 
 
 def test_what_the_engine_does_not_play():

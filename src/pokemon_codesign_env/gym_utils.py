@@ -306,7 +306,9 @@ class ServerOwningVecEnv(VectorWrapper):
             options = [{"embodiment": values} for values in self._embodiments_for_each_environment(embodiment)]
         observations, infos = self.env.reset(seed=seed, options=options)
         rejected = infos.get("embodiment_rejected")
-        self.embodiment_rejected = np.zeros(self.num_envs, dtype=bool) if rejected is None else np.asarray(rejected, dtype=bool)
+        if isinstance(rejected, (list, tuple, np.ndarray)):  # the Warp backend's is a Torch tensor and stays one
+            rejected = np.asarray(rejected, dtype=bool)
+        self.embodiment_rejected = np.zeros(self.num_envs, dtype=bool) if rejected is None else rejected
         return observations, infos, self.embodiment_rejected
 
     def step(self, actions):
@@ -317,7 +319,7 @@ class ServerOwningVecEnv(VectorWrapper):
         letting it surface as a failure inside a worker.
         """
         if self.embodiment_rejected.any():
-            rejected = np.flatnonzero(self.embodiment_rejected).tolist()
+            rejected = [index for index, flag in enumerate(self.embodiment_rejected.tolist()) if flag]
             raise RuntimeError(
                 f"environments {rejected} were given an embodiment that was rejected, so they have "
                 f"no battle to step; reset them with designs this environment accepts"
@@ -381,7 +383,7 @@ def make_vec(
         environments and report ready.
     :param backend: "showdown" (default) or "warp", which plays the battles on the GPU in this process, without Node or
         servers. Warp covers Generation 4 so far and raises NotImplementedError for the rest. It ignores the options
-        about shards, workers and timeouts, takes `device`, gives every environment the same base design, and writes
+        about shards, workers and timeouts, takes `device`, returns Torch tensors on it (CUDA by default), gives every environment the same base design, and writes
         replays on `render()` instead of putting them in the infos.
     """
     if backend not in ("showdown", "warp"):
@@ -390,9 +392,9 @@ def make_vec(
         if num_envs < 1:
             raise ValueError(f"num_envs must be at least one, got {num_envs}")
         from pokemon_codesign_env.warp_engine.vector_env import WarpVecEnv
-        warp_env = WarpVecEnv(num_envs, opponent, showdown_path=showdown_path, **env_kwargs)
+        warp_env = WarpVecEnv(num_envs, opponent, showdown_path=showdown_path, monitor=monitor, **env_kwargs)
         base_embodiments = [warp_env.base_embodiment] * num_envs
-        return ServerOwningVecEnv(SameStepEpisodeStatistics(warp_env) if monitor else warp_env, None, None), base_embodiments
+        return ServerOwningVecEnv(warp_env, None, None), base_embodiments
     if "server_configuration" in env_kwargs:
         raise ValueError("server_configuration cannot be set; make_vec launches and owns its Showdown servers")
     if shards is None:

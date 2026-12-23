@@ -10,7 +10,7 @@ from poke_env.data import GenData, to_id_str
 
 from ..configs import FormatConfig, TeamSearchConfig
 from ..showdown import seed_parameter_catalogs
-from ..spaces import Categorical, TeamDesignSpace
+from ..spaces import TeamDesignSpace
 from .random_teams import hit_points
 from .rng import Seed, below, draw, next_seed
 from .state import MOVES, TEAM, Batch
@@ -29,18 +29,9 @@ def designs_of(gen: int) -> dict:
     return json.loads((Path(__file__).parent / "data" / f"gen{gen}_designs.json").read_text())
 
 
-def playable(items: list) -> list:
-    """Custom Game also takes the items of later generations, which the engine does not have"""
-    return [item for item in items if item is None or to_id_str(item) in ITEM_IDS]
-
-
 def design_space(config: TeamSearchConfig) -> TeamDesignSpace:
     use_bundled_values(config)
-    space = TeamDesignSpace(config)
-    for key in space.pokemon_keys:
-        if "item" in space[key].spaces:
-            space[key].spaces["item"] = Categorical(playable(space[key]["item"].values))
-    return space
+    return TeamDesignSpace(config)
 
 
 def bundled_format(format_id: str, showdown_path: Path) -> FormatConfig:
@@ -261,7 +252,7 @@ class TeamDesigns:
         d.ev_cap, d.ev_budget, d.iv_cap, d.iv_budget = config.ev_per_stat_cap, config.ev_budget, config.iv_max, config.iv_budget
         row = lambda name: t.species_id[to_id_str(name)]  # noqa: E731
         d.all_species = number([row(name) for name in catalog["species"]])
-        d.items = number([ITEM_IDS[to_id_str(item)] if item else 0 for item in playable(catalog["item"])])
+        d.items = number([ITEM_IDS[to_id_str(item)] if item else 0 for item in catalog["item"]])
         places = {stat: k + 1 for k, stat in enumerate(STATS)}
         pairs = [t.natures[name.lower()] for name in catalog["nature"]]
         d.natures = number([(places[up], places[down]) if up != down else (0, 0) for up, down in pairs])

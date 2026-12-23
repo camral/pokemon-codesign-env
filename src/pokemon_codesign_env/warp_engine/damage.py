@@ -63,6 +63,15 @@ def user_slot(b: Batch, i: int, u: int) -> int:
     return active(b, i, u)
 
 
+@wp.func
+def missed(b: Batch, i: int, u: int, t: int):
+    note(b, i, MISSED)
+    who = ref(b, i, u)
+    if b[0].absent[i] != 0:
+        who = 16 * u + b[0].absent[i] - 1
+    write(b, i, T.miss, who, 0, ref(b, i, t), 0, 0)
+
+
 # Accuracy
 
 
@@ -93,7 +102,8 @@ def out_of_reach(b: Batch, i: int, u: int, t: int) -> bool:
         return False
     row = mv(b, i, C.row)
     if has(b, i, t, V.fly) or has(b, i, t, V.bounce):
-        return not (row == M.gust or row == M.twister or row == M.skyuppercut or row == M.thunder)
+        return not (row == M.gust or row == M.twister or row == M.skyuppercut or row == M.thunder or row == M.hurricane
+                    or row == M.smackdown or row == M.thousandarrows)
     if has(b, i, t, V.dig):
         return not (row == M.earthquake or row == M.magnitude)
     if has(b, i, t, V.dive):
@@ -250,7 +260,7 @@ def accuracy_event(b: Batch, i: int, u: int, t: int) -> int:
 
 @wp.func(inline=False)
 def hits_modern(b: Batch, i: int, u: int, t: int) -> bool:
-    """``hitStepAccuracy`` from Gen 5, where the stages of both Pokemon count together. A Pokemon that an OHKO move cannot hit says so here."""
+    """``hitStepAccuracy`` from Gen 5, where the stages of both Pokemon count together. It also tells of a miss."""
     row = mv(b, i, C.row)
     sure = mv(b, i, C.accuracy) == 0
     accuracy = int(mv(b, i, C.accuracy))
@@ -280,7 +290,10 @@ def hits_modern(b: Batch, i: int, u: int, t: int) -> bool:
     factor = accuracy_event(b, i, u, t)
     if factor == 0 or sure:
         return True
-    return roll(b, i, 100) < modify(accuracy, factor)
+    if roll(b, i, 100) < modify(accuracy, factor):
+        return True
+    missed(b, i, u, t)
+    return False
 
 
 @wp.func(inline=False)
@@ -531,12 +544,13 @@ def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
 def crit(b: Batch, i: int, u: int, t: int) -> bool:
     """The ``ModifyCritRatio`` event, the draw and the ``CriticalHit`` event"""
     ratio = mv(b, i, C.crit_ratio) + 0
-    if has(b, i, u, V.focusenergy):
+    here = b[0].absent[i] == 0
+    if here and has(b, i, u, V.focusenergy):
         ratio += 2
-    if has_ability(b, i, u, A.superluck):
+    if here and has_ability(b, i, u, A.superluck):
         ratio += 1
     item = held(b, i, u)
-    if not ignores_item(b, i, u):
+    if here and not ignores_item(b, i, u):
         number = b[0].species_table[b[0].forme[u, i], 0]
         if b[0].gen > 4:
             number = base_number(b, i, u)
@@ -719,11 +733,17 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
         down = wp.min(down, 0)
     if mv(b, i, C.ignore_defense) != 0:
         down = 0
-    attack = staged(b[0].stat[attacker, attack_stat, i], boost_event(b, i, u, attack_stat, up))
+    slot = user_slot(b, i, u)
+    here = b[0].absent[i] == 0
+    strength = b[0].stat[attacker, attack_stat, i] + 0
+    if not here:
+        up = 0
+        strength = spread_stat(b, i, u, slot, b[0].species[u, slot, i], attack_stat)
+    attack = staged(strength, boost_event(b, i, u, attack_stat, up))
     defense = staged(b[0].stat[t, defense_stat, i], boost_event(b, i, t, defense_stat, down))
     attack = power_event(b, i, wp.where(physical, EV.ModifyAtk, EV.ModifySpA), u, t, attack)
     defense = power_event(b, i, wp.where(defense_stat == DEF, EV.ModifyDef, EV.ModifySpD), t, u, defense)
-    level = b[0].level[u, active(b, i, u), i]
+    level = b[0].level[u, slot, i]
     value = int(wp.int64(2 * level // 5 + 2) * wp.int64(power) * wp.int64(attack) // wp.int64(wp.max(defense, 1)) // wp.int64(50)) + 2
     value = power_event(b, i, EV.WeatherModifyDamage, u, t, value)
     if critical:
@@ -731,8 +751,11 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
     value = value * (100 - roll(b, i, 16)) // 100
     if kind != b[0].no_type:
         stab = 4096
-        if has_type(b, i, u, kind):
-            stab = wp.where(has_ability(b, i, u, A.adaptability), 8192, 6144)
+        if here:
+            if has_type(b, i, u, kind):
+                stab = wp.where(has_ability(b, i, u, A.adaptability), 8192, 6144)
+        elif b[0].species_table[b[0].species[u, slot, i], 1] == kind or b[0].species_table[b[0].species[u, slot, i], 2] == kind:
+            stab = 6144
         value = modify(value, stab)
     strong = wp.clamp(effectiveness(b, i, t, kind), -6, 6)
     set_mv(b, i, C.type_mod, strong)
@@ -742,7 +765,7 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
         if critical:
             say(b, i, T.crit, t)
     value = halved(value, strong)
-    if status(b, i, u) == BRN and physical and not has_ability(b, i, u, A.guts) and (b[0].gen < 6 or mv(b, i, C.row) != M.facade):
+    if status(b, i, u) == BRN and physical and here and not has_ability(b, i, u, A.guts) and (b[0].gen < 6 or mv(b, i, C.row) != M.facade):
         value = modify(value, 2048)
     if b[0].gen == 5:
         return final_phase(b, i, u, t, wp.max(value, 1))

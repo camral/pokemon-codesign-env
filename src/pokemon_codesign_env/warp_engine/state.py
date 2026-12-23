@@ -61,7 +61,7 @@ STATE = dict(
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
     # Conditions
     on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)), data=(2, len(CONDITIONS)), extra=(2, len(CONDITIONS)), by=(2,
-            len(CONDITIONS)), weather=(), last_item=(2,), left=(2,), request=(2,),
+            len(CONDITIONS)), weather=(), last_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
     # The move in use: a copy of its row, its user and target. ``moving`` is 0 when there is none
     # ``absent`` is 1 + the slot of a user that has left (Future Sight). ``call`` is a move that a move or condition calls: row, user, caller, how
     # the calling move goes on

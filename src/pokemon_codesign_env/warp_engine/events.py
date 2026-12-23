@@ -140,7 +140,8 @@ def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
         present = present or b[0].in_play[source, i] != 0
     if not present:
         return add_field(b, i, h, base + ON)
-    h = add_pokemon(b, i, h, base + ON, target)
+    if b[0].absent[i] == 0 or b[0].user[i] != target or b[0].gen == 4:  # a user that has left the field has nothing that acts
+        h = add_pokemon(b, i, h, base + ON, target)
     if hp(b, i, target) > 0:
         h = add_pokemon(b, i, h, base + ALLY, target)
         h = add_pokemon(b, i, h, base + ANY, target)

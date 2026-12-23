@@ -34,7 +34,7 @@ TEXT = dict(
     future="|-start|{who}|{what}", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
     attract_end="|-end|{who}|move: Attract{from_}", slow_start="|-start|{who}|ability: Slow Start", slow_end="|-end|{who}|Slow Start",
     slow_silent="|-end|{who}|Slow Start|[silent]", bide_end="|-end|{who}|move: Bide",
-    seed_end="|-end|{who}|Leech Seed|[from] move: Rapid Spin|[of] {who}", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}",
+    seed_end="|-end|{who}|Leech Seed|[from] move: Rapid Spin|[of] {who}", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}", side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
     spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}",
     weather_goes_on="|-weather|{what}|[upkeep]",
     weather_end="|-weather|none",
@@ -48,7 +48,7 @@ TEXT = dict(
     supereffective="|-supereffective|{who}", resisted="|-resisted|{who}", crit="|-crit|{who}", ohko="|-ohko", hitcount="|-hitcount|{who}|{value}",
     cant="|cant|{who}|{reason}{using}", damp="|cant|{who}|ability: Damp|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
     active="|-activate|{who}|{full}{of_}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
-    leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|move: Spite|{move}|{number}",
+    mimic="|-start|{who}|Mimic|{move}", leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|move: Spite|{move}|{number}",
     broken="|-activate|{who}|{full}|[broken]", protected="|-activate|{who}|Protect", sub_hit="|-activate|{who}|Substitute|[damage]",
     magnitude="|-activate|{who}|move: Magnitude|{magnitude}", beat_up="|-activate|{who}|move: Beat Up|[of] {name}",
     skill_swap="|-activate|{who}|Skill Swap|||[of] {other}", pay_day="|-fieldactivate|move: Pay Day", perish_song="|-fieldactivate|move: Perish Song",
@@ -59,7 +59,8 @@ TEXT = dict(
     warned="|-activate|{who}|{full}|{move}|[of] {other}", frisked="|-item|{who}|{what}|[from] ability: Frisk|[of] {other}",
     frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}",
     forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}")
-MODERN = dict(protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]")  # from Gen 5 in other words
+MODERN = dict(protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
+              skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
 KINDS = list(TEXT)
 STILL, MISSED, NO_TARGET = 1, 2, 3  # what can be added to the line of a move
@@ -71,8 +72,10 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "In Gens 3-4, Knock Off only makes the target's item unusable; it cannot obtain a new item.",
          "{what} did not hit because the target is fainted.",
          "In Gen 8+, Future attacks will never resolve when used on the 255th turn or later.",
-         "In Gen 7, Stockpile keeps track of how many times it successfully altered each stat individually.")
-HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile"))})
+         "In Gen 7, Stockpile keeps track of how many times it successfully altered each stat individually.",
+         "A Pokemon can't switch between when it runs out of HP and when it faints",
+         "In Gen 8+, Wish will never resolve when used on the {what}th turn.")
+HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
@@ -198,7 +201,8 @@ class _Fields(dict):
         return "1 turn" if self.number_ == 1 else f"{self.number_} turns"
 
     def get_hint(self):
-        return HINTS[self.number_].format(what=self._name(self.effect) if self.effect else "")
+        what = self.effect if self.number_ == HINT.wish else self._name(self.effect) if self.effect else ""
+        return HINTS[self.number_].format(what=what)
 
     def get_hp(self):
         if self.health == 0:
@@ -207,6 +211,8 @@ class _Fields(dict):
         return f"{self.health}/{self.script.max_hp[self.a >> 4][self.a & 7]}{' ' + ill if ill else ''}"
 
     def get_harm(self):
+        if self.tables.gen > 4 and self.b < 0 and self.effect in (MOVE_EFFECT + M.jumpkick, MOVE_EFFECT + M.highjumpkick):
+            return f"|[from] {self._name(self.effect)}"
         if self.effect == 0 or self.effect >= MOVE_EFFECT:
             return ""
         if self.effect == V.partiallytrapped:

@@ -70,7 +70,7 @@ MOVE_COLUMNS = ["row", "power", "accuracy", "priority", "type", "category", "bas
                 "max_hits", "multiaccuracy", "drain_num", "drain_den",
                 "recoil_num", "recoil_den", "heal_num", "heal_den", "selfdestruct", "ohko", "fixed_damage", "struggle", "crash", "breaks_protect",
                 "will_crit", "ignore_defense", "ignore_evasion", "attack_stat", "defense_stat", "foe_attacks", "power_hook", "thaws_target",
-                "ignores_ability", "own_recoil", "steals_boosts", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
+                "ignores_ability", "own_recoil", "steals_boosts", "calls", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
                 "weather", "field", "side", "slot",
                 "force_switch", "self_switch", "sleep_usable", "number", *FLAGS, "secondaries", *(f"chance_{k}" for k in range(MAX_SECONDARIES)),
                 *(f"{part}_{name}" for part in ("main", *(f"sec{k}" for k in range(MAX_SECONDARIES))) for name in _EFFECT)]
@@ -287,7 +287,7 @@ class Tables:
                     # The stat a move uses in place of its category's, plus 1
                     attack_stat=_stat(move.get("overrideOffensiveStat")), defense_stat=_stat(move.get("overrideDefensiveStat")),
                     power_hook="onBasePower" in move["hooks"], thaws_target=move.get("thawsTarget", False),
-                    ignores_ability=move.get("ignoreAbility", False), steals_boosts=move.get("stealsBoosts", False),
+                    ignores_ability=move.get("ignoreAbility", False), steals_boosts=move.get("stealsBoosts", False), calls=move.get("callsMove", False),
                     own_recoil="mindBlownRecoil" in move or 2 * ("chloroblastRecoil" in move), terrain=CONDITION_IDS.get(move.get("terrain"), 0),
                     self_chance=(move.get("self") or {}).get("chance", 100),
                     **{f"after_{stat}": move.get("selfBoost", {}).get("boosts", {}).get(stat, 0) for stat in BOOSTS})

@@ -11,7 +11,7 @@ from .state import *  # noqa: F403
 from .tables import EV, FALSE_SWIPE_ROW
 
 # Showdown's action orders, which also name the action
-INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, RUN_SWITCH, SWITCH_OUT, USE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 101, 103, 200, 201, 300
+INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, RUN_SWITCH, SWITCH_OUT, CHARGE_MOVE, USE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 101, 103, 107, 200, 201, 300
 Action = wp.types.vector(length=6, dtype=int)  # kind, priority in tenths, speed, side, slot, argument
 
 
@@ -890,6 +890,9 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
         b[0].by[s, c, i] = active(b, i, source)
     if volatile == V.partiallytrapped:
         b[0].data[s, c, i] = effect - FX.move
+        b[0].extra[s, c, i] = wp.where(b[0].gen < 6, 16, 8)
+        if has_item(b, i, source, I.bindingband):
+            b[0].extra[s, c, i] = wp.where(b[0].gen < 6, 8, 6)
     elif volatile == V.stockpile:
         b[0].data[s, c, i] = 1
     elif volatile == V.disable or volatile == V.encore or volatile == V.choicelock:

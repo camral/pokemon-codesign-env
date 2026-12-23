@@ -80,7 +80,7 @@ HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout",
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
-               flashfire="ability: Flash Fire", focusenergy="move: Focus Energy", foresight="Foresight", healblock="move: Heal Block",
+               flashfire="ability: Flash Fire", focusenergy="move: Focus Energy{hushed}", foresight="Foresight", healblock="move: Heal Block",
                imprison="move: Imprison", ingrain="move: Ingrain", leechseed="move: Leech Seed", magnetrise="Magnet Rise", miracleeye="Miracle Eye",
                mudsport="Mud Sport", nightmare="Nightmare", powertrick="Power Trick", stockpile="stockpile{value}", substitute="Substitute",
                taunt="move: Taunt", torment="Torment", uproar="Uproar", watersport="move: Water Sport", attract="Attract{from_}{of_}",
@@ -213,6 +213,9 @@ class _Fields(dict):
 
     def get_future(self):
         return self.get_what() if self.effect == MOVE_EFFECT + M.doomdesire else self.get_full()
+
+    def get_hushed(self):
+        return "|[silent]" if self.reason_ in (MOVE_EFFECT + M.psychup, MOVE_EFFECT + M.transform) else ""
 
     def get_harm(self):
         if self.tables.gen > 4 and self.b < 0 and self.effect in (MOVE_EFFECT + M.jumpkick, MOVE_EFFECT + M.highjumpkick):

@@ -631,6 +631,8 @@ def residual(b: Batch, i: int):
                     b[0].turns[s, c, i] = b[0].turns[s, c, i] - 1
                     if b[0].turns[s, c, i] == 0:
                         expire(b, i, s, effect)
+                        if effect == V.futuremove and b[0].gen > 4:
+                            faint_messages(b, i, False, True)
                         if b[0].ended[i] != 0:
                             return
                         continue

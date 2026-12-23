@@ -1188,6 +1188,10 @@ def set_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -> 
         if status(b, i, source) == 0:
             if begin_status(b, i, source, back, s, A.synchronize) == TRUE:
                 after_status(b, i, source, back)
+                if b[0].gen > 4 and has_ability(b, i, source, A.synchronize) and not suppressed(b, i, source, A.synchronize):  # and back again
+                    say(b, i, T.active, source, what=A.synchronize)
+                    if hp(b, i, s) > 0 and b[0].in_play[s, i] != 0:
+                        same_status(b, i, s, source, A.synchronize)
                 lum_berry(b, i, source)
     lum_berry(b, i, s)
     return TRUE

@@ -1349,11 +1349,8 @@ def damaging_hit_event(b: Batch, i: int, u: int, t: int, amount: int):
                 if not has_type(b, i, t, kind):
                     if set_type(b, i, t, kind):
                         say(b, i, T.typechange, t, value=kind, cause=effect)
-        elif effect == I.jabocaberry:
-            if category == 0:
-                recoil_berry(b, i, u, t, effect)
-        elif effect == I.rowapberry:
-            if category == 1:
+        elif effect == I.jabocaberry or effect == I.rowapberry:
+            if category == int(effect == I.rowapberry) and (b[0].gen < 7 or (b[0].absent[i] == 0 and hp(b, i, u) > 0)):
                 recoil_berry(b, i, u, t, effect)
         elif touch:
             if effect == A.aftermath:

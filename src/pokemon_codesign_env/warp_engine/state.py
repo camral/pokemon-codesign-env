@@ -65,6 +65,9 @@ STATE = dict(
     # Abilities that act once per battle and have done so (bits by Pokemon); what Opportunist will copy: 256 * its place + the stages
     # and the Pokemon that Illusion makes each one look like (1 + slot, 0 for none)
     spent=(2, TEAM), gain=(2, 2, 7), item_data=(2,), disguise=(2, TEAM),
+    # 1 + the slot of the Pokemon that is Terastallized, whether the side has done it, and the types that a Stellar one has boosted (bits)
+    # ``tera_shown``: Illusion has shown the type of that Pokemon on the bench
+    tera=(2,), tera_used=(2,), stellar_used=(2,), tera_shown=(2,),
     marks=(2, TEAM),  # REGRESSES, BONDED and HERO_TOLD
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
@@ -515,8 +518,43 @@ def plated(b: Batch, i: int, s: int) -> bool:
 
 
 @wp.func
+def tera_at(b: Batch, i: int, s: int, slot: int) -> int:
+    """1 + the type that this Pokemon has Terastallized into, or 0"""
+    if b[0].gen < 9 or b[0].tera[s, i] != 1 + slot:
+        return 0
+    return 1 + b[0].tera_type[s, slot, i]
+
+
+@wp.func
+def tera_of(b: Batch, i: int, s: int) -> int:
+    return tera_at(b, i, s, active(b, i, s))
+
+
+@wp.func
+def is_stellar(b: Batch, i: int, s: int) -> bool:
+    return b[0].gen > 8 and tera_of(b, i, s) == 1 + b[0].stellar
+
+
+@wp.func
+def see_tera(b: Batch, i: int, s: int):
+    """``apparentType`` of a Terastallized Pokemon"""
+    if tera_of(b, i, s) != 0:
+        b[0].seen_types[s, 0, i] = tera_of(b, i, s) - 1
+        b[0].seen_types[s, 1, i] = b[0].no_type
+
+
+@wp.func
 def type_of(b: Batch, i: int, s: int, k: int) -> int:
-    """``getTypes``: Roost takes Flying away, and from Gen 5 Arceus has the type of its plate. Type 2 is one that a move has added."""
+    """``getTypes``. A Terastallized Pokemon has one type, unless that is Stellar."""
+    tera = tera_of(b, i, s)
+    if tera != 0 and tera - 1 != b[0].stellar:
+        return wp.where(k == 0, tera - 1, b[0].no_type)
+    return own_type(b, i, s, k)
+
+
+@wp.func
+def own_type(b: Batch, i: int, s: int, k: int) -> int:
+    """``getTypes`` before Terastallization: Roost takes Flying away, and from Gen 5 Arceus has the type of its plate. Type 2 is one that a move has added."""
     if k == 2:
         return wp.where(b[0].extra_type[s, i] == 0, b[0].no_type, b[0].extra_type[s, i] - 1)
     if b[0].gen > 4:
@@ -536,7 +574,7 @@ def type_of(b: Batch, i: int, s: int, k: int) -> int:
 
 @wp.func
 def has_type(b: Batch, i: int, s: int, kind: int) -> bool:
-    return type_of(b, i, s, 0) == kind or type_of(b, i, s, 1) == kind or b[0].extra_type[s, i] == kind + 1
+    return type_of(b, i, s, 0) == kind or type_of(b, i, s, 1) == kind or type_of(b, i, s, 2) == kind
 
 
 @wp.func
@@ -553,6 +591,8 @@ def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
         return False
     number = b[0].species_table[b[0].forme[s, i], 0]
     if b[0].gen > 4 and (number == 493 or number == 773):  # Arceus, Silvally
+        return False
+    if tera_of(b, i, s) != 0 or (b[0].gen > 8 and kind == b[0].stellar):
         return False
     b[0].types[s, 0, i] = kind
     b[0].types[s, 1, i] = b[0].no_type

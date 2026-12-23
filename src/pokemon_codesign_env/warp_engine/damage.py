@@ -461,6 +461,8 @@ def newer_power(b: Batch, i: int, u: int, t: int, row: int, power: int) -> int:
     """``move_power`` for moves that came after Gen 4"""
     if row == M.acrobatics:
         return wp.where(held(b, i, u) == 0, 2 * power, power)
+    if row == M.terablast:
+        return wp.where(is_stellar(b, i, u), 100, power)
     if row == M.boltbeak or row == M.fishiousrend:
         return wp.where(b[0].newly_switched[t, i] != 0 or will_move(b, i, t) >= 0, 2 * power, power)
     if row == M.dragonenergy:
@@ -834,6 +836,47 @@ def formula(b: Batch, i: int, u: int, t: int, power: int) -> int:
 
 
 @wp.func
+def tera_stab(b: Batch, i: int, u: int, slot: int, kind: int) -> int:
+    """The bonus for a move of a type that a Terastallized user has now or had before, in 4096ths"""
+    tera = tera_at(b, i, u, slot) - 1
+    species = b[0].species[u, slot, i] + 0
+    own = b[0].species_table[species, 1] == kind or b[0].species_table[species, 2] == kind
+    if b[0].absent[i] == 0:
+        species = b[0].forme[u, i] + 0
+        own = own_type(b, i, u, 0) == kind or own_type(b, i, u, 1) == kind or own_type(b, i, u, 2) == kind
+    if tera == b[0].stellar:
+        if ((b[0].stellar_used[u, i] >> kind) & 1) != 0 and mv(b, i, C.stellar) == 0:
+            return wp.where(own, 6144, 4096)
+        set_mv(b, i, C.stellar, 1)
+        if species != S.terapagosstellar:
+            b[0].stellar_used[u, i] = b[0].stellar_used[u, i] | (1 << kind)
+        return wp.where(own, 8192, 4915)
+    if tera == kind:
+        if b[0].absent[i] == 0 and has_ability(b, i, u, A.adaptability):
+            return wp.where(own, 9216, 8192)
+        return wp.where(own, 8192, 6144)
+    return wp.where(own, 6144, 4096)
+
+
+@wp.func
+def tera_power(b: Batch, i: int, u: int, power: int) -> int:
+    """Weak moves of a Terastallized user's type have at least 60 power."""
+    tera = tera_at(b, i, u, user_slot(b, i, u))
+    if tera == 0 or power >= 60:
+        return power
+    row = mv(b, i, C.row)
+    kind = mv(b, i, C.type)
+    fits = tera - 1 == kind
+    if tera - 1 == b[0].stellar:
+        fits = kind == b[0].no_type or ((b[0].stellar_used[u, i] >> kind) & 1) == 0
+    if not fits or b[0].move[row, C.priority] > 0 or b[0].move[row, C.max_hits] > 1:
+        return power
+    if mv(b, i, C.callback) != 0 and (mv(b, i, C.power) == 0 or mv(b, i, C.power) == 150):
+        return power
+    return 60
+
+
+@wp.func
 def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
     """The end of ``getDamage`` and ``modifyDamage`` from Gen 5"""
     physical = mv(b, i, C.category) == 0
@@ -880,6 +923,8 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
                 stab = wp.where(has_ability(b, i, u, A.adaptability), 8192, 6144)
         elif b[0].species_table[b[0].species[u, slot, i], 1] == kind or b[0].species_table[b[0].species[u, slot, i], 2] == kind:
             stab = 6144
+        if tera_at(b, i, u, slot) != 0:
+            stab = tera_stab(b, i, u, slot, kind)
         value = modify(value, stab)
     strong = wp.clamp(effectiveness_now(b, i, t, kind), -6, 6)
     set_mv(b, i, C.type_mod, strong)
@@ -935,5 +980,5 @@ def get_damage(b: Batch, i: int, u: int, t: int, may_crit: bool) -> int:
     if power == 0:
         return 0
     if b[0].gen > 4:
-        return formula_modern(b, i, u, t, power)
+        return formula_modern(b, i, u, t, tera_power(b, i, u, power))
     return formula(b, i, u, t, power)

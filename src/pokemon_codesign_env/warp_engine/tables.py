@@ -54,7 +54,7 @@ CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, 
 
 PREFIX_NAMES = ("", "Ally", "Any", "Foe", "Source", "Side", "Field")
 PREFIXES = len(PREFIX_NAMES)
-EVENTS = ("Accuracy", "AfterBoost", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf", "AfterSetStatus", "BasePower", "BeforeMove", "BeforeSwitchOut",
+EVENTS = ("Accuracy", "AfterBoost", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf", "AfterSetStatus", "AfterTerastallization", "BasePower", "BeforeMove", "BeforeSwitchOut",
           "BeforeTurn", "CriticalHit", "Damage",
           "DamagingHit", "DisableMove", "DragOut", "EntryHazard", "Hit", "Immunity", "Invulnerability", "LockMove", "MaybeTrapPokemon",
           "ModifyAccuracy", "ModifyAtk", "ModifyBoost",
@@ -80,13 +80,13 @@ MOVE_COLUMNS = ["row", "power", "accuracy", "priority", "type", "category", "bas
                 "max_hits", "multiaccuracy", "drain_num", "drain_den",
                 "recoil_num", "recoil_den", "heal_num", "heal_den", "selfdestruct", "ohko", "fixed_damage", "struggle", "crash", "breaks_protect",
                 "will_crit", "ignore_defense", "ignore_evasion", "attack_stat", "defense_stat", "foe_attacks", "power_hook", "thaws_target",
-                "ignores_ability", "newer", "own_recoil", "steals_boosts", "calls", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
+                "ignores_ability", "newer", "callback", "own_recoil", "steals_boosts", "calls", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
                 "weather", "field", "side", "slot", "wide", "personal", "sheer_boost",
                 "force_switch", "self_switch", "sleep_usable", "number", *FLAGS, "secondaries", *(f"chance_{k}" for k in range(MAX_SECONDARIES)),
                 *(f"{part}_{name}" for part in ("main", *(f"sec{k}" for k in range(MAX_SECONDARIES))) for name in _EFFECT)]
 # What a move gathers while it is used
 ACTIVE_COLUMNS = ["hit", "total_damage", "crit", "type_mod", "ignore_ability", "bounced", "caller", "infiltrates", "self_dropped", "allies", "item",
-                  "cents", "skips_hit", "crashing", "whole", "typed_by", "sheer", "aura", "aura_break", "boosted", "bond"]
+                  "cents", "skips_hit", "crashing", "whole", "typed_by", "sheer", "aura", "aura_break", "boosted", "bond", "stellar"]
 COLUMN = {name: k for k, name in enumerate([*MOVE_COLUMNS, *ACTIVE_COLUMNS])}
 
 # Moves with a secondary effect that is code
@@ -321,7 +321,7 @@ class Tables:
                     # The stat a move uses in place of its category's, plus 1
                     attack_stat=_stat(move.get("overrideOffensiveStat")), defense_stat=_stat(move.get("overrideDefensiveStat")),
                     power_hook="onBasePower" in move["hooks"], thaws_target=move.get("thawsTarget", False),
-                    ignores_ability=move.get("ignoreAbility", False), newer="basePowerCallback" in move["handlers"] and name not in _load_moves(4), steals_boosts=move.get("stealsBoosts", False), calls=move.get("callsMove", False),
+                    ignores_ability=move.get("ignoreAbility", False), callback="basePowerCallback" in move["handlers"], newer="basePowerCallback" in move["handlers"] and name not in _load_moves(4), steals_boosts=move.get("stealsBoosts", False), calls=move.get("callsMove", False),
                     own_recoil="mindBlownRecoil" in move or 2 * ("chloroblastRecoil" in move), terrain=CONDITION_IDS.get(move.get("terrain"), 0),
                     self_chance=(move.get("self") or {}).get("chance", 100),
                     **{f"after_{stat}": move.get("selfBoost", {}).get("boosts", {}).get(stat, 0) for stat in BOOSTS})

@@ -10,6 +10,7 @@ from .state import *  # noqa: F403
 from .tables import EV, PREFIXES
 
 WAIT, MOVE, SWITCH = 0, 1, 2  # what a side is asked for
+TERA = 22  # the first of the four choices that Terastallize and move, numbered as poke-env does
 MAX_TURNS = 1000
 NO_ACTION = -1
 LATE = 64
@@ -308,7 +309,8 @@ def put_on_disguise(b: Batch, i: int, s: int) -> int:
         for position in range(1, b[0].size[s, i]):
             other = b[0].order[s, position, i]
             if b[0].fainted[s, other, i] == 0:
-                b[0].disguise[s, slot, i] = 1 + other
+                number = b[0].species_table[b[0].species[s, other, i], 0]
+                b[0].disguise[s, slot, i] = wp.where(tera_of(b, i, s) != 0 and (number == 1017 or number == 1024), 0, 1 + other)
     if b[0].disguise[s, slot, i] != 0:
         slot = b[0].disguise[s, slot, i] - 1
     return b[0].species[s, slot, i]
@@ -360,6 +362,10 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         b[0].last_item[s, i] = b[0].kept_item[s, slot, i]
         b[0].used_item[s, i] = 0
     clear_volatile(b, i, s, True, passes)
+    if b[0].tera[s, i] == 1 + slot and b[0].tera_shown[s, i] != 0 and move != M.batonpass and move != M.shedtail:
+        see_tera(b, i, s)
+    if b[0].tera[s, i] == 1 + old or b[0].tera[s, i] == 1 + slot:
+        b[0].tera_shown[s, i] = 0
     if doll >= 0:
         put(b, i, s, V.substitute, 0)
         set_data(b, i, s, V.substitute, doll)
@@ -381,7 +387,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         if has(b, i, s, V.gastroacid) and b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] != 0:
             drop(b, i, s, V.gastroacid)
     seen = put_on_disguise(b, i, s)
-    say(b, i, wp.where(drag, T.drag, T.switch), s, value=seen, cause=wp.where(move >= 0, FX.move + move, 0))
+    say(b, i, wp.where(drag, T.drag, T.switch), s, what=tera_of(b, i, s), value=seen, cause=wp.where(move >= 0, FX.move + move, 0))
     if drag and b[0].gen > 4:
         run_switch_modern(b, i, s == 0, s == 1)
         return True
@@ -715,7 +721,7 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
         if hp(b, i, s) > 0:
             change_shape(b, i, s, effect)
     elif effect == A.hungerswitch:
-        if b[0].species_table[b[0].forme[s, i], 0] == 877:
+        if b[0].species_table[b[0].forme[s, i], 0] == 877 and tera_of(b, i, s) == 0:
             change_forme(b, i, s, wp.where(b[0].forme[s, i] == S.morpeko, S.morpekohangry, S.morpeko), T.forme_by, effect)
     elif effect == A.powerconstruct:
         if base_number(b, i, s) == 718 and b[0].transformed[s, i] == 0 and hp(b, i, s) > 0:
@@ -978,7 +984,7 @@ def end_turn(b: Batch, i: int):
             if row >= 0 and row == b[0].last_move[s, i]:
                 if b[0].move[row, C.cantusetwice] != 0:
                     b[0].slot_disabled[s, k, i] = 1
-        if b[0].gen > 6 and not fainted(b, i, s) and b[0].disguise[s, active(b, i, s), i] == 0:  # from Gen 7 both players see the types of every Pokemon
+        if b[0].gen > 6 and not fainted(b, i, s) and b[0].disguise[s, active(b, i, s), i] == 0 and tera_of(b, i, s) == 0:  # from Gen 7 both players see the types of every Pokemon
             one = type_of(b, i, s, 0)
             two = type_of(b, i, s, 1)
             if one != b[0].seen_types[s, 0, i] or two != b[0].seen_types[s, 1, i]:
@@ -987,6 +993,16 @@ def end_turn(b: Batch, i: int):
                 b[0].seen_types[s, 1, i] = two
                 if b[0].extra_type[s, i] != 0:
                     say(b, i, T.type_added_shown, s, value=b[0].extra_type[s, i] - 1)
+        looks = b[0].disguise[s, active(b, i, s), i] - 1
+        if looks >= 0 and not fainted(b, i, s) and b[0].tera_shown[s, i] == 0:
+            kind = tera_at(b, i, s, looks) - 1
+            if kind >= 0 and kind != b[0].stellar:
+                b[0].tera_shown[s, i] = 1
+                species = b[0].species[s, looks, i]
+                if b[0].species_table[species, 1] != kind or b[0].species_table[species, 2] != b[0].no_type:
+                    say(b, i, T.types_shown, s, value=kind, cause=b[0].no_type)
+                    if b[0].extra_type[s, i] != 0:
+                        say(b, i, T.type_added_shown, s, value=b[0].extra_type[s, i] - 1)
         foe = 1 - s
         for slot in range(TEAM):
             b[0].damaged_this_turn[s, slot, i] = 0
@@ -1207,6 +1223,8 @@ def run_action(b: Batch, i: int, a: Action):
         else:
             row = a[5]
             add_volatile(b, i, s, readiness(row), s, FX.move + row)
+    elif kind == TERASTALLIZE:
+        terastallize(b, i, s)
     elif kind == REVIVE:
         revive(b, i, s, a[5])
     elif kind == CUSTAP:
@@ -1282,12 +1300,25 @@ def usable(b: Batch, i: int, s: int, k: int) -> bool:
     return b[0].slot_move[s, k, i] >= 0 and b[0].slot_pp[s, k, i] > 0 and b[0].slot_disabled[s, k, i] == 0
 
 
+@wp.func
+def can_terastallize(b: Batch, i: int, s: int) -> bool:
+    if b[0].gen != 9 or b[0].tera_used[s, i] != 0 or locked_move(b, i, s) != -1:
+        return False
+    number = b[0].species_table[b[0].forme[s, i], 0]
+    return b[0].transformed[s, i] == 0 or (number != 1017 and number != 1024)
+
+
 @wp.func(inline=False)
-def legal(b: Batch, i: int, s: int, action: int) -> bool:
+def legal(b: Batch, i: int, s: int, option: int) -> bool:
     """Whether a side may choose this action now. Action 0 is also the move a Pokemon is locked into, and Struggle when it has no other."""
     request = b[0].request[s, i]
     if request == WAIT:
         return False
+    action = int(option)
+    if option >= MOVES + TEAM:
+        if option < TERA or option >= TERA + MOVES or not can_terastallize(b, i, s):
+            return False
+        action = option - TERA
     if action < MOVES:
         if request != MOVE:
             return False
@@ -1321,9 +1352,12 @@ def add_action(b: Batch, i: int, a: Action):
 
 
 @wp.func
-def resolve(b: Batch, i: int, s: int, request: int, choice: int):
+def resolve(b: Batch, i: int, s: int, request: int, option: int):
     """``resolveAction``"""
     slot = active(b, i, s)
+    choice = int(option)
+    if option >= TERA:
+        choice = option - TERA
     if choice >= MOVES and request == SWITCH and has(b, i, s, V.revivalblessing):
         b[0].switch_flag[s, i] = 0
         add_action(b, i, Action(REVIVE, 0, action_speed(b, i, s), s, slot, b[0].order[s, choice - MOVES, i]))
@@ -1336,11 +1370,22 @@ def resolve(b: Batch, i: int, s: int, request: int, choice: int):
         add_action(b, i, Action(wp.where(request == SWITCH, INSTASWITCH, SWITCH_OUT), 0, speed, s, slot, target))
         return
     row = chosen_move(b, i, s, choice)
-    if (row == M.focuspunch and b[0].gen == 4) or row == M.pursuit or row == M.counter or row == M.mirrorcoat:
-        add_action(b, i, Action(BEFORE_MOVE, 0, action_speed(b, i, s), s, slot, row))
+    before = (row == M.focuspunch and b[0].gen == 4) or row == M.pursuit or row == M.counter or row == M.mirrorcoat
+    tera = option >= TERA and row != M.struggle
+    charge = b[0].gen > 4 and (row == M.focuspunch or row == M.beakblast or row == M.shelltrap or row == M.chillyreception)
+    speeds = wp.vec3i(0, 0, 0)  # worked out in this order, as each can draw, but queued in the opposite one
+    if before:
+        speeds[0] = action_speed(b, i, s)
+    if tera:
+        speeds[1] = action_speed(b, i, s)
+    if charge:
+        speeds[2] = action_speed(b, i, s)
+        add_action(b, i, Action(CHARGE_MOVE, 0, speeds[2], s, slot, row))
+    if tera:
+        add_action(b, i, Action(TERASTALLIZE, 0, speeds[1], s, slot, 0))
+    if before:
+        add_action(b, i, Action(BEFORE_MOVE, 0, speeds[0], s, slot, row))
     if b[0].gen > 4:
-        if row == M.focuspunch or row == M.beakblast or row == M.shelltrap or row == M.chillyreception:
-            add_action(b, i, Action(CHARGE_MOVE, 0, action_speed(b, i, s), s, slot, row))
         early = head_start(b, i, s, row)
         add_action(b, i, Action(USE_MOVE, move_priority(b, i, s, row) + early, action_speed(b, i, s), s, slot, row))
         return
@@ -1443,6 +1488,10 @@ def start_battle(b: Batch, i: int):
         b[0].speed[s, i] = 0
         b[0].ability_data[s, i] = 0
         b[0].skip_switch_out[s, i] = 0
+        b[0].tera[s, i] = 0
+        b[0].tera_used[s, i] = 0
+        b[0].stellar_used[s, i] = 0
+        b[0].tera_shown[s, i] = 0
         b[0].total_fainted[s, i] = b[0].size[s, i] - b[0].left[s, i]  # those that the League carried over
         b[0].fainted_now[s, i] = 0
         b[0].fainted_before[s, i] = 0

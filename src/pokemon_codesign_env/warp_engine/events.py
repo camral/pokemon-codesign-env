@@ -427,6 +427,8 @@ def effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
 @wp.func
 def move_effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
     """``runEffectiveness`` for the move in use. Strong winds take away the weaknesses of the Flying type."""
+    if kind == b[0].stellar and tera_of(b, i, s) != 0:
+        return 1
     total = plain_effectiveness(b, i, s, kind)
     if b[0].weather[i] == V.deltastream and mv(b, i, C.category) != 2 and has_type(b, i, s, b[0].flying) and b[0].effect[kind, b[0].flying] > 0:
         if not weather_suppressed(b, i):
@@ -473,7 +475,7 @@ def spares_face(b: Batch, i: int, t: int) -> bool:
 def effectiveness_now(b: Batch, i: int, t: int, kind: int) -> int:
     """``move_effectiveness`` with the abilities that change it"""
     total = move_effectiveness(b, i, t, kind)
-    if spares_face(b, i, t):
+    if spares_face(b, i, t) and (kind != b[0].stellar or tera_of(b, i, t) == 0):
         total = 0
     if b[0].forme[t, i] == S.terapagosterastal and has_ability(b, i, t, A.terashell) and not breaking(b, i, t):
         if mv(b, i, C.hit) == 1:
@@ -505,6 +507,9 @@ def terrain_factor(b: Batch, i: int, terrain: int, u: int, t: int, kind: int) ->
     if b[0].absent[i] != 0:  # a user that has left has its own types and nothing that keeps it off the ground
         species = b[0].species[u, b[0].absent[i] - 1, i]
         touches = has(b, i, 0, V.gravity) or (b[0].species_table[species, 1] != b[0].flying and b[0].species_table[species, 2] != b[0].flying)
+        tera = tera_at(b, i, u, b[0].absent[i] - 1)
+        if tera != 0 and tera != 1 + b[0].stellar:
+            touches = has(b, i, 0, V.gravity) or tera != 1 + b[0].flying
     else:
         touches = grounded(b, i, u, False) and (terrain == V.grassyterrain or not semi_invulnerable(b, i, u))
     return wp.where(touches, wp.where(b[0].gen < 8, 6144, 5325), 0)

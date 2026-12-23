@@ -253,6 +253,15 @@ def modify_type(b: Batch, i: int, u: int):
     row = mv(b, i, C.row)
     if row == M.hiddenpower:
         set_mv(b, i, C.type, b[0].hidden_type_now[u, i])
+    elif row == M.terablast:
+        if tera_of(b, i, u) != 0:
+            set_mv(b, i, C.type, tera_of(b, i, u) - 1)
+    elif row == M.terastarstorm:
+        if b[0].forme[u, i] == S.terapagosstellar:
+            set_mv(b, i, C.type, b[0].stellar)
+            set_mv(b, i, C.wide, 1)
+            if tera_of(b, i, u) != 0 and plain_stat(b, i, u, ATK) > plain_stat(b, i, u, SPA):
+                set_mv(b, i, C.category, 0)
     elif row == M.weatherball:
         sky = sky_for(b, i, u)
         if sky == V.sunnyday:
@@ -416,6 +425,12 @@ def modify_code(b: Batch, i: int, u: int, t: int):
             set_mv(b, i, C.accuracy, 0)
     elif row == M.photongeyser or row == M.shellsidearm:
         pick_category(b, i, u, t)
+    elif row == M.terablast:
+        if tera_of(b, i, u) != 0 and plain_stat(b, i, u, ATK) > plain_stat(b, i, u, SPA):
+            set_mv(b, i, C.category, 0)
+        if is_stellar(b, i, u):
+            set_mv(b, i, C.main_self_atk, -1)
+            set_mv(b, i, C.main_self_spa, -1)
     elif row == M.thunder or row == M.hurricane:
         if sky_for(b, i, t) == V.raindance:
             set_mv(b, i, C.accuracy, 0)
@@ -471,7 +486,7 @@ def change_move_type(b: Batch, i: int, ability: int):
     if row == M.struggle:
         return
     kept = (row == M.hiddenpower or row == M.judgment or row == M.multiattack or row == M.naturalgift or row == M.revelationdance
-            or row == M.technoblast or row == M.terrainpulse or row == M.weatherball)
+            or row == M.technoblast or row == M.terrainpulse or row == M.weatherball or (row == M.terablast and tera_of(b, i, b[0].user[i]) != 0))
     if ability != A.normalize:
         if not kept and mv(b, i, C.type) == b[0].normal:
             set_mv(b, i, C.typed_by, ability)
@@ -1421,6 +1436,68 @@ def future_hit(b: Batch, i: int, t: int):
     check_win(b, i)
 
 
+@wp.func(inline=False)
+def terastallize(b: Batch, i: int, s: int):
+    """``terastallize``"""
+    slot = active(b, i, s)
+    kind = b[0].tera_type[s, slot, i]
+    number = b[0].species_table[b[0].forme[s, i], 0]
+    shown = 0
+    if b[0].disguise[s, slot, i] != 0:
+        shown = b[0].species_table[b[0].species[s, b[0].disguise[s, slot, i] - 1, i], 0]
+    if number == 1017 and kind != b[0].fire and kind != b[0].grass and kind != b[0].rock and kind != b[0].water and (shown == 0 or shown == 1017):
+        hint(b, i, HINT.ogerpon, 0)
+        return
+    if shown == 1017 or shown == 1024:
+        drop_disguise(b, i, s)
+    say(b, i, T.tera, s, value=kind)
+    b[0].tera[s, i] = 1 + slot
+    b[0].tera_used[s, i] = 1
+    see_tera(b, i, s)
+    b[0].extra_type[s, i] = 0
+    now = b[0].forme[s, i] + 0
+    into = int(-1)
+    if number == 1017:
+        into = S.ogerpontealtera
+        if now == S.ogerponwellspring or now == S.ogerponwellspringtera:
+            into = S.ogerponwellspringtera
+        elif now == S.ogerponhearthflame or now == S.ogerponhearthflametera:
+            into = S.ogerponhearthflametera
+        elif now == S.ogerponcornerstone or now == S.ogerponcornerstonetera:
+            into = S.ogerponcornerstonetera
+    elif now == S.terapagosterastal:
+        into = S.terapagosstellar
+    if into >= 0:
+        settle_forme(b, i, s, into, REGRESSES)
+        if b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] == 0:
+            leave_ability(b, i, s)
+            first_ability(b, i, s)
+            start_ability(b, i, s)
+        else:
+            b[0].base_ability[s, slot, i] = b[0].species_table[into, 10]
+    if number == 877 and b[0].transformed[s, i] == 0 and now != b[0].species[s, slot, i]:
+        b[0].species[s, slot, i] = now
+        b[0].marks[s, slot, i] = b[0].marks[s, slot, i] | REGRESSES
+    h = collect(b, i, EV.AfterTerastallization, s, -1)
+    if h.n > 1:
+        h = sort(b, i, h)
+    for k in range(h.n):
+        effect = effect_of(h, k)
+        holder = holder_of(h, k)
+        if skipped(b, i, effect, holder):
+            continue
+        if effect == A.opportunist:
+            copy_gains(b, i, holder)
+        elif effect == I.mirrorherb:
+            reflect_gains(b, i, holder, s)
+        elif effect == A.teraformzero:
+            if b[0].species[s, slot, i] == S.terapagosstellar and (b[0].weather[i] != 0 or b[0].terrain[i] != 0):
+                say(b, i, T.ability, s, what=effect)
+                if b[0].weather[i] != 0:
+                    clear_weather(b, i)
+                clear_terrain(b, i)
+
+
 @wp.func
 def pursue(b: Batch, i: int, u: int) -> bool:
     """Pursuit's ``onFoeBeforeSwitchOut``: strike the Pokemon that is leaving"""
@@ -1429,6 +1506,11 @@ def pursue(b: Batch, i: int, u: int) -> bool:
             return False
         if not cancel_move(b, i, u):
             return False
+        for k in range(b[0].queue_length[i]):
+            if b[0].queue[0, k, i] == TERASTALLIZE and b[0].queue[3, k, i] == u:
+                terastallize(b, i, u)
+                remove_action(b, i, k)
+                break
         if hp(b, i, 1 - u) > 0:
             drop(b, i, 1 - u, V.destinybond)
         run_move(b, i, u, M.pursuit, M.pursuit)

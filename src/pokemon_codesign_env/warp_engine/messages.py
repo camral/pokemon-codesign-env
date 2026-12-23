@@ -73,7 +73,7 @@ TEXT = dict(
     frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}{from_}",
     forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}",
     details_silent="|detailschange|{who}|{details}|[silent]", forme_msg="|-formechange|{who}|{species}|[msg]", forme_by="|-formechange|{who}|{species}|{from_}",
-    forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}")
+    forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}", tera="|-terastallize|{who}|{type}")
 MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
@@ -101,9 +101,11 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "Normal-type moves become Electric-type after using {what}.", "Mat Block only works on your first turn out.",
          "Psychic Terrain doesn't affect airborne Pok\u00e9mon.", "Since gen 7, Dark is immune to Prankster moves.",
          "In Gen 8, Court Change Sticky Web counts as lowering your own Speed, and {what} only affects stats lowered by foes.",
-         "Transform Mimicry changes you to your original un-transformed types.")
+         "Transform Mimicry changes you to your original un-transformed types.",
+         "If Ogerpon Terastallizes into a type other than Fire, Grass, Rock, or Water, the game crashes.",
+         "If a Terastallized Pokemon uses Roost, it remains Flying-type.")
 HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid",
-                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry"))})
+                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry", "ogerpon", "roost"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
@@ -334,6 +336,8 @@ class _Fields(dict):
         return self._condition(ENDS)
 
     def get_fatigue(self):
+        if 0 < self.reason_ < ITEM_BASE:
+            return f"{self.get_from()}|[of] {self.get_other()}"
         return "|[fatigue]" if self.reason_ == V.lockedmove else ""
 
     def get_type(self):
@@ -341,7 +345,8 @@ class _Fields(dict):
 
     def get_types(self):
         kinds = [*self.script.types, None, "???"]
-        return "/".join(kinds[kind] for kind in (self.number_, self.reason_) if kinds[kind])
+        added = self.reason_ // 32  # 0 or 1 + a type that a move has added
+        return "/".join(kinds[kind] for kind in (self.number_, self.reason_ % 32, *([added - 1] if added else [])) if kinds[kind])
 
     def get_burned(self):
         return f"|[from] {self._full(self.effect)}"
@@ -356,8 +361,9 @@ class _Fields(dict):
         # A Pokemon that Illusion hides comes in with its own level, but changes its forme with that of the one it shows
         level = int(self.script.facts[self.a >> 4 & 1, self._seen(self.a) if self.kind == "details" else self.a & 7][1])
         _, _, gender, shiny = map(int, self.script.facts[self.a >> 4 & 1, self._seen(self.a)])
+        tera = f", tera:{self.script.types[self.effect - 1]}" if self.effect and self.kind in ("switch", "drag", "details") else ""
         name = {"Greninja-Bond": "Greninja", "Rockruff-Dusk": "Rockruff"}.get(self.get_species(), self.get_species())
-        return f"{name}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}"
+        return f"{name}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}{tera}"
 
     def get_sky(self):
         return CONDITIONS[self.number_ - CONDITION_BASE]

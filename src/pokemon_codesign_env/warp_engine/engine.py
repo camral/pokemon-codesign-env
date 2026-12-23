@@ -12,11 +12,12 @@ from .messages import ENDS, STARTS, Script
 from .rng import Seed
 from .state import MOVES, NUMBERS, STATE, TEAM, TEAMS, Batch, Battles
 from .tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATS, STATUS, Tables
-from .turn import MOVE, NO_ACTION, SWITCH, WAIT, choose, legal, start_battle  # noqa: F401
+from .turn import MOVE, NO_ACTION, SWITCH, TERA, WAIT, choose, legal, start_battle  # noqa: F401
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 SKIP = -2
 ACTIONS = MOVES + TEAM  # 0-3 use a move, 4-9 switch to that party position
+ALL_ACTIONS = TERA + MOVES  # from Gen 6 also 10-25: a move with one of the mechanics of poke-env's action space, of which 22-25 Terastallize
 
 
 @wp.kernel
@@ -150,6 +151,6 @@ class Engine:
 
     def legal(self) -> wp.array:
         """``[side, action, lane]``: 1 where a side may choose the action now"""
-        out = wp.zeros((2, ACTIONS, self.lanes), dtype=int, device=self.device)
+        out = wp.zeros((2, ACTIONS if self.tables.gen < 6 else ALL_ACTIONS, self.lanes), dtype=int, device=self.device)
         wp.launch(_legal, dim=out.shape, inputs=[self._batch, out], device=self.device)
         return out

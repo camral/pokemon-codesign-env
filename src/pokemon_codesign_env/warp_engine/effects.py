@@ -11,7 +11,7 @@ from .state import *  # noqa: F403
 from .tables import EV, FALSE_SWIPE_ROW
 
 # Showdown's action orders, which also name the action
-INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, CHARGE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 107, 201, 300  # see also events
+INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, TERASTALLIZE, CHARGE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 106, 107, 201, 300  # see also events
 SMASHED = wp.vec4i(DEF, SPD, ATK, SPA)
 Action = wp.types.vector(length=6, dtype=int)  # kind, priority in tenths, speed, side, slot, argument
 
@@ -170,6 +170,7 @@ def seen_species(b: Batch, i: int, s: int, forme: int) -> int:
 def change_forme(b: Batch, i: int, s: int, forme: int, kind: int, ability: int):
     """``formeChange`` until the Pokemon leaves the field. ``kind`` is its message, ``ability`` the one that does it, if any."""
     set_forme(b, i, s, forme)
+    see_tera(b, i, s)
     shown = forme
     if ability == 0:
         shown = seen_species(b, i, s, forme)
@@ -196,7 +197,8 @@ def settle_forme(b: Batch, i: int, s: int, forme: int, mark: int):
     b[0].species[s, slot, i] = forme
     b[0].marks[s, slot, i] = b[0].marks[s, slot, i] | mark
     set_forme(b, i, s, forme)
-    say(b, i, T.details, s, value=seen_species(b, i, s, forme))
+    see_tera(b, i, s)
+    say(b, i, T.details, s, what=tera_of(b, i, s), value=seen_species(b, i, s, forme))
     renew_max_hp(b, i, s, slot)
 
 
@@ -637,6 +639,8 @@ def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
         clear_volatile(b, i, s, False, False)
         b[0].fainted[s, slot, i] = 1
         b[0].in_play[s, i] = 0
+        if b[0].tera[s, i] == 1 + slot:
+            b[0].tera[s, i] = 0
         if regresses:
             write(b, i, T.details_silent, 16 * s + slot, 0, -1, b[0].species[s, slot, i], 0)
             renew_max_hp(b, i, s, slot)
@@ -1702,6 +1706,11 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
     elif volatile == V.uproar:
         if b[0].gen == 4:
             turns = 3 + roll(b, i, 4)
+    elif volatile == V.roost or volatile == V.tarshot:
+        if tera_of(b, i, s) != 0:
+            if volatile == V.roost and tera_of(b, i, s) == 1 + b[0].flying:
+                hint(b, i, HINT.roost, 0)
+            return FALSE
     elif volatile == V.nightmare:
         if status(b, i, s) != SLP and not has_ability(b, i, s, A.comatose):
             return FALSE
@@ -2064,7 +2073,7 @@ def thaw_shaymin(b: Batch, i: int, s: int):
     b[0].base_ability[s, slot, i] = A.naturalcure
     b[0].ability[s, i] = A.naturalcure
     b[0].ability_data[s, i] = 0
-    say(b, i, T.details, s, value=seen_species(b, i, s, S.shaymin))
+    say(b, i, T.details, s, what=tera_of(b, i, s), value=seen_species(b, i, s, S.shaymin))
     say(b, i, T.forme, s, value=S.shaymin)
 
 
@@ -2289,6 +2298,13 @@ def begin_ability(b: Batch, i: int, s: int):
         if b[0].gen < 9 or (b[0].spent[s, active(b, i, s), i] & bit) == 0:
             b[0].spent[s, active(b, i, s), i] = b[0].spent[s, active(b, i, s), i] | bit
             boost_one(b, i, s, wp.where(bit == 1, ATK, DEF), 1, s, ability)
+    elif ability == A.embodyaspectteal or ability == A.embodyaspecthearthflame or ability == A.embodyaspectwellspring or ability == A.embodyaspectcornerstone:
+        mask = wp.where(ability == A.embodyaspectteal, S.ogerpontealtera, wp.where(ability == A.embodyaspecthearthflame, S.ogerponhearthflametera, wp.where(
+            ability == A.embodyaspectwellspring, S.ogerponwellspringtera, S.ogerponcornerstonetera)))
+        if b[0].species[s, active(b, i, s), i] == mask and tera_of(b, i, s) != 0 and b[0].ability_data[s, i] == 0:
+            b[0].ability_data[s, i] = 1
+            boost_one(b, i, s, wp.where(ability == A.embodyaspectteal, SPE, wp.where(ability == A.embodyaspecthearthflame, ATK, wp.where(
+                ability == A.embodyaspectwellspring, SPD, DEF))), 1, s, ability)
     elif ability == A.supersweetsyrup:
         if (b[0].spent[s, active(b, i, s), i] & 4) == 0:
             b[0].spent[s, active(b, i, s), i] = b[0].spent[s, active(b, i, s), i] | 4

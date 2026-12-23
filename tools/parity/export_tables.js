@@ -27,7 +27,7 @@ function handlers(object, prefix = '') {
 /** The event callbacks an effect has. An `on...` key that is set to undefined switches an inherited callback off.
  * From Gen 5 an ability or item with `onStart` and no switch-in callback starts at a switch-in, in the order its `onSwitchIn...` keys give. */
 function hooks(effect) {
-	const keys = Object.keys(effect).filter(key => /^on[A-Z]/.test(key) && !/(Order|Priority)$/.test(key) && effect[key] !== undefined);
+	const keys = Object.keys(effect).filter(key => /^on[A-Z]/.test(key) && !/(Order|Priority)$/.test(key) && effect[key] !== undefined && !(key === 'onEat' && !effect[key]));
 	const starts = gen > 4 && ['Ability', 'Item'].includes(effect.effectType) && keys.includes('onStart');
 	if (starts && !keys.includes('onSwitchIn') && !keys.includes('onAnySwitchIn')) keys.push('onSwitchIn');
 	return Object.fromEntries(keys.map(key => [key, ['Order', 'Priority', 'SubOrder'].map(part => effect[key + part] || 0)]));

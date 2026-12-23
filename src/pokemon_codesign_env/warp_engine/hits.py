@@ -246,7 +246,7 @@ def ally_switch(b: Batch, i: int, u: int) -> int:
 @wp.func
 def prepare(b: Batch, i: int, u: int) -> int:
     """The move's ``onPrepareHit``"""
-    FALSE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    BY_TYPE; FALSE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     row = mv(b, i, C.row)
     if shields(row):
         return stall(b, i, u)
@@ -267,6 +267,9 @@ def prepare(b: Batch, i: int, u: int) -> int:
     elif row == M.ivycudgel:
         if mv(b, i, C.type) != b[0].grass:
             animate(b, i, BY_TYPE, mv(b, i, C.type))
+    elif row == M.terablast:
+        if tera_of(b, i, u) != 0:
+            animate(b, i, BY_TYPE, tera_of(b, i, u) - 1)
     elif row == M.shellsidearm:
         animate(b, i, BY_CATEGORY, mv(b, i, C.category))
     elif row == M.naturalgift:
@@ -1059,7 +1062,7 @@ def any_fainted(b: Batch, i: int, s: int) -> bool:
 
 @wp.func
 def only_type(b: Batch, i: int, s: int, kind: int) -> bool:
-    return type_of(b, i, s, 0) == kind and type_of(b, i, s, 1) == b[0].no_type and b[0].extra_type[s, i] == 0
+    return type_of(b, i, s, 0) == kind and type_of(b, i, s, 1) == b[0].no_type and type_of(b, i, s, 2) == b[0].no_type
 
 
 @wp.func
@@ -1218,6 +1221,9 @@ def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
         return FALSE
     if b[0].gen > 4 and (has(b, i, t, V.substitute) or b[0].transformed[u, i] != 0):
         return FALSE
+    looks = b[0].species_table[b[0].forme[t, i], 0]
+    if ((looks == 1017 or looks == 1024) and tera_of(b, i, u) + tera_of(b, i, t) != 0) or is_stellar(b, i, u):
+        return FALSE
     own = b[0].own_forme[u, i] + 0
     set_forme(b, i, u, b[0].forme[t, i])
     b[0].own_forme[u, i] = own
@@ -1226,9 +1232,10 @@ def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
         kind = b[0].types[t, k, i] + 0
         if b[0].gen > 4:
             if plated(b, i, t):
-                kind = type_of(b, i, t, k)
+                kind = own_type(b, i, t, k)
         b[0].types[u, k, i] = kind
         b[0].seen_types[u, k, i] = b[0].seen_types[t, k, i]
+    see_tera(b, i, u)
     b[0].extra_type[u, i] = b[0].extra_type[t, i]
     b[0].weight[u, i] = b[0].weight[t, i]
     b[0].times_attacked[u, active(b, i, u), i] = b[0].times_attacked[t, active(b, i, t), i]
@@ -1416,7 +1423,7 @@ def fling_item(b: Batch, i: int, u: int, t: int, item: int):
             say(b, i, T.restored, t)
     elif not ignores_item(b, i, t):
         eat_effect(b, i, t, item, u)
-    if is_berry(b, item):
+    if is_berry(b, item) and (b[0].item_table[item, IC.eaten] != 0 or ignores_item(b, i, t)):
         eaten(b, i, t, item, u, False)
     if b[0].item_table[item, IC.eaten] != 0:
         b[0].ate_berry[t, active(b, i, t), i] = 1
@@ -1458,7 +1465,7 @@ def tidy_up(b: Batch, i: int, u: int) -> int:
 def copy_types(b: Batch, i: int, u: int, t: int) -> int:
     """Reflect Type"""
     number = b[0].species_table[b[0].forme[u, i], 0]
-    if number == 493 or number == 773:
+    if number == 493 or number == 773 or tera_of(b, i, u) != 0:
         return FALSE
     lost = b[0].no_type + 1
     first = type_of(b, i, t, 0)
@@ -1490,7 +1497,7 @@ def burn_type(b: Batch, i: int, u: int, kind: int):
     if set_type(b, i, u, wp.where(first == kind, lost, first)):
         b[0].types[u, 1, i] = wp.where(second == kind, lost, second)
         see_types(b, i, u)
-    say(b, i, T.types_burned, u, what=move_effect(b, i), value=type_of(b, i, u, 0), cause=type_of(b, i, u, 1))
+    say(b, i, T.types_burned, u, what=move_effect(b, i), value=type_of(b, i, u, 0), cause=type_of(b, i, u, 1) + 32 * b[0].extra_type[u, i])
 
 
 @wp.func
@@ -1512,7 +1519,7 @@ def type_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
         return copy_types(b, i, u, t)
     else:
         kind = wp.where(row == M.forestscurse, b[0].grass, b[0].ghost)
-        if has_type(b, i, t, kind):
+        if has_type(b, i, t, kind) or tera_of(b, i, t) != 0:
             return FALSE
         b[0].extra_type[t, i] = 1 + kind
         say(b, i, T.type_added, t, value=kind, cause=FX.move + row)
@@ -1931,7 +1938,8 @@ def hit_code(b: Batch, i: int, u: int, t: int) -> int:
                 say(b, i, T.stolen, t, what=item, by=u, value=row)
                 if not ignores_item(b, i, u):
                     eat_effect(b, i, u, item, u)
-                eaten(b, i, u, item, u, True)
+                if b[0].item_table[item, IC.eaten] != 0 or ignores_item(b, i, u):
+                    eaten(b, i, u, item, u, True)
                 if b[0].item_table[item, IC.eaten] != 0:
                     b[0].ate_berry[u, active(b, i, u), i] = 1
     elif row == M.payday:
@@ -2740,7 +2748,8 @@ def break_auras(b: Batch, i: int, u: int, t: int):
             if mv(b, i, C.row) == M.surf and holder_of(h, k) == u and b[0].forme[u, i] == S.cramorant and not ignores_ability(b, i, u):
                 gulp(b, i, u)
         elif effect_of(h, k) == held(b, i, u) and gem == 1 + mv(b, i, C.type) and u != t and mv(b, i, C.category) != 2:
-            if not skipped(b, i, held(b, i, u), u):
+            row = mv(b, i, C.row)
+            if row != M.firepledge and row != M.grasspledge and row != M.waterpledge and not skipped(b, i, held(b, i, u), u):
                 use_gem(b, i, u)
 
 

@@ -7,9 +7,10 @@ from threading import Lock
 
 import numpy as np
 from gymnasium import Env, spaces
+from poke_env.battle import Move
 from poke_env.data import to_id_str
 from poke_env.player import SimpleHeuristicsPlayer
-from poke_env.teambuilder import Teambuilder, TeambuilderPokemon
+from poke_env.teambuilder import ConstantTeambuilder, Teambuilder, TeambuilderPokemon
 
 from pokemon_codesign_env.envs.base import BaselineOpponentEnv
 from pokemon_codesign_env.showdown import validate_team
@@ -227,9 +228,30 @@ def _resolve_team(team: str | Teambuilder) -> str:
     return team.yield_team() if isinstance(team, Teambuilder) else team
 
 
-def _snapshot_team(battle) -> tuple[LeaguePokemonState, ...]:
+class CarriedTeam(ConstantTeambuilder):
+    """A packed team sent exactly as given: poke-env's own packing drops the field that holds the carried state."""
+
+    def __init__(self, packed_team: str):
+        super().__init__(packed_team)
+        self.packed_team = packed_team
+
+
+def _team_order(battle) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Each Pokemon's identifier in ``battle.team`` and its move ids, in the order of the team sheet.
+
+    Read it from a battle's first request, before switches reorder the team. ``battle.team`` itself is in the order in
+    which poke-env first heard of each Pokemon, which a carried status changes.
+    """
+    return tuple(
+        (pokemon["ident"], tuple(Move.retrieve_id(move) for move in pokemon["moves"]))
+        for pokemon in battle.last_request["side"]["pokemon"]
+    )
+
+
+def _snapshot_team(battle, team_order) -> tuple[LeaguePokemonState, ...]:
     states = []
-    for pokemon in battle.team.values():
+    for identifier, moves in team_order:
+        pokemon = battle.team[identifier]
         status = None
         if not pokemon.fainted and pokemon.status is not None:
             status = pokemon.status.name.lower()
@@ -240,7 +262,7 @@ def _snapshot_team(battle) -> tuple[LeaguePokemonState, ...]:
             LeaguePokemonState(
                 hp=pokemon.current_hp,
                 status=status,
-                move_pp=tuple(move.current_pp for move in pokemon.base_moves.values()),
+                move_pp=tuple(pokemon.base_moves[move].current_pp for move in moves),
                 item=item,
             )
         )
@@ -375,7 +397,8 @@ class PokemonLeagueEnv(Env):
 
     def _prepare_battle(self, team: str):
         battle = self._battle_env.env
-        battle.agent1.update_team(team)
+        carried = self.difficulty is LeagueDifficulty.HARD and self.current_trainer_index > 0
+        battle.agent1.update_team(CarriedTeam(team) if carried else team)
         battle.agent2.update_team(
             LeagueTeam(
                 self.league,
@@ -384,6 +407,18 @@ class PokemonLeagueEnv(Env):
                 self.battle_format,
             )
         )
+
+    def _note_team_order(self) -> None:
+        if self.difficulty is LeagueDifficulty.HARD:
+            self._sheet_order = _team_order(self._battle_env.env.battle1)
+
+    def _with_carried_pp(self, observation, states):
+        """Tell poke-env the PP that the team starts with, which Showdown never sends, and encode the battle again."""
+        battle = self._battle_env.env.battle1
+        for (identifier, moves), state in zip(self._sheet_order, sorted(states, key=lambda state: state.hp == 0), strict=True):
+            for move, pp in zip(moves, state.move_pp, strict=True):
+                battle.team[identifier].base_moves[move]._current_pp = pp
+        return {**observation, **self._battle_env.observation_encoder.encode(battle)}
 
     def set_learner_team(self, team: str) -> None:
         """Use a new learner embodiment from the next League episode onward."""
@@ -402,6 +437,7 @@ class PokemonLeagueEnv(Env):
         self._current_team = self._base_team
         self._prepare_battle(self._current_team)
         observation, info = self._battle_env.reset(seed=seed, options=options)
+        self._note_team_order()
         self._episode_active = True
         return self._league_observation(observation), self._league_info(info)
 
@@ -446,7 +482,8 @@ class PokemonLeagueEnv(Env):
             )
 
         if self.difficulty is LeagueDifficulty.HARD:
-            next_team = _apply_team_state(self._current_team, _snapshot_team(battle))
+            states = _snapshot_team(battle, self._sheet_order)
+            next_team = _apply_team_state(self._current_team, states)
         else:
             next_team = self._base_team
         self._current_team = next_team
@@ -455,6 +492,9 @@ class PokemonLeagueEnv(Env):
         self.current_trainer_index += 1
         self._prepare_battle(next_team)
         observation, next_info = self._battle_env.reset()
+        self._note_team_order()
+        if self.difficulty is LeagueDifficulty.HARD:
+            observation = self._with_carried_pp(observation, states)
         return (
             self._league_observation(observation),
             reward,

@@ -432,13 +432,13 @@ def sort_late(b: Batch, i: int):
 @wp.func
 def weather_event(b: Batch, i: int, s: int):
     """The ``Weather`` event for one Pokemon"""
-    sky = b[0].weather[i]
-    if sky == 0:
+    if b[0].weather[i] == 0:
         return
     h = collect(b, i, EV.Weather, s, -1)
     if h.n > 1:
         h = sort(b, i, h)
     full = max_hp(b, i, s)
+    sky = sky_for(b, i, s)
     for k in range(h.n):
         effect = effect_of(h, k)
         if weather_suppressed(b, i) or skipped(b, i, effect, s):
@@ -576,7 +576,7 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
             drop(b, i, s, effect)
     elif is_weather(effect):
         write(b, i, T.weather_goes_on, -1, effect, -1, 0, 0)
-        if effect == V.raindance or effect == V.sunnyday or not weather_suppressed(b, i):
+        if effect == V.raindance or effect == V.sunnyday or is_strong(effect) or not weather_suppressed(b, i):
             each_weather(b, i)
 
 
@@ -612,7 +612,7 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
         if hp(b, i, s) > 0 and hp(b, i, 1 - s) > 0 and (status(b, i, 1 - s) == SLP or has_ability(b, i, 1 - s, A.comatose)):
             damage(b, i, 1 - s, max_hp(b, i, 1 - s) // 8, s, effect, False)
     elif effect == A.hydration:
-        if weather(b, i) == V.raindance and status(b, i, s) != 0:
+        if sky_for(b, i, s) == V.raindance and status(b, i, s) != 0:
             say(b, i, T.active, s, what=effect)
             cure_status(b, i, s)
     elif effect == A.shedskin:
@@ -734,9 +734,9 @@ def residual(b: Batch, i: int):
                 if b[0].turns[s, c, i] != 0:
                     b[0].turns[s, c, i] = b[0].turns[s, c, i] - 1
                     if b[0].turns[s, c, i] == 0:
-                        timed = b[0].gen == 5 and b[0].extra[s, c, i] == M.futuresight  # this one move ends by its duration, not by a handler
+                        timed = effect == V.futuremove and b[0].gen == 5 and b[0].extra[s, c, i] == M.futuresight  # this one move ends by its duration, not by a handler
                         expire(b, i, s, effect)
-                        if effect == V.futuremove and b[0].gen > 4 and not timed:
+                        if (effect == V.futuremove or effect == V.wish) and b[0].gen > 4 and not timed:
                             faint_messages(b, i, False, True)
                         if b[0].ended[i] != 0:
                             return

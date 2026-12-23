@@ -218,7 +218,7 @@ def shields(row: int) -> bool:
 def ally_switch(b: Batch, i: int, u: int) -> int:
     """Ally Switch counts how often it is used in a row"""
     if not has(b, i, u, V.allyswitch):
-        put(b, i, u, V.allyswitch, 2)
+        put_volatile(b, i, u, V.allyswitch, 2)
         b[0].data[u, V.allyswitch - CB, i] = 3
         return TRUE
     chance = data(b, i, u, V.allyswitch)
@@ -573,9 +573,9 @@ def sky_drop(b: Batch, i: int, u: int, t: int) -> int:
         return NOT_FAIL
     say(b, i, T.prepare_at, u, what=FX.move + M.skydrop, by=t)
     if not has(b, i, u, V.twoturnmove):
-        put(b, i, u, V.twoturnmove, 2)
+        put_volatile(b, i, u, V.twoturnmove, 2)
         set_data(b, i, u, V.twoturnmove, M.skydrop)
-        put(b, i, u, V.skydrop, 2)
+        put_volatile(b, i, u, V.skydrop, 2)
         b[0].by[u, V.skydrop - CB, i] = active(b, i, t)
         note(b, i, STILL)
         snatched(b, i, u, t)
@@ -1353,7 +1353,7 @@ def trap(b: Batch, i: int, u: int, t: int) -> int:
 
 @wp.func
 def sunlight_heal(b: Batch, i: int, s: int) -> int:
-    sky = weather(b, i)
+    sky = sky_for(b, i, s)
     full = max_hp(b, i, s)
     if b[0].gen > 4:
         factor = 2048

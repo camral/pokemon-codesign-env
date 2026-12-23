@@ -5,7 +5,7 @@ A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the fiel
 (``other``), a number (``value``), the Pokemon's HP and status at that moment, and the effect that caused it (``cause``).
 """
 
-from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
+from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
 
 FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause")
 LOG = 128  # the most messages between two choices
@@ -41,7 +41,10 @@ TEXT = dict(
     swap_sides="|-swapsideconditions", quick_guarded="|-activate|{who}|Quick Guard", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}", side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
     spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}",
     weather_goes_on="|-weather|{what}|[upkeep]",
-    weather_end="|-weather|none",
+    weather_end="|-weather|none", weather_refused="|-fail|{who}|{what}|[from] {sky}", weather_kept="|-ability|{who}|{what}|[from] {sky}|[fail]",
+    parched="|-fail|{who}|{what}{by_}", delta="|-fieldactivate|Delta Stream", pulse="|-activate|{who}|Orichalcum Pulse|[source]",
+    paradox="|-start|{who}|{paradox}{best}", paradox_end="|-end|{who}|{by_name}", paradox_silent="|-end|{who}|{by_name}|[silent]",
+    mimicry="|-start|{who}|typechange|{types}|[from] ability: Mimicry", mimicry_end="|-end|{who}|typechange|[silent]",
     fail="|-fail|{who}", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
     fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]",
     fail_move="|-fail|{who}|{full}", fail_move_weak="|-fail|{who}|{full}|[weak]", fail_forme="|-fail|{who}|{full}|[forme]", fail_heal_block="|-fail|{who}|move: Heal Block",
@@ -94,9 +97,10 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "{what}'s BP doubled on grounded target.", "{what} uses Def boosts when Wonder Room is active.",
          "Normal-type moves become Electric-type after using {what}.", "Mat Block only works on your first turn out.",
          "Psychic Terrain doesn't affect airborne Pok\u00e9mon.", "Since gen 7, Dark is immune to Prankster moves.",
-         "In Gen 8, Court Change Sticky Web counts as lowering your own Speed, and {what} only affects stats lowered by foes.")
+         "In Gen 8, Court Change Sticky Web counts as lowering your own Speed, and {what} only affects stats lowered by foes.",
+         "Transform Mimicry changes you to your original un-transformed types.")
 HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid",
-                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed"))})
+                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
@@ -340,6 +344,18 @@ class _Fields(dict):
     def get_details(self):
         _, level, gender, _, shiny = map(int, self.script.facts[self.a >> 4, self.a & 7])
         return f"{self.get_species()}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}"
+
+    def get_sky(self):
+        return CONDITIONS[self.number_ - CONDITION_BASE]
+
+    def get_paradox(self):
+        return self.get_by_name().lower().replace(" ", "")
+
+    def get_by_name(self):
+        return self._name(self.effect)
+
+    def get_best(self):
+        return BOOSTS[self.number_]
 
     def get_kept(self):
         return ("", "|Attack", "|accuracy", "|Defense")[self.number_]

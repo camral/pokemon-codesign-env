@@ -67,7 +67,7 @@ def add_handler(b: Batch, i: int, h: Handlers, callback: int, effect: int, holde
     row = b[0].hook[callback, effect]
     if row == 0:
         return h
-    if effect >= FIRST_FIELD and effect < FX.move and not is_weather(effect):
+    if effect >= FIRST_FIELD and effect < V.electricterrain:
         row += b[0].data[1, effect - CB, i]
     return add_row(b, i, h, row, callback % PREFIXES, effect, holder, speed)
 
@@ -414,7 +414,18 @@ def effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
 
 @wp.func
 def move_effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
-    """``runEffectiveness`` for the move in use: some moves have an ``onEffectiveness``, and Tar Shot one for Fire"""
+    """``runEffectiveness`` for the move in use. Strong winds take away the weaknesses of the Flying type."""
+    total = plain_effectiveness(b, i, s, kind)
+    if b[0].weather[i] == V.deltastream and mv(b, i, C.category) != 2 and has_type(b, i, s, b[0].flying) and b[0].effect[kind, b[0].flying] > 0:
+        if not weather_suppressed(b, i):
+            write(b, i, T.delta, -1, 0, -1, 0, 0)
+            return total - 1
+    return total
+
+
+@wp.func
+def plain_effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
+    """Some moves have an ``onEffectiveness``, and Tar Shot one for Fire."""
     if kind == b[0].fire and has(b, i, s, V.tarshot):
         return 1 + effectiveness(b, i, s, kind)
     row = mv(b, i, C.row)
@@ -460,7 +471,7 @@ def own_power_factor(b: Batch, i: int, row: int, u: int, t: int) -> int:
     if row == M.facade:
         return wp.where(status(b, i, u) != 0 and status(b, i, u) != SLP, 8192, 0)
     if row == M.solarbeam or row == M.solarblade:
-        sky = weather(b, i)
+        sky = sky_for(b, i, u)
         return wp.where(sky != 0 and sky != V.sunnyday, 2048, 0)
     if row == M.knockoff:
         return wp.where(held(b, i, t) != 0 and not keeps_item(b, i, held(b, i, t), t, t), 6144, 0)
@@ -502,10 +513,12 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
             return wp.where(has_ability(b, i, s, A.quickfeet), 0, 1024)
         if effect == I.choicescarf:
             return 6144
+        if effect == V.protosynthesis or effect == V.quarkdrive:
+            return wp.where(data(b, i, s, effect) == SPE and not ignores_ability(b, i, s), 6144, 0)
         if effect == A.chlorophyll:
-            return wp.where(weather(b, i) == V.sunnyday, 8192, 0)
+            return wp.where(sky_for(b, i, s) == V.sunnyday, 8192, 0)
         if effect == A.swiftswim:
-            return wp.where(weather(b, i) == V.raindance, 8192, 0)
+            return wp.where(sky_for(b, i, s) == V.raindance, 8192, 0)
         if effect == A.sandrush:
             return wp.where(weather(b, i) == V.sandstorm, 8192, 0)
         if effect == A.slushrush:
@@ -546,7 +559,11 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
     if effect == A.hadronengine:
         return wp.where(b[0].terrain[i] == V.electricterrain, 5461, 0)
     if effect == A.orichalcumpulse:
-        return wp.where(weather(b, i) == V.sunnyday, 5461, 0)
+        return wp.where(sky_for(b, i, s) == V.sunnyday, 5461, 0)
+    if effect == V.protosynthesis or effect == V.quarkdrive:
+        best = data(b, i, s, effect)
+        raised = wp.where(best == ATK, EV.ModifyAtk, wp.where(best == DEF, EV.ModifyDef, wp.where(best == SPA, EV.ModifySpA, EV.ModifySpD)))
+        return wp.where(best != SPE and event == raised and not ignores_ability(b, i, s), 5325, 0)
     if effect == A.stakeout:
         return wp.where(b[0].active_turns[1 - s, i] == 0, 8192, 0)
     if effect == A.purifyingsalt:
@@ -568,7 +585,7 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
     if effect == A.flowergift and b[0].gen > 4 and base_number(b, i, s) != 421:
         return 0
     if effect == A.flowergift or effect == A.solarpower:
-        return wp.where(weather(b, i) == V.sunnyday, 6144, 0)
+        return wp.where(sky_for(b, i, s) == V.sunnyday, 6144, 0)
     if effect == A.slowstart and b[0].gen > 4 and b[0].gen < 8 and event != EV.ModifySpe:
         row = mv(b, i, C.row)  # what counts is the category in the data, not what it has become
         if by_effect == 0 or row < 0:
@@ -658,10 +675,15 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
                 factor = wp.where(source == s and target != source and mv(b, i, C.category) == shields and mv(b, i, C.crit) == 0
                                   and mv(b, i, C.infiltrates) == 0, 2048, 0)
         elif event == EV.WeatherModifyDamage:
-            if effect == V.raindance:
-                factor = wp.where(kind == b[0].water, 6144, 0) + wp.where(kind == b[0].fire, 2048, 0)
-            elif effect == V.sunnyday and own == M.hydrosteam:
+            strong = effect == V.desolateland or effect == V.primordialsea
+            if effect == V.sunnyday and own == M.hydrosteam and sky_for(b, i, target) == V.sunnyday:
                 factor = 6144
+            elif sky_for(b, i, source) == 0:
+                factor = 0
+            elif strong:
+                factor = wp.where(kind == wp.where(effect == V.desolateland, b[0].fire, b[0].water), 6144, 0)
+            elif effect == V.raindance:
+                factor = wp.where(kind == b[0].water, 6144, 0) + wp.where(kind == b[0].fire, 2048, 0)
             elif effect == V.sunnyday:
                 factor = wp.where(kind == b[0].fire, 6144, 0) + wp.where(kind == b[0].water, 2048, 0)
         elif effect == A.hustle:
@@ -798,7 +820,7 @@ def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
             return True
         if immune == V.hail and (effect == A.snowcloak or effect == A.icebody or effect == V.dig or effect == V.dive):
             return True
-        if immune == V.frz and (effect == A.magmaarmor or effect == V.sunnyday):
+        if immune == V.frz and (effect == A.magmaarmor or ((effect == V.sunnyday or effect == V.desolateland) and sky_for(b, i, s) == V.sunnyday)):
             return True
         if immune == V.attract and effect == A.oblivious:
             return True

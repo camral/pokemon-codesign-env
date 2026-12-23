@@ -25,7 +25,7 @@ BRN, PSN, TOX, PAR, SLP, FRZ = (STATUS[name] for name in ("brn", "psn", "tox", "
 ATK, DEF, SPA, SPD, SPE, ACCURACY, EVASION = (BOOSTS.index(name) for name in ("atk", "def", "spa", "spd", "spe", "accuracy", "evasion"))
 C = type("C", (), COLUMN)  # C.power is the column of a move's power
 IC = type("IC", (), {name: k for k, name in enumerate(ITEM_COLUMNS)})  # columns of the item table
-AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain",
+AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain", "notransform",
                                                        "suppresses_weather", "answers"))})
 FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
 FIELD_COUNT = len(FIELD_CONDITIONS)
@@ -293,8 +293,8 @@ def put(b: Batch, i: int, s: int, condition: int, turns: int):
 
 @wp.func
 def touch(b: Batch, i: int, effect: int):
-    """Note that a handler of a field condition or terrain has run, which changes its place among the others (see ``Tables._hooks``)."""
-    if effect >= FIRST_FIELD and effect < FX.move and not is_weather(effect):
+    """Note that a handler of a field condition has run, which changes its place among the others (see ``Tables._hooks``)."""
+    if effect >= FIRST_FIELD and effect < V.electricterrain:
         b[0].data[1, effect - CB, i] = 1
 
 
@@ -338,6 +338,8 @@ def set_data(b: Batch, i: int, s: int, condition: int, value: int):
 def ignores_ability(b: Batch, i: int, s: int) -> bool:
     """``ignoringAbility``"""
     if b[0].gen > 4 and b[0].in_play[s, i] == 0:
+        return True
+    if b[0].transformed[s, i] != 0 and b[0].ability_table[b[0].ability[s, i], AC.notransform] != 0:
         return True
     return b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] == 0 and has(b, i, s, V.gastroacid)
 
@@ -409,6 +411,24 @@ def weather(b: Batch, i: int) -> int:
     if weather_suppressed(b, i):
         return 0
     return b[0].weather[i]
+
+
+@wp.func
+def sky_for(b: Batch, i: int, s: int) -> int:
+    """The weather as it affects the Pokemon of side ``s``: strong sun and rain count as sun and rain, and strong winds as nothing"""
+    sky = weather(b, i)
+    if sky == V.deltastream:
+        return 0
+    if sky == V.sunnyday or sky == V.desolateland:
+        return wp.where(has_item(b, i, s, I.utilityumbrella), 0, V.sunnyday)
+    if sky == V.raindance or sky == V.primordialsea:
+        return wp.where(has_item(b, i, s, I.utilityumbrella), 0, V.raindance)
+    return sky
+
+
+@wp.func
+def is_strong(sky: int) -> bool:
+    return sky == V.desolateland or sky == V.primordialsea or sky == V.deltastream
 
 
 # Types

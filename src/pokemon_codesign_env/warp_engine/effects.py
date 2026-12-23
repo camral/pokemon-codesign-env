@@ -60,14 +60,99 @@ def put_first(b: Batch, i: int, a: Action):
 # Weather
 
 
+@wp.func
+def put_volatile(b: Batch, i: int, s: int, volatile: int, turns: int):
+    """``addVolatile`` of a condition that nothing refuses. Two conditions with an ``Immunity`` handler (Magnet Rise and Telekinesis) still draw."""
+    condition_immune(b, i, s, volatile)
+    put(b, i, s, volatile, turns)
+
+
+@wp.func(inline=False)
+def paradox(b: Batch, i: int, s: int, volatile: int, active_now: bool):
+    """Protosynthesis and Quark Drive begin and end with the sun or the terrain, unless Booster Energy began them."""
+    ATK; SPE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if not active_now:
+        if has(b, i, s, volatile) and b[0].extra[s, volatile - CB, i] == 0:
+            drop(b, i, s, volatile)
+            say(b, i, T.paradox_end, s, what=wp.where(volatile == V.protosynthesis, A.protosynthesis, A.quarkdrive))
+        return
+    if not has(b, i, s, volatile):
+        start_paradox(b, i, s, volatile, 0)
+
+
+@wp.func
+def start_paradox(b: Batch, i: int, s: int, volatile: int, booster: int):
+    ability = wp.where(volatile == V.protosynthesis, A.protosynthesis, A.quarkdrive)
+    put_volatile(b, i, s, volatile, 0)
+    b[0].extra[s, volatile - CB, i] = booster
+    say(b, i, T.active, s, what=ability)
+    best = int(ATK)
+    for k in range(ATK, SPE + 1):
+        if seen_stat(b, i, s, k) > seen_stat(b, i, s, best):
+            best = k
+    set_data(b, i, s, volatile, best)
+    say(b, i, T.paradox, s, what=ability, value=best)
+
+
+@wp.func(inline=False)
+def mimic_terrain(b: Batch, i: int, s: int):
+    """Mimicry takes the type of the terrain, or gives the Pokemon its own types back."""
+    terrain = b[0].terrain[i]
+    species = b[0].species[s, active(b, i, s), i]
+    first = b[0].species_table[species, 1] + 0
+    second = b[0].species_table[species, 2] + 0
+    if terrain != 0:
+        second = b[0].no_type
+        first = wp.where(terrain == V.electricterrain, b[0].electric, wp.where(terrain == V.grassyterrain, b[0].grass, wp.where(
+            terrain == V.mistyterrain, b[0].fairy, b[0].psychic)))
+    if type_of(b, i, s, 0) == first and type_of(b, i, s, 1) == second and type_of(b, i, s, 2) == b[0].no_type:
+        return
+    if not set_type(b, i, s, first):
+        return
+    b[0].types[s, 1, i] = second
+    see_types(b, i, s)
+    if terrain != 0 or b[0].transformed[s, i] != 0:
+        say(b, i, T.mimicry, s, value=first, cause=second)
+        if terrain == 0:
+            hint(b, i, HINT.mimicry, 0)
+    else:
+        say(b, i, T.active, s, what=A.mimicry)
+        say(b, i, T.mimicry_end, s)
+
+
+@wp.func
+def terrain_change(b: Batch, i: int, s: int):
+    """The ``TerrainChange`` event for one Pokemon"""
+    ability = b[0].ability[s, i]
+    if ignores_ability(b, i, s):
+        return
+    if ability == A.mimicry:
+        mimic_terrain(b, i, s)
+    elif ability == A.quarkdrive and hp(b, i, s) > 0:
+        paradox(b, i, s, V.quarkdrive, b[0].terrain[i] == V.electricterrain)
+
+
+@wp.func
+def each_terrain_change(b: Batch, i: int):
+    first = first_active(b, i)
+    for k in range(2):
+        s = next_active(first, k)
+        if s >= 0:
+            terrain_change(b, i, s)
+
+
 @wp.func(inline=False)
 def weather_change(b: Batch, i: int, s: int):
-    """The ``WeatherChange`` event for one Pokemon: Forecast and Flower Gift"""
+    """The ``WeatherChange`` event for one Pokemon"""
     ability = b[0].ability[s, i]
-    if (ability != A.forecast and ability != A.flowergift) or ignores_ability(b, i, s) or b[0].transformed[s, i] != 0 or hp(b, i, s) == 0:
+    if ability == A.protosynthesis:
+        if hp(b, i, s) > 0 and not ignores_ability(b, i, s):
+            paradox(b, i, s, V.protosynthesis, weather(b, i) == V.sunnyday)
+        return
+    if (ability != A.forecast and ability != A.flowergift) or ignores_ability(b, i, s) or b[0].transformed[s, i] != 0 or (hp(b, i, s) == 0 and b[0].gen == 4):
         return
     base = b[0].species_table[b[0].species[s, active(b, i, s), i], 0]
-    sky = weather(b, i)
+    sky = sky_for(b, i, s)
     if ability == A.flowergift and base == 421:
         forme = wp.where(sky == V.sunnyday, S.cherrimsunshine, S.cherrim)
         if b[0].forme[s, i] != forme:
@@ -95,24 +180,50 @@ def each_weather_change(b: Batch, i: int):
             weather_change(b, i, s)
 
 
+@wp.func
+def weather_refused(b: Batch, i: int, sky: int, source: int, by_ability: bool) -> bool:
+    """The ``SetWeather`` event: strong weather gives way only to other strong weather while a Pokemon with its ability is there."""
+    h = collect(b, i, EV.SetWeather, source, source)
+    h = sort(b, i, h)
+    old = b[0].weather[i] + 0
+    if is_strong(sky):
+        return False
+    for k in range(h.n):
+        effect = effect_of(h, k)
+        if skipped(b, i, effect, holder_of(h, k)):
+            continue
+        if (effect == A.desolateland and old == V.desolateland) or (effect == A.primordialsea and old == V.primordialsea) or (
+                effect == A.deltastream and old == V.deltastream):
+            if by_ability:
+                say(b, i, T.weather_kept, source, what=b[0].ability[source, i], value=old)
+            elif mv(b, i, C.weather) != 0:
+                say(b, i, T.weather_refused, source, what=FX.move + mv(b, i, C.row), value=old)
+            return True
+    return False
+
+
 @wp.func(inline=False)
 def set_weather(b: Batch, i: int, sky: int, source: int, by_ability: bool) -> int:
     """``setWeather``. Up to Gen 5, weather from an ability has no end."""
     if b[0].weather[i] == sky:
         if not by_ability or b[0].turns[0, sky - CB, i] == 0 or b[0].gen > 5:
             return FALSE
+    if b[0].gen > 5:
+        if weather_refused(b, i, sky, source, by_ability):
+            return NULL
     turns = int(5)
     if (sky == V.raindance and has_item(b, i, source, I.damprock)) or (sky == V.sunnyday and has_item(b, i, source, I.heatrock)):
         turns = 8
     if (sky == V.sandstorm and has_item(b, i, source, I.smoothrock)) or ((sky == V.hail or sky == V.snowscape)
                                                                                    and has_item(b, i, source, I.icyrock)):
         turns = 8
-    if by_ability and b[0].gen < 6:
+    if (by_ability and b[0].gen < 6) or is_strong(sky):
         turns = 0
     if b[0].weather[i] != 0:
         drop(b, i, 0, b[0].weather[i])
     b[0].weather[i] = sky
     put(b, i, 0, sky, turns)
+    b[0].by[0, sky - CB, i] = 8 * source + active(b, i, source)
     if by_ability:
         write(b, i, T.weather, -1, sky, ref(b, i, source), 0, b[0].ability[source, i])
     else:
@@ -131,7 +242,7 @@ def set_terrain(b: Batch, i: int, terrain: int, source: int, ability: int) -> in
     b[0].terrain[i] = terrain
     put(b, i, 0, terrain, wp.where(has_item(b, i, source, I.terrainextender), 8, 5))
     say(b, i, T.start, source, what=terrain, by=wp.where(ability != 0, source, -1), cause=ability)
-    first_active(b, i)  # the ``TerrainChange`` event
+    each_terrain_change(b, i)
     return TRUE
 
 
@@ -140,7 +251,7 @@ def clear_terrain(b: Batch, i: int):
     if b[0].terrain[i] != 0:
         end(b, i, 0, b[0].terrain[i])
         b[0].terrain[i] = 0
-        first_active(b, i)
+        each_terrain_change(b, i)
 
 
 @wp.func
@@ -167,6 +278,18 @@ def end_ability(b: Batch, i: int, s: int):
     if ability == A.airlock or ability == A.cloudnine:
         b[0].ability_data[s, i] = 1
         each_weather_change(b, i)
+    elif ability == A.desolateland or ability == A.primordialsea or ability == A.deltastream:
+        sky = b[0].weather[i] + 0
+        if sky != 0:
+            if b[0].by[0, sky - CB, i] == 8 * s + active(b, i, s):
+                foe = 1 - s
+                if not fainted(b, i, foe) and has_ability(b, i, foe, ability):
+                    b[0].by[0, sky - CB, i] = 8 * foe + active(b, i, foe)
+                else:
+                    clear_weather(b, i)
+    elif ability == A.protosynthesis or ability == A.quarkdrive:
+        drop(b, i, s, wp.where(ability == A.protosynthesis, V.protosynthesis, V.quarkdrive))
+        say(b, i, T.paradox_silent, s, what=ability)
     elif ability == A.slowstart and b[0].called_back[s, i] == 0:
         say(b, i, T.slow_silent, s)
     elif ability == A.flashfire:
@@ -826,7 +949,7 @@ def after_use_item(b: Batch, i: int, s: int, item: int):
     b[0].item[s, active(b, i, s), i] = 0
     if has_ability(b, i, s, A.unburden) and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
         condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
-        put(b, i, s, V.unburden, 0)
+        put_volatile(b, i, s, V.unburden, 0)
 
 
 @wp.func
@@ -869,7 +992,7 @@ def can_take(b: Batch, i: int, s: int, source: int, item: int) -> bool:
                 return False
             if ability == A.unburden and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
                 condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
-                put(b, i, s, V.unburden, 0)
+                put_volatile(b, i, s, V.unburden, 0)
     return not keeps_item(b, i, item, s, source)
 
 
@@ -1147,7 +1270,7 @@ def volatile_refused(b: Batch, i: int, s: int, volatile: int, source: int, effec
     elif volatile == V.confusion:
         refuses = ability == A.owntempo
     elif volatile == V.yawn:
-        refuses = ability == A.purifyingsalt or ability == A.insomnia or ability == A.vitalspirit or (ability == A.leafguard and weather(b, i) == V.sunnyday)
+        refuses = ability == A.purifyingsalt or ability == A.insomnia or ability == A.vitalspirit or (ability == A.leafguard and sky_for(b, i, s) == V.sunnyday)
     if refuses:
         if not skipped(b, i, ability, s):
             if volatile == V.yawn:
@@ -1156,22 +1279,13 @@ def volatile_refused(b: Batch, i: int, s: int, volatile: int, source: int, effec
     if veiled(b, i, s, volatile, effect):
         return True
     terrain = b[0].terrain[i] + 0
-    first = 1  # Safeguard comes before a terrain that has acted before
     if terrain != 0:
-        first = b[0].data[1, terrain - CB, i] + 0
-    if first != 0 and safeguarded(b, i, s, volatile, source, effect):
-        return True
-    if terrain != 0:
-        if b[0].hook[EV.TryAddVolatile * PREFIXES + ON, terrain] != 0:
-            touch(b, i, terrain)
         if (terrain == V.electricterrain and volatile == V.yawn) or (terrain == V.mistyterrain and volatile == V.confusion and b[0].gen > 6):
             if on_terrain(b, i, s):
                 if volatile == V.yawn or (is_move(effect) and mv(b, i, C.secondaries) == 0):
                     say(b, i, T.active, s, what=terrain_move(b, terrain))
                 return True
-    if first == 0:
-        return safeguarded(b, i, s, volatile, source, effect)
-    return False
+    return safeguarded(b, i, s, volatile, source, effect)
 
 
 @wp.func
@@ -1536,7 +1650,7 @@ def status_refused(b: Batch, i: int, s: int, new: int, source: int, effect: int)
                 if is_move(effect) and mv(b, i, C.secondaries) == 0:
                     say(b, i, T.block, s, what=handler, by=s)
                 return NULL
-        if handler == A.leafguard and (effect != FX.move + M.rest or b[0].gen > 4) and weather(b, i) == V.sunnyday:
+        if handler == A.leafguard and (effect != FX.move + M.rest or b[0].gen > 4) and sky_for(b, i, s) == V.sunnyday:
             if b[0].gen > 4 and status_move(b, i, effect):
                 say(b, i, T.immune, s, cause=handler)
             return FALSE
@@ -1722,7 +1836,7 @@ def anticipates(b: Batch, i: int, s: int) -> bool:
 @wp.func(inline=False)
 def begin_ability(b: Batch, i: int, s: int):
     """The ability's ``Start``, without Trace"""
-    ATK; DEF; SPA; SPD; PSN; TOX; EVASION  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    ATK; DEF; SPA; SPD; PSN; TOX; EVASION; TRUE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if ignores_ability(b, i, s):
         return
     ability = b[0].ability[s, i]
@@ -1810,6 +1924,32 @@ def begin_ability(b: Batch, i: int, s: int):
         set_weather(b, i, V.sandstorm, s, True)
     elif ability == A.snowwarning:
         set_weather(b, i, wp.where(b[0].gen < 9, V.hail, V.snowscape), s, True)
+    elif ability == A.desolateland:
+        set_weather(b, i, V.desolateland, s, True)
+    elif ability == A.primordialsea:
+        set_weather(b, i, V.primordialsea, s, True)
+    elif ability == A.deltastream:
+        set_weather(b, i, V.deltastream, s, True)
+    elif ability == A.orichalcumpulse:
+        if set_weather(b, i, V.sunnyday, s, True) == TRUE:
+            say(b, i, T.pulse, s)
+        elif weather(b, i) == V.sunnyday:
+            say(b, i, T.active, s, what=ability)
+    elif ability == A.electricsurge:
+        set_terrain(b, i, V.electricterrain, s, ability)
+    elif ability == A.grassysurge:
+        set_terrain(b, i, V.grassyterrain, s, ability)
+    elif ability == A.mistysurge:
+        set_terrain(b, i, V.mistyterrain, s, ability)
+    elif ability == A.psychicsurge:
+        set_terrain(b, i, V.psychicterrain, s, ability)
+    elif ability == A.hadronengine:
+        if set_terrain(b, i, V.electricterrain, s, ability) != TRUE and b[0].terrain[i] == V.electricterrain:
+            say(b, i, T.active, s, what=ability)
+    elif ability == A.mimicry or ability == A.quarkdrive:
+        terrain_change(b, i, s)
+    elif ability == A.protosynthesis:
+        weather_change(b, i, s)
     elif ability == A.airlock or ability == A.cloudnine:
         b[0].ability_data[s, i] = 0
         if b[0].gen > 4:

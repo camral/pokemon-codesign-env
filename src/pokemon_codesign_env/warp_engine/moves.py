@@ -240,7 +240,7 @@ def modify_type(b: Batch, i: int, u: int):
     if row == M.hiddenpower:
         set_mv(b, i, C.type, b[0].hidden_type_now[u, i])
     elif row == M.weatherball:
-        sky = weather(b, i)
+        sky = sky_for(b, i, u)
         if sky == V.sunnyday:
             set_mv(b, i, C.type, b[0].fire)
         elif sky == V.raindance:
@@ -392,14 +392,14 @@ def modify_code(b: Batch, i: int, u: int, t: int):
         if weather(b, i) == V.hail or weather(b, i) == V.snowscape:
             set_mv(b, i, C.accuracy, 0)
     elif row == M.bleakwindstorm or row == M.sandsearstorm or row == M.wildboltstorm:
-        if weather(b, i) == V.raindance:
+        if sky_for(b, i, t) == V.raindance:
             set_mv(b, i, C.accuracy, 0)
     elif row == M.photongeyser or row == M.shellsidearm:
         pick_category(b, i, u, t)
     elif row == M.thunder or row == M.hurricane:
-        if weather(b, i) == V.raindance:
+        if sky_for(b, i, t) == V.raindance:
             set_mv(b, i, C.accuracy, 0)
-        elif weather(b, i) == V.sunnyday:
+        elif sky_for(b, i, t) == V.sunnyday:
             set_mv(b, i, C.accuracy, 50)
     elif row == M.magnitude:
         set_mv(b, i, C.power, magnitude_power(roll(b, i, 100)))
@@ -420,7 +420,7 @@ def modify_code(b: Batch, i: int, u: int, t: int):
         if not has(b, i, u, volatile) and status(b, i, u) != SLP:
             add_volatile(b, i, u, volatile, u, FX.move + row)
     elif row == M.growth and b[0].gen > 4:
-        if weather(b, i) == V.sunnyday:
+        if sky_for(b, i, u) == V.sunnyday:
             set_mv(b, i, C.main_boost_atk, 2)
             set_mv(b, i, C.main_boost_spa, 2)
     elif row == M.terrainpulse:
@@ -435,7 +435,7 @@ def modify_code(b: Batch, i: int, u: int, t: int):
         set_mv(b, i, C.attack_stat, 1 + SPD)
         hint(b, i, HINT.room, FX.move + row)
     elif row == M.weatherball:
-        if weather(b, i) != 0:
+        if sky_for(b, i, u) != 0:
             set_mv(b, i, C.power, 2 * mv(b, i, C.power))
 
 
@@ -562,9 +562,9 @@ def start_charging(b: Batch, i: int, u: int, t: int, row: int):
     """The Start of ``twoturnmove``"""
     if hp(b, i, u) == 0 or has(b, i, u, V.twoturnmove):
         return
-    put(b, i, u, V.twoturnmove, 2)
+    put_volatile(b, i, u, V.twoturnmove, 2)
     set_data(b, i, u, V.twoturnmove, row)
-    put(b, i, u, charging(row), b[0].duration[charging(row) - CB])
+    put_volatile(b, i, u, charging(row), b[0].duration[charging(row) - CB])
     if mv(b, i, C.caller) != -1 and fainted(b, i, t):  # a called move draws a target among the foes, even the fallen one
         roll(b, i, 1)
     note(b, i, STILL)
@@ -579,7 +579,7 @@ def strike_now(b: Batch, i: int, u: int, t: int, row: int):
 
 
 @wp.func
-def try_move(b: Batch, i: int, u: int, t: int) -> bool:
+def try_move(b: Batch, i: int, u: int, t: int) -> int:
     """The move's ``onTryMove`` (two-turn moves) and the ``TryMove`` event (Damp, Metronome)"""
     row = mv(b, i, C.row)
     if row == M.echoedvoice:
@@ -593,7 +593,7 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
     if (row == M.burnup and not has_type(b, i, u, b[0].fire)) or (row == M.doubleshock and not has_type(b, i, u, b[0].electric)):
         say(b, i, T.fail_move, u, what=FX.move + row)
         note(b, i, STILL)
-        return False
+        return NULL
     if row == M.shelltrap:
         ready = False
         if has(b, i, u, V.shelltrap):
@@ -601,7 +601,7 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
         if not ready:
             note(b, i, STILL)
             say(b, i, T.cant, u, what=V.shelltrap, value=row)
-            return False
+            return NULL
     if mv(b, i, C.charge) != 0 and row != M.skydrop:
         waits = True
         if has(b, i, u, charging(row)) and hp(b, i, u) > 0:
@@ -613,10 +613,10 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
                 boost_one(b, i, u, DEF, 1, u, FX.move + row)
             elif row == M.meteorbeam or row == M.electroshot:
                 boost_one(b, i, u, SPA, 1, u, FX.move + row)
-                if row == M.electroshot and (weather(b, i) == V.raindance or weather(b, i) == V.primordialsea):
+                if row == M.electroshot and sky_for(b, i, u) == V.raindance:
                     waits = False
                     strike_now(b, i, u, t, row)
-            elif (row == M.solarbeam or row == M.solarblade) and (weather(b, i) == V.sunnyday or weather(b, i) == V.desolateland):
+            elif (row == M.solarbeam or row == M.solarblade) and sky_for(b, i, u) == V.sunnyday:
                 waits = False
                 strike_now(b, i, u, t, row)
         if waits and has_item(b, i, u, I.powerherb):
@@ -625,12 +625,18 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
                 strike_now(b, i, u, t, row)
         if waits:
             start_charging(b, i, u, t, row)
-            return False
+            return NULL
     guard = b[0].ability[1 - u, i] + 0
+    dry = False
+    if b[0].weather[i] == V.desolateland or b[0].weather[i] == V.primordialsea:
+        stopped = wp.where(b[0].weather[i] == V.desolateland, b[0].water, b[0].fire)
+        dry = mv(b, i, C.type) == stopped and mv(b, i, C.category) != 2 and not weather_suppressed(b, i)
+        if b[0].gen == 6 and has(b, i, u, V.powder) and stopped == b[0].fire:  # there Powder comes first
+            dry = False
     if b[0].ability[u, i] == A.damp or guard == A.damp or guard == A.dazzling or guard == A.queenlymajesty or guard == A.armortail:
         h = collect(b, i, EV.TryMove, u, t)
         h = sort(b, i, h)  # two equally fast holders are put in a random order
-        for k in range(h.n):
+        for k in range(wp.where(dry, 0, h.n)):
             s = holder_of(h, k)
             effect = effect_of(h, k)
             stops = False
@@ -644,12 +650,16 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
             if not skipped(b, i, effect, s):
                 note(b, i, STILL)
                 say(b, i, T.damp, s, what=FX.move + row, by=u, cause=effect)
-                return False
+                return FALSE
+    if dry:
+        say(b, i, T.parched, u, what=FX.move + row, cause=wp.where(b[0].weather[i] == V.desolateland, A.desolateland, A.primordialsea))
+        note(b, i, STILL)
+        return NULL
     if has(b, i, u, V.powder) and mv(b, i, C.type) == b[0].fire:
         say(b, i, T.active, u, what=FX.move + M.powder)
         damage(b, i, u, wp.max((max_hp(b, i, u) + 2) // 4, 1), -1, V.powder, False)
         note(b, i, STILL)
-        return False
+        return FALSE
     if has(b, i, u, V.metronome):
         if not has_item(b, i, u, I.metronome):
             drop(b, i, u, V.metronome)
@@ -669,7 +679,7 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
                 count = data(b, i, u, V.metronome) + 1
             set_data(b, i, u, V.metronome, count)
             b[0].extra[u, V.metronome - CB, i] = row + 1
-    return True
+    return TRUE
 
 
 @wp.func
@@ -751,7 +761,7 @@ def after_self(b: Batch, i: int, u: int, total: int):
                 b[0].item[t, active(b, i, t), i] = item
     if b[0].gen > 4:
         orb = not stolen and has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and b[0].force_switch[u, i] == 0
-        if orb and not (b[0].gen == 5 and mv(b, i, C.ohko) != 0):
+        if orb and not (b[0].gen < 7 and mv(b, i, C.ohko) != 0):
             damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
     if has(b, i, u, V.lifeorb):
         damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
@@ -1053,8 +1063,9 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     # Mirror Move names the foe as the target, even of a move for the whole field
     write_move(b, i, T.move, u, row, ref(b, i, wp.where(caller == M.mirrormove and target == 2 and b[0].gen > 4, foe, t)), caller_effect(caller))
     pressure(b, i, u, foe, caller)
-    if not try_move(b, i, u, t):
-        return FALSE
+    tried = try_move(b, i, u, t)
+    if tried != TRUE:
+        return tried
     if row == M.magnitude:
         say(b, i, T.magnitude, u, value=mv(b, i, C.power))
     if b[0].gen > 4 and mv(b, i, C.selfdestruct) == 1:

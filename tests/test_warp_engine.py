@@ -527,6 +527,15 @@ POOLS = {
                                    move="toxic willowisp spore yawn thunderwave rest sleeptalk snore dreameater hex wakeupslap nightmare poisonjab attract taunt "
                                         "encore torment disable swordsdance quiverdance petaldance fierydance teeterdance flamethrower surf tackle fling bugbite "
                                         "stuffcheeks reflect lightscreen auroraveil hail sunnyday uturn skillswap gastroacid explosion"),
+    "newer weather abilities": dict(species="charizard zapdos venusaur gyarados tyranitar snorlax castform cherrim ditto dragonite pikachu",
+                                    ability="desolateland primordialsea deltastream orichalcumpulse hadronengine electricsurge grassysurge mistysurge psychicsurge "
+                                            "mimicry protosynthesis quarkdrive drought drizzle sandstream snowwarning cloudnine forecast flowergift dryskin raindish "
+                                            "solarpower chlorophyll swiftswim leafguard hydration harvest damp imposter trace wonderguard sandspit",
+                                    item="leftovers heatrock terrainextender damprock lifeorb expertbelt",
+                                    move="sunnyday raindance sandstorm hail snowscape electricterrain grassyterrain mistyterrain psychicterrain steelroller defog "
+                                         "weatherball hydrosteam solarbeam solarblade electroshot thunder hurricane growth moonlight morningsun surf flamethrower "
+                                         "icebeam thunderbolt rockslide freezedry stompingtantrum gastroacid skillswap simplebeam worryseed uturn batonpass transform "
+                                         "swordsdance agility wonderroom futuresight explosion powder electrodrift stealthrock"),
     "newer effects": dict(move="alluringvoice burningjealousy direclaw anchorshot spiritshackle eeriespell clearsmog fellstinger steelbeam mindblown "
                                "firstimpression clangoroussoul filletaway upperhand thunderclap axekick supercellslam bloodmoon gigatonhammer psychicnoise "
                                "recover swordsdance quickattack protect uturn dragondarts populationbomb"),
@@ -547,6 +556,7 @@ NEWER = dict(species="", ability="""
     purifyingsalt rattled receiver regenerator ripen sandspit screencleaner seedsower soulheart stamina steamengine supersweetsyrup supremeoverlord
     sweetveil swordofruin symbiosis tabletsofruin tanglinghair thermalexchange toxicchain toxicdebris unnerve vesselofruin wanderingspirit
     watercompaction weakarmor wimpout windpower windrider
+    deltastream desolateland electricsurge grassysurge hadronengine mimicry mistysurge orichalcumpulse primordialsea protosynthesis psychicsurge quarkdrive
 """, item="terrainextender heavydutyboots", move="""
     accelerock acidspray acrobatics afteryou alluringvoice anchorshot appleacid aquacutter aquastep armorcannon aromaticmist astralbarrage aurawheel
     axekick babydolleyes barbbarrage behemothbash behemothblade bitterblade bittermalice bleakwindstorm bloodmoon blueflare bodypress boltbeak

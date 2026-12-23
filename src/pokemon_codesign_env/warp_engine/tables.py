@@ -26,7 +26,7 @@ MAX_SECONDARIES = 3  # King's Rock and Fling can add one to a move's own two
 # Conditions in kernel order. The statuses come first, in the order of STATUS.
 VOLATILES = ("allyswitch", "aquaring", "attract", "autotomize", "banefulbunker", "beakblast", "beatup", "bide", "bounce", "burningbulwark",
              "cantusetwice", "chillyreception", "dragoncheer", "electrify", "electroshot", "freezeshock", "geomancy", "glaiverush", "iceburn",
-             "kingsshield", "laserfocus", "meteorbeam", "noretreat", "obstruct", "octolock", "phantomforce", "saltcure", "shelltrap", "silktrap",
+             "kingsshield", "laserfocus", "meteorbeam", "noretreat", "obstruct", "octolock", "phantomforce", "protosynthesis", "quarkdrive", "saltcure", "shelltrap", "silktrap",
              "skydrop", "smackdown", "solarblade", "sparklingaria", "spikyshield", "syrupbomb", "tarshot", "telekinesis", "throatchop", "toxic",
              "charge", "choicelock", "confusion", "counter", "curse", "defensecurl",
              "destinybond", "dig", "disable", "dive", "embargo",
@@ -48,7 +48,8 @@ SPORTS = ("mudsport", "watersport")  # volatiles that became conditions of the f
 TERRAINS = ("electricterrain", "grassyterrain", "mistyterrain", "psychicterrain")
 WEATHERS = ("raindance", "sunnyday", "sandstorm", "hail", "snowscape", "primordialsea", "desolateland", "deltastream")
 LISTED = {*VOLATILES, *SIDE_CONDITIONS, *FIELD_CONDITIONS}
-OWN_NAMES = dict(raindance="RainDance", sunnyday="SunnyDay", confusion="confusion")  # the others are named as their moves
+OWN_NAMES = dict(raindance="RainDance", sunnyday="SunnyDay", confusion="confusion", desolateland="DesolateLand", primordialsea="PrimordialSea",
+                 deltastream="DeltaStream")  # the others are named as their moves
 CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, *SLOT_CONDITIONS, *FIELD_CONDITIONS, *TERRAINS, *WEATHERS)
 
 PREFIX_NAMES = ("", "Ally", "Any", "Foe", "Source", "Side", "Field")
@@ -59,7 +60,7 @@ EVENTS = ("Accuracy", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf
           "ModifyAccuracy", "ModifyAtk", "ModifyBoost",
           "ModifyCritRatio", "ModifyDamage", "ModifyDamagePhase1", "ModifyDamagePhase2", "ModifyDef", "ModifyMove", "ModifySTAB", "ModifySpA",
           "ModifySpD", "ModifySpe", "MoveAborted", "PrepareHit",
-          "Residual", "SetStatus", "SwitchIn", "TrapPokemon", "TryAddVolatile", "TryBoost", "TryHeal", "TryHit", "TryMove", "TryPrimaryHit", "Update", "Weather", "WeatherChange",
+          "Residual", "SetStatus", "SetWeather", "SwitchIn", "TrapPokemon", "TryAddVolatile", "TryBoost", "TryHeal", "TryHit", "TryMove", "TryPrimaryHit", "Update", "Weather", "WeatherChange",
           "WeatherModifyDamage")
 FALSE_SWIPE_ROW = 1  # its place among the orders of handlers
 LAST = 1 << 30  # Showdown runs handlers without an order after those with one
@@ -222,7 +223,7 @@ class Tables:
         groups = [("ability", ABILITY_IDS, data["abilities"], 7), ("item", ITEM_IDS, data["items"], 8),
                   ("condition", CONDITION_IDS, data["conditions"], 2)]
         places = ((STATUS, ("status", 0)), (VOLATILES, ("volatile", 2)), (SIDE_CONDITIONS, ("side", 4)), (SLOT_CONDITIONS, ("slot", 3)),
-                  (FIELD_CONDITIONS, ("field", 2)), (TERRAINS + WEATHERS, ("field", 5)))
+                  (FIELD_CONDITIONS, ("field", 2)), (TERRAINS, ("field", 0)), (WEATHERS, ("field", 5)))
         for kind, ids, entries, default in groups:
             for name, effect in ids.items():
                 for hook, (order, priority, sub) in entries.get(name, {"hooks": {}})["hooks"].items():
@@ -234,7 +235,7 @@ class Tables:
                         group, default = next(value for names, value in places if name in names)
                     self.hook[callback, effect] = len(spec)
                     spec.append((order or LAST, priority, sub or (9 if name == "stall" and kind == "ability" else default)))
-                    if name in FIELD_CONDITIONS + TERRAINS and kind == "condition":
+                    if name in FIELD_CONDITIONS and kind == "condition":
                         # Showdown takes these for conditions of a Pokemon until one of their handlers has run, and only then for the field's
                         spec[-1:] = [(order or LAST, priority, sub or 2), (order or LAST, priority, sub or 5)]
                     self.kinds[callback] |= KIND.get(group, 0)
@@ -248,9 +249,8 @@ class Tables:
             for name, effect in ids.items():
                 order, priority, sub, acts = entries.get(name, {}).get("residual", (0, 0, 0, 0))
                 default = {"ability": 7, "item": 8}.get(kind) or (
-                    2 * (name in VOLATILES) + 4 * (name in SIDE_CONDITIONS) + 3 * (name in SLOT_CONDITIONS) + 5 * (name in FIELD_CONDITIONS
-                            + TERRAINS + WEATHERS))
-                if name in FIELD_CONDITIONS + TERRAINS and kind == "condition":
+                    2 * (name in VOLATILES) + 4 * (name in SIDE_CONDITIONS) + 3 * (name in SLOT_CONDITIONS) + 5 * (name in WEATHERS))
+                if name in FIELD_CONDITIONS and kind == "condition":
                     default = -1  # 2 or 5, see _hooks
                 self.residual[effect] = order or LAST, priority, sub or default, acts
         # The volatiles, side and field conditions with each callback, so that an event looks only at those
@@ -261,7 +261,7 @@ class Tables:
         self.no_copy = np.array([name in data["conditions"] and data["conditions"][name]["noCopy"] for name in CONDITIONS], np.int32)
 
     def _abilities_and_items(self):
-        flags = ("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain")
+        flags = ("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain", "notransform")
         self.ability = np.zeros((CONDITION_BASE, len(flags) + 2), np.int32)
         for name, k in ABILITY_IDS.items():
             if name in self.abilities:

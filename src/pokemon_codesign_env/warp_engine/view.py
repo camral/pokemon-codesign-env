@@ -22,8 +22,8 @@ from poke_env.data import GenData, to_id_str
 
 from .messages import ENDS, MISSED, NO_TARGET, STARTS, STILL, T
 from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, locked_move, spread_stat
-from .tables import (ABILITY_IDS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, STATUS, WEATHERS, A, M,
-                     Tables, V)
+from .tables import (ABILITY_IDS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, WEATHERS,
+                     A, M, Tables, V, rows)
 from .turn import MOVE, SWITCH, WAIT
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
@@ -1281,7 +1281,7 @@ class Observer:
 
         # Effects: one bit for each that a message can name, in the order of their ids
         effect_names = [t.effect_name(effect)[1] if 0 < effect < CB + len(CONDITIONS) else "" for effect in range(MOVE_EFFECT)]
-        effect_names += [f"move: {name}" for name in t.move_names.values()]
+        effect_names += [t.effect_name(MOVE_EFFECT + row)[1] for row in MOVE_IDS.values()]
         logger, texts = logging.getLogger("poke-env"), lambda texts: {name: text.split("|") for name, text in texts.items()}
         starts, ends = texts(STARTS), texts(ENDS)
         fixed = dict(minimize="MINIMIZE", charge="Charge", yawn="yawn", nightmare="Nightmare", disable="Disable", uproar="Uproar",
@@ -1331,8 +1331,9 @@ class Observer:
                            enum(move.type, encoder.type_ids))
             values[code] = encoder._normalized(move.base_power, 300.0), move.accuracy, encoder._normalized(entry.get("priority", 0), 7.0)
 
-        species = [dex.pokedex[name] for name in t.species]
-        first = {to_id_str(mon["name"]): k for k, mon in enumerate(t.species.values())}
+        species = {name: dex.pokedex[name] for name in t.species}
+        each = lambda values: rows(SPECIES_IDS, {name: value if isinstance(value, list) else [value] for name, value in values.items()})  # noqa: E731
+        first = {to_id_str(mon["name"]): SPECIES_IDS[name] for name, mon in t.species.items()}
         at = lambda name: encoder.feature_indices.get(name, (None, -1))[1]  # noqa: E731
         teams, sizes = ("own_team", "opponent_team"), config.team_size > 1
         step = [max(at(f"{team}.1.{name}") - at(f"{team}.0.{name}") if at(f"{team}.0.{name}") >= 0 else 0 for team in teams) if sizes else 0
@@ -1352,10 +1353,12 @@ class Observer:
             ends_with_turn=np.array(words, np.uint32).astype(np.int32), moves=moves, move_values=values,
             item_id=np.array([0] * ITEM_BASE + ids(ITEM_IDS, encoder.item_ids)),
             keeps_item=np.array([0] * ITEM_BASE + ["berry" not in name and "herb" not in name for name in ITEM_IDS], np.int32),
-            ability_id=[0, *ids(ABILITY_IDS, encoder.ability_ids)], species_id=ids(t.species, encoder.species_ids),
-            species_types=[[*(enum(PokemonType.from_name(name), encoder.type_ids) for name in mon["types"]), 0][:2] for mon in species],
-            one_ability=[ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if len(mon["abilities"]) == 1 else 0 for mon in species],
-            base_species=[first[to_id_str(mon["baseSpecies"])] for mon in t.species.values()],
+            ability_id=[0, *ids(ABILITY_IDS, encoder.ability_ids)], species_id=each({name: encoder.species_ids.get(name, 0) for name in species})[:, 0],
+            species_types=each({name: [*(enum(PokemonType.from_name(kind), encoder.type_ids) for kind in mon["types"]), 0][:2]
+                                for name, mon in species.items()}),
+            one_ability=each({name: ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if len(mon["abilities"]) == 1 else 0
+                              for name, mon in species.items()})[:, 0],
+            base_species=each({name: first[to_id_str(mon["baseSpecies"])] for name, mon in t.species.items()})[:, 0],
             type_id=type_id,
             gender_id=[enum(gender, encoder.gender_ids) for gender in (PokemonGender.NEUTRAL, PokemonGender.MALE, PokemonGender.FEMALE)],
             status_id=[0, *(enum(Status[statuses[k].upper()], encoder.status_ids) for k in range(1, FAINTED)), enum(Status.FNT, encoder.status_ids)],

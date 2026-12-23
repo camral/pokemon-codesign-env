@@ -14,7 +14,7 @@ from ..spaces import TeamDesignSpace
 from .random_teams import hit_points
 from .rng import Seed, below, draw, next_seed
 from .state import MOVES, TEAM, Batch
-from .tables import ABILITY_IDS, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, STATS, Tables
+from .tables import ABILITY_IDS, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, SPECIES, STATS, Tables
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -257,7 +257,7 @@ class TeamDesigns:
         pairs = [t.natures[name.lower()] for name in catalog["nature"]]
         d.natures = number([(places[up], places[down]) if up != down else (0, 0) for up, down in pairs])
         d.hidden_types = number([t.type_id[name] for name in HIDDEN_TYPES])
-        mon, learned, padded = np.zeros((len(t.species), 10), np.int32), [], lambda values: [*values, 0][:2]
+        mon, learned, padded = np.zeros((len(SPECIES), 10), np.int32), [], lambda values: [*values, 0][:2]
         bases, parts = {}, {}
         for name in catalog["species"]:
             moves, entry = catalog["moves"][name], t.species[to_id_str(name)]
@@ -267,7 +267,7 @@ class TeamDesigns:
             learned += [MOVE_IDS[to_id_str(move)] for move in moves]
             bases.setdefault(to_id_str(dex.get(to_id_str(name), {}).get("baseSpecies", name)), []).append(row(name))
             parts[row(name)] = {to_id_str(name), *map(to_id_str, name.split("-"))}
-        confused = np.zeros((len(t.species),) * 2, np.uint8)  # ``species_are_trackable`` of each pair
+        confused = np.zeros((len(SPECIES),) * 2, np.uint8)  # ``species_are_trackable`` of each pair
         for k, names in parts.items():
             for name in names:
                 confused[bases.get(name, []), k] = 1

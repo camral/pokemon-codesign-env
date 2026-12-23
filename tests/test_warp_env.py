@@ -21,7 +21,7 @@ from pokemon_codesign_env.warp_engine.engine import Engine  # noqa: E402
 from pokemon_codesign_env.warp_engine.play import SKIP  # noqa: E402
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, ITEM_IDS, MOVE_IDS, STATS, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, ITEM_IDS, MOVE_IDS, SPECIES, STATS, STATUS, Tables  # noqa: E402
 from pokemon_codesign_env.warp_engine.vector_env import WarpVecEnv  # noqa: E402
 
 FORMAT = bundled_format("gen4customgame", SHOWDOWN)
@@ -62,7 +62,7 @@ def test_random_attributes_follow_the_designer():
     lanes, tables = 4096, Tables(4)
     got = sheets(config, lanes)
     space = design_space(TeamSearchConfig(format=FORMAT, species="optimized"))
-    names, rows = list(tables.species), {tables.species_id[re.sub("[^a-z0-9]", "", x.lower())]: x for x in space["pokemon_0"]["species"].values}
+    names, rows = SPECIES, {tables.species_id[re.sub("[^a-z0-9]", "", x.lower())]: x for x in space["pokemon_0"]["species"].values}
     for lane in range(300):
         team = [rows[int(x)] for x in got["start_species"][:, lane]]
         assert space.team_is_trackable({f"pokemon_{k}": dict(species=name) for k, name in enumerate(team)})
@@ -232,7 +232,7 @@ def test_replays_are_showdowns_logs(difficulty):
     for _ in play(env, 120):
         battles += [battle for battle in env.recorder.finished if battle and not any(battle is x for x in battles)]
     tables, records = Tables(4), []
-    names = dict(species=list(tables.species), item={0: "", **{k: name for name, k in ITEM_IDS.items()}}, move=list(MOVE_IDS))
+    names = dict(species=SPECIES, item={0: "", **{k: name for name, k in ITEM_IDS.items()}}, move=list(MOVE_IDS))
     for k, battle in enumerate(battles):
         teams, asked = battle["teams"], []
         choices = [{f"p{s + 1}": f"move {x + 1}" if x < 4 else f"switch {x - 3}" for s, x in enumerate(choice.tolist()) if x >= 0}

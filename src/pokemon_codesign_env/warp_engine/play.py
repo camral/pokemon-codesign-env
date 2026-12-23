@@ -14,7 +14,7 @@ from .engine import SKIP
 from .league import _copy_team, _deal, _next_battle, blank
 from .random_teams import RandomTeams
 from .state import MOVES, TEAM, Batch, locked_move
-from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, STATS, Tables
+from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATS, Tables, rows
 from .turn import NO_ACTION, WAIT, legal, usable
 from .view import FAINTED, N_SIDES, Observer, Views, code_of, key_of, request, shown, type_id_of
 
@@ -528,7 +528,7 @@ def rules_of(t: Tables, encoder, device) -> Rules:
     r.hazard = number([hazards.get(name, -1) + 1 for name in codes], int)
     r.clears = number([name in SimpleHeuristicsPlayer.ANTI_HAZARDS_MOVES for name in codes], int)
     r.setup = number([setup(move) if move else 0 for move in moves], int)
-    r.base_stats = number([[dex.pokedex[name]["baseStats"][stat] for stat in STATS] for name in t.species], int)
+    r.base_stats = number(rows(SPECIES_IDS, {name: [dex.pokedex[name]["baseStats"][stat] for stat in STATS] for name in t.species}), int)
     r.multiplier = number(chart, wp.float64)
     return r
 

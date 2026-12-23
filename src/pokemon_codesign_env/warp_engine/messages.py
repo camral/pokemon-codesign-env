@@ -5,7 +5,7 @@ A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the fiel
 (``other``), a number (``value``), the Pokemon's HP and status at that moment, and the effect that caused it (``cause``).
 """
 
-from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, RECOIL, STATUS, WEATHERS, A, I, M, Tables, V)
+from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
 
 FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause")
 LOG = 128  # the most messages between two choices
@@ -110,7 +110,7 @@ class Script:
 
     def __init__(self, tables: Tables, facts, players=("Player 1", "Player 2")):
         self.tables, self.facts, self.max_hp, self.players = tables, facts, facts[..., 3], players
-        self.types, self.species = list(tables.type_id), list(tables.species.values())
+        self.types, self.species = list(tables.type_id), [tables.species.get(name) for name in SPECIES]
         self.names = [[self.species[mon[0]]["baseSpecies"] for mon in team] for team in facts]
 
     def lines(self, log) -> list[str]:

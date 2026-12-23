@@ -34,7 +34,7 @@ from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.turn import WAIT  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, ITEM_IDS, MOVE_IDS, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, ITEM_IDS, MOVE_IDS, SPECIES, STATUS, Tables  # noqa: E402
 from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -439,7 +439,7 @@ POOLS = {
 
 def pools_of(tables: Tables, chosen: dict) -> dict:
     alternate = [name for name in tables.species if name.startswith(("castform", "cherrim")) and name not in ("castform", "cherrim")]
-    every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in MOVE_IDS if name != "struggle"],
+    every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in tables.move_names if name != "struggle"],
                  ability=[name for name in tables.abilities if name != "noability"],
                  item=list(tables.items))
     return {kind: chosen[kind].split() if kind in chosen else names for kind, names in every.items()}
@@ -527,7 +527,7 @@ def test_battles_match_showdown(pool, encoder):
         carried.append(lane)
     sheets = {name: getattr(engine.battles, name).numpy()[0]
               for name in ("start_species", "level", "start_item", "start_hp", "start_status", "start_pp")}
-    names = (list(tables.species), None, {0: "", **{k: name for name, k in ITEM_IDS.items()}}, None, list(STATUS), None)
+    names = (SPECIES, None, {0: "", **{k: name for name, k in ITEM_IDS.items()}}, None, list(STATUS), None)
     for lane, want in zip(carried, expected):
         got = [tuple(value[slot, ..., lane] if table is None else table[value[slot, lane]] for value, table in zip(sheets.values(), names))
                for slot in range(len(want))]
@@ -595,7 +595,7 @@ def test_episodes_replay_in_showdown(opponent, hard, encoder):
     for k, (battle, foe) in enumerate(zip(battles, foes)):
         own, sheet, carried = {mon["species"]: mon for mon in teams[battle["lane"]]}, [], battle["carried"]
         for slot in range(len(own)):
-            mon = dict(own[list(tables.species)[carried["start_species"][slot]]])
+            mon = dict(own[SPECIES[carried["start_species"][slot]]])
             if carried["start_hp"][slot] >= 0:
                 item = {0: "", **{number: name for name, number in ITEM_IDS.items()}}[carried["start_item"][slot]]
                 mon |= dict(hp=int(carried["start_hp"][slot]), status=statuses[carried["start_status"][slot]], item=item,

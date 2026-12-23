@@ -80,7 +80,8 @@ class Engine:
         b.move, b.ability_table, b.item_table = self.array(t.moves), self.array(t.ability), self.array(t.item)
         b.announced = self.array([(name in STARTS) + 2 * (name in ENDS) for name in CONDITIONS])
         for name in NUMBERS:
-            setattr(b, name, t.no_type if name == "no_type" else t.type_id[name.capitalize()])
+            setattr(b, name, t.no_type if name == "no_type" else t.type_id.get(name.capitalize(), -1))
+        b.gen = gen
         self.sheet_names = tuple(TEAMS)
         for name, value in (self.team_arrays(teams) if teams else {}).items():
             setattr(b, name, self.array(value))
@@ -113,7 +114,7 @@ class Engine:
                     species = t.species[mon["species"]]
                     plus, minus = t.natures[mon["nature"]]
                     kind, power = t.hidden_power(mon["ivs"])
-                    row = dict(level=mon["level"], max_hp=t.stats(mon)[0], 
+                    row = dict(level=mon["level"], max_hp=t.stats(mon)[0],
                                start_gender=GENDERS.get(mon.get("gender") or species["gender"], -1),
                                happiness=mon.get("happiness", 255), shiny=bool(mon.get("shiny")), hidden_type=t.type_id[kind],
                                hidden_power=power, start_ability=ABILITY_IDS[mon.get("ability")

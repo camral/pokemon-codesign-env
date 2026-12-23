@@ -1,5 +1,7 @@
 """One generation's rules as arrays, from the JSON that tools/parity/export_tables.js writes, and the integer ids the kernels use.
 
+The ids are the same in every generation: a name that a generation does not have keeps its place, with a row of zeros in the arrays.
+
 Every effect has one id in a single range: abilities, items, conditions (statuses, volatiles, side, slot and field conditions, weather), then moves.
 ``A``, ``I``, ``V`` and ``M`` hold them by Showdown id (``A.guts``, ``I.leftovers``, ``V.confusion``,
                                                         ``M.surf``; ``M`` gives the move's row, ``S`` a species' row).
@@ -86,18 +88,21 @@ def _load(gen: int) -> dict:
     return json.loads((DATA / f"gen{gen}.json").read_text())
 
 
-_GEN4 = _load(4)
-ABILITY_IDS = {name: k + 1 for k, name in enumerate(_GEN4["abilities"])}
-ITEM_IDS = {name: k + 1 + len(ABILITY_IDS) for k, name in enumerate(_GEN4["items"])}
+GENERATIONS = (4, 5, 6, 7, 8, 9)
+_NAMES = {kind: list(dict.fromkeys(name for data in map(_load, GENERATIONS) for name in data[kind]))
+          for kind in ("species", "moves", "abilities", "items")}
+ABILITY_IDS = {name: k + 1 for k, name in enumerate(_NAMES["abilities"])}
+ITEM_IDS = {name: k + 1 + len(ABILITY_IDS) for k, name in enumerate(_NAMES["items"])}
 ITEM_BASE = 1 + len(ABILITY_IDS)
 CONDITION_BASE = 1 + len(ABILITY_IDS) + len(ITEM_IDS)
 CONDITION_IDS = {name: k + CONDITION_BASE for k, name in enumerate(CONDITIONS)}
 # Effects that are not data entries, then moves: the effect id of move row r is MOVE_EFFECT + r
 CONFUSED, RECOIL, DRAIN = (CONDITION_BASE + len(CONDITIONS) + k for k in range(3))
 MOVE_EFFECT = DRAIN + 1
-MOVE_IDS = {name: k for k, name in enumerate(_GEN4["moves"])}
-A, I, V, M, S = (type(name, (), ids) for name, ids in dict(A=ABILITY_IDS, I=ITEM_IDS, V=CONDITION_IDS, M=MOVE_IDS,
-                                                           S={name: k for k, name in enumerate(_GEN4["species"])}).items())
+MOVE_IDS = {name: k for k, name in enumerate(_NAMES["moves"])}
+SPECIES_IDS = {name: k for k, name in enumerate(_NAMES["species"])}
+SPECIES = tuple(SPECIES_IDS)
+A, I, V, M, S = (type(name, (), ids) for name, ids in dict(A=ABILITY_IDS, I=ITEM_IDS, V=CONDITION_IDS, M=MOVE_IDS, S=SPECIES_IDS).items())
 M.return_ = MOVE_IDS["return"]  # "return" cannot be an attribute in code
 EV = type("EV", (), {name: k for k, name in enumerate(EVENTS)})
 
@@ -112,6 +117,14 @@ def _callback(name: str) -> int | None:
     return None
 
 
+def rows(ids: dict[str, int], values: dict[str, list]) -> np.ndarray:
+    """``values`` as the rows of an array in the order of ``ids``, zeros where there are none"""
+    out = np.zeros((len(ids), len(next(iter(values.values())))), np.int32)
+    for name, value in values.items():
+        out[ids[name]] = value
+    return out
+
+
 class Tables:
     """Arrays indexed by the ids above, by ``species_id`` and by ``type_id``."""
 
@@ -122,34 +135,36 @@ class Tables:
         self.type_id = {name: k for k, name in enumerate(data["types"])}
         self.move_names = {name: move["name"] for name, move in data["moves"].items()}
         self.no_type = len(self.type_id)
-        self.species_id = {name: k for k, name in enumerate(self.species)}
+        self.species_id = {name: SPECIES_IDS[name] for name in self.species}
         if unknown := {name: sorted(extra) for name, move in data["moves"].items() if (extra := set(move) - _KNOWN)}:
             raise ValueError(f"moves with properties the engine does not know: {unknown}")
-        self.moves = np.array([self._move_row(name, move) for name, move in data["moves"].items()], dtype=np.int32)
+        self.moves = rows(MOVE_IDS, {name: self._move_row(name, move) for name, move in data["moves"].items()})
         self._types(data["types"])
         self._hooks(data)
         self._abilities_and_items()
         # Per species: number, types, weight, base Atk and Def, forme group
-        self.species_table = np.array([[mon["num"], *(self.type_id[name] for name in mon["types"]), *[self.no_type] * (2 - len(mon["types"])),
-                                        int(mon["weight"]),
-                                        mon["baseStats"]["atk"], mon["baseStats"]["def"]] for mon in self.species.values()], dtype=np.int32)
+        self.species_table = rows(SPECIES_IDS, {
+            name: [mon["num"], *(self.type_id[kind] for kind in mon["types"]), *[self.no_type] * (2 - len(mon["types"])), int(mon["weight"]),
+                   mon["baseStats"]["atk"], mon["baseStats"]["def"]] for name, mon in self.species.items()})
         self.plate_forme = np.array([*(self.species_id.get(f"arceus{name.lower()}", self.species_id.get("arceus", 0)) for name in self.type_id),
                                      self.species_id.get("arceus", 0)], np.int32)
-        self.metronome_pool = np.array(sorted((k for k, row in enumerate(self.moves) if row[COLUMN["metronome"]]),
+        self.metronome_pool = np.array(sorted((int(k) for k in np.flatnonzero(self.moves[:, COLUMN["metronome"]])),
                                               key=lambda k: self.moves[k][COLUMN["number"]]), np.int32)
-        self.species_stats = np.array([[mon["baseStats"][stat] for stat in STATS] for mon in self.species.values()], dtype=np.int32)
+        self.species_stats = rows(SPECIES_IDS, {name: [mon["baseStats"][stat] for stat in STATS] for name, mon in self.species.items()})
 
     def effect_name(self, effect: int) -> tuple[str, str]:
         """How messages name an effect: alone, and with its kind"""
         if effect >= MOVE_EFFECT:
-            name = list(self.move_names)[effect - MOVE_EFFECT]
-            return self.move_names[name], f"move: {self.move_names[name]}"
+            name = _NAMES["moves"][effect - MOVE_EFFECT]
+            name = self.move_names.get(name, name)
+            return name, f"move: {name}"
         if effect >= CONDITION_BASE:
             name = CONDITIONS[effect - CONDITION_BASE]
             name = OWN_NAMES.get(name) or self.move_names.get(name, name)
             return name, name
         names, first, kind = (self.items, ITEM_BASE, "item") if effect >= ITEM_BASE else (self.abilities, 1, "ability")
-        name = names[list(ITEM_IDS if effect >= ITEM_BASE else ABILITY_IDS)[effect - first]]["name"]
+        name = _NAMES["items" if effect >= ITEM_BASE else "abilities"][effect - first]
+        name = names[name]["name"] if name in names else name
         return name, f"{kind}: {name}"
 
     def _types(self, types: dict):

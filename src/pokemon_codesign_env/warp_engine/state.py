@@ -36,7 +36,7 @@ UNDEF, NOT_FAIL, NULL, FALSE, TRUE = -5, -4, -3, -2, -1
 RULES = dict(move=2, effect=2, immune=2, condition_immune=2, hook=2, spec=2, listed=2, kinds=1, duration=1, no_copy=1, ability_table=2, item_table=2,
              species_table=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
 NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "grass", "normal", "fighting", "dark", "psychic", "water", "ice",
-           "electric", "dragon", "bug", "no_type")
+           "electric", "dragon", "bug", "fairy", "stellar", "no_type")
 TEAMS = dict(size=(2,), level=(2, TEAM), max_hp=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
              hidden_power=(2, TEAM), spread=(2, TEAM, 5), raised=(2, TEAM), lowered=(2, TEAM), shiny=(2, TEAM),
              start_species=(2, TEAM), start_item=(2, TEAM), start_ability=(2, TEAM), start_moves=(2, TEAM, MOVES),
@@ -78,7 +78,7 @@ STATE = dict(
 
 _ARRAYS = {1: wp.array(dtype=int), 2: wp.array2d(dtype=int), 3: wp.array3d(dtype=int), 4: wp.array4d(dtype=int)}
 Battles = wp.struct(type("Battles", (), {"__module__": __name__, "__annotations__": {
-    **{name: _ARRAYS[dims] for name, dims in RULES.items()}, **dict.fromkeys(NUMBERS, int), **{name: _ARRAYS[len(shape) + 1] for name,
+    **{name: _ARRAYS[dims] for name, dims in RULES.items()}, **dict.fromkeys(("gen", *NUMBERS), int), **{name: _ARRAYS[len(shape) + 1] for name,
             shape in (TEAMS | STATE).items()}, "seed": wp.array(dtype=Seed)}}))
 Batch = wp.array(dtype=Battles)  # one element: Warp copies a struct into every function it is passed to, and this one holds more than 100 arrays
 Stages = wp.types.vector(length=7, dtype=int)

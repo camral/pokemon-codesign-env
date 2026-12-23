@@ -178,6 +178,7 @@ POOLS = {
                         move="overheat closecombat growl uturn embargo trick batonpass roar"),
     "confused": dict(ability="unaware simple tangledfeet", item="persimberry",
                      move="swagger flatter confuseray mist reflect haze harden recover spikes sunnyday perishsong swordsdance acupressure"),
+    "metronome": dict(item="metronome", move="helpinghand tackle surf splash protect recover sleeptalk spore metronome", ability="pressure static"),
     "in a row": dict(move="outrage petaldance uproar rollout iceball furycutter magnitude present triplekick stockpile swallow spitup charge "
                           "thunderbolt spore minimize stomp"),
     "pp": dict(item="leppaberry", move="sketch lunardance mimic transform trumpcard spite grudge stomp minimize"),

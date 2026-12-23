@@ -494,7 +494,7 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     set_mv(b, i, C.bounced, int(caller == -3))
     set_mv(b, i, C.ignore_ability, int(kicker))
     target = mv(b, i, C.target)
-    t = wp.where(target == 1 or target > 1 and target != 4, u, foe)
+    t = wp.where(target != 0 and target != 4, u, foe)
     set_active_move(b, i, u, t)
     modify_type(b, i, u)
     b[0].last_used[u, i] = row
@@ -505,16 +505,16 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     b[0].last_used_type[u, i] = mv(b, i, C.type)
     if not allowed or fainted(b, i, u):
         return FALSE
+    if target < 0:  # Helping Hand has nobody to help
+        return FALSE
     pressure(b, i, u, foe, caller)
     if not try_move(b, i, u, t):
         return FALSE
-    if mv(b, i, C.target) <= 1 and mv(b, i, C.target) >= 0:
+    if mv(b, i, C.target) <= 1:
         if t == foe and fainted(b, i, foe) and mv(b, i, C.futuremove) == 0:
             return FALSE
         if mv(b, i, C.selfdestruct) == 1:
             faint(b, i, u, u, move_effect(b, i))
-    elif mv(b, i, C.target) < 0:
-        return FALSE
     result = try_hit(b, i, u, t)
     if result == CALL:
         return CALL

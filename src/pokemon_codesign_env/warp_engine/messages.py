@@ -7,7 +7,7 @@ A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the fiel
 
 from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
 
-FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause")
+FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause", "most")
 LOG = 128  # the most messages between two choices
 
 # ``{from_}`` and ``{of_}`` are left out when the message has no cause or no other Pokemon
@@ -71,7 +71,9 @@ TEXT = dict(
     stolen="|-enditem|{who}|{what}|[from] stealeat|[move] {move}|[of] {other}", got="|-item|{who}|{what}{from_}{of_}",
     warned="|-activate|{who}|{full}|{move}|[of] {other}", frisked="|-item|{who}|{what}|[from] ability: Frisk|[of] {other}",
     frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}{from_}",
-    forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}")
+    forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}",
+    details_silent="|detailschange|{who}|{details}|[silent]", forme_msg="|-formechange|{who}|{species}|[msg]", forme_by="|-formechange|{who}|{species}|{from_}",
+    forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}")
 MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
@@ -154,10 +156,10 @@ _GENDER = ("", ", M", ", F")
 
 
 class Script:
-    """Writes the messages of one battle. ``facts[side, slot]`` holds the species, level, gender, maximum HP and shininess of a Pokemon."""
+    """Writes the messages of one battle. ``facts[side, slot]`` holds the species, level, gender and shininess of a Pokemon."""
 
     def __init__(self, tables: Tables, facts, players=("Player 1", "Player 2")):
-        self.tables, self.facts, self.max_hp, self.players = tables, facts, facts[..., 3], players
+        self.tables, self.facts, self.players = tables, facts, players
         self.text = TEXT if tables.gen == 4 else TEXT | MODERN
         if tables.gen == 5:
             self.text = self.text | dict(sub_hit="|-activate|{who}|Substitute|[damage]")
@@ -168,18 +170,18 @@ class Script:
         """``log[message]`` holds the FIELDS of each message."""
         return [line for row in log if (line := self.line(*map(int, row)))]
 
-    def line(self, kind, who, what, other, value, hp, status, cause) -> str:
-        fields = _Fields(self, KINDS[kind], who, what, other, value, hp, status, cause)
+    def line(self, kind, who, what, other, value, hp, status, cause, most) -> str:
+        fields = _Fields(self, KINDS[kind], who, what, other, value, hp, status, cause, most)
         return self.text[KINDS[kind]].format_map(fields)
 
 
 class _Fields(dict):
     """The parts a line can have, worked out when its template asks for them"""
 
-    def __init__(self, script: Script, kind: str, who, what, other, value, hp, status, cause):
+    def __init__(self, script: Script, kind: str, who, what, other, value, hp, status, cause, most):
         super().__init__(value=value)
         self.script, self.tables, self.kind = script, script.tables, kind
-        self.a, self.effect, self.b, self.number_, self.health, self.ill, self.reason_ = who, what, other, value, hp, status, cause
+        self.a, self.effect, self.b, self.number_, self.health, self.ill, self.reason_, self.most = who, what, other, value, hp, status, cause, most
 
     def __missing__(self, key: str) -> str:
         return getattr(self, "get_" + key.strip("_"))()
@@ -269,7 +271,7 @@ class _Fields(dict):
         if self.health == 0:
             return "0 fnt"
         ill = _STATUS[self.ill]
-        return f"{self.health}/{self.script.max_hp[self.a >> 4 & 1][self.a & 7]}{' ' + ill if ill else ''}"
+        return f"{self.health}/{self.most}{' ' + ill if ill else ''}"
 
     def get_future(self):
         return self.get_what() if self.effect == MOVE_EFFECT + M.doomdesire else self.get_full()
@@ -284,6 +286,9 @@ class _Fields(dict):
             return ""
         if self.effect == V.powder:
             return "|[silent]"
+        if self.effect == A.disguise:
+            totem = self.script.species[self.script.facts[self.a >> 4 & 1, self.a & 7][0]]["name"].endswith("Totem")
+            return f"|[from] pokemon: Mimikyu-Busted{'-Totem' if totem else ''}"
         if self.effect == V.partiallytrapped:
             return f"|[from] move: {self.get_move()}|[partiallytrapped]"
         text = {CONFUSED: "confusion", RECOIL: "Recoil", V.tox: "psn"}.get(self.effect) or self._full(self.effect)
@@ -348,9 +353,11 @@ class _Fields(dict):
         return self.script.species[self.number_]["name"]
 
     def get_details(self):
-        level = int(self.script.facts[self.a >> 4 & 1, self.a & 7][1])
-        _, _, gender, _, shiny = map(int, self.script.facts[self.a >> 4 & 1, self._seen(self.a)])
-        return f"{self.get_species()}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}"
+        # A Pokemon that Illusion hides comes in with its own level, but changes its forme with that of the one it shows
+        level = int(self.script.facts[self.a >> 4 & 1, self._seen(self.a) if self.kind == "details" else self.a & 7][1])
+        _, _, gender, shiny = map(int, self.script.facts[self.a >> 4 & 1, self._seen(self.a)])
+        name = {"Greninja-Bond": "Greninja", "Rockruff-Dusk": "Rockruff"}.get(self.get_species(), self.get_species())
+        return f"{name}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}"
 
     def get_sky(self):
         return CONDITIONS[self.number_ - CONDITION_BASE]

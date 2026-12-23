@@ -361,6 +361,8 @@ def hits(b: Batch, i: int, u: int, t: int) -> bool:
 def weight_of(b: Batch, i: int, s: int) -> int:
     """``getWeight``, in hectograms"""
     weight = b[0].weight[s, i] + 0
+    if b[0].gen == 5 and has(b, i, s, V.autotomize):  # Autotomize outlasts Transform
+        weight = wp.max(weight - 1000 * data(b, i, s, V.autotomize), 1)
     if has_ability(b, i, s, A.heavymetal) and not suppressed(b, i, s, A.heavymetal):
         weight *= 2
     elif has_ability(b, i, s, A.lightmetal) and not suppressed(b, i, s, A.lightmetal):
@@ -412,7 +414,9 @@ def rolling_power(b: Batch, i: int, u: int, volatile: int, power: int) -> int:
     value = power
     c = volatile - CB
     if b[0].on[u, c, i] != 0:
-        value = power << b[0].data[u, c, i]
+        if b[0].data[u, c, i] == 0:
+            b[0].extra[u, c, i] = 0
+        value = power << (b[0].data[u, c, i] - b[0].extra[u, c, i])  # hits on a Disguise do not count
         if status(b, i, u) != SLP:
             b[0].data[u, c, i] = b[0].data[u, c, i] + 1
             if b[0].data[u, c, i] < 5:
@@ -673,6 +677,8 @@ def crit(b: Batch, i: int, u: int, t: int) -> bool:
     ability = b[0].ability[t, i]
     if ability == A.battlearmor or ability == A.shellarmor:
         return skipped(b, i, ability, t)
+    if ability == A.disguise or ability == A.iceface:
+        return not spares_face(b, i, t)
     return True
 
 
@@ -875,7 +881,7 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
         elif b[0].species_table[b[0].species[u, slot, i], 1] == kind or b[0].species_table[b[0].species[u, slot, i], 2] == kind:
             stab = 6144
         value = modify(value, stab)
-    strong = wp.clamp(move_effectiveness(b, i, t, kind), -6, 6)
+    strong = wp.clamp(effectiveness_now(b, i, t, kind), -6, 6)
     set_mv(b, i, C.type_mod, strong)
     if mv(b, i, C.crashing) == 0:
         if strong != 0:

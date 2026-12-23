@@ -830,7 +830,7 @@ def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: in
     elif kind == T.transform:
         meet(v, i, t, n)
         transform(v, i, s, k, t, n)
-    elif kind == T.forme or kind == T.forme_ability or kind == T.details:
+    elif kind == T.forme or kind == T.forme_ability or kind == T.details or (kind >= T.details_silent and kind <= T.forme_silent):
         v[0].shape[s, k, i] = value
     return True
 

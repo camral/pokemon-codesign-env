@@ -136,7 +136,7 @@ def start_field(b: Batch, i: int, condition: int, source: int) -> int:
                 bring_down(b, i, s)
             if has(b, i, s, V.skydrop):
                 cancel_move(b, i, s)
-                write(b, i, T.sky_drop_ends, 16 * (1 - s) + 8 + b[0].by[s, V.skydrop - CB, i], 0, -1, 0, 0)
+                let_go(b, i, s)
                 stop_charging(b, i, s)
             drop(b, i, s, V.magnetrise)
             drop(b, i, s, V.telekinesis)
@@ -348,7 +348,7 @@ def future_sight(b: Batch, i: int, u: int, t: int) -> int:
     b[0].extra[t, V.futuremove - CB, i] = mv(b, i, C.row)
     b[0].by[t, V.futuremove - CB, i] = active(b, i, u)
     say(b, i, T.future, u, what=move_effect(b, i))
-    return wp.where(b[0].gen == 4, NULL, NOT_FAIL)
+    return wp.where(b[0].gen == 4 or (b[0].gen == 5 and mv(b, i, C.row) == M.futuresight), NULL, NOT_FAIL)
 
 
 @wp.func
@@ -878,7 +878,7 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
                 elif row == M.skydrop and not has(b, i, u, V.skydrop):
                     continue
                 elif mv(b, i, C.category) != 2 and (kind != b[0].no_type or (b[0].gen > 4 and row != M.struggle)):
-                    if move_effectiveness(b, i, t, kind) <= 0 or move_immune(b, i, t, kind, mv(b, i, C.ignores_immunity)):
+                    if effectiveness_now(b, i, t, kind) <= 0 or move_immune(b, i, t, kind, mv(b, i, C.ignores_immunity)):
                         say(b, i, T.immune, t, cause=effect)
                         return NULL
             elif effect == I.safetygoggles:
@@ -1230,7 +1230,7 @@ def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
         b[0].types[u, k, i] = kind
         b[0].seen_types[u, k, i] = b[0].seen_types[t, k, i]
     b[0].extra_type[u, i] = b[0].extra_type[t, i]
-    b[0].weight[u, i] = wp.where(b[0].gen == 5, b[0].species_table[b[0].forme[t, i], 3], b[0].weight[t, i])
+    b[0].weight[u, i] = b[0].weight[t, i]
     b[0].times_attacked[u, active(b, i, u), i] = b[0].times_attacked[t, active(b, i, t), i]
     for k in range(5):
         b[0].stat[u, k, i] = b[0].stat[t, k, i]
@@ -2157,7 +2157,9 @@ def newer_answer(b: Batch, i: int, u: int, t: int, effect: int, amount: int):
     category = mv(b, i, C.category)
     touches = False
     if b[0].absent[i] == 0 and mv(b, i, C.contact) != 0:
-        tells = effect == A.gooey or effect == A.tanglinghair or effect == A.ironbarbs or effect == A.lingeringaroma or effect == A.mummy
+        tells = effect == A.gooey or effect == A.tanglinghair or effect == A.ironbarbs
+        if effect == A.lingeringaroma or effect == A.mummy:
+            tells = b[0].ability[u, i] != effect and b[0].ability_table[b[0].ability[u, i], AC.cantsuppress] == 0
         touches = makes_contact(b, i, u, t, wp.where(tells, effect, 0))
     if effect == A.illusion:
         drop_disguise(b, i, t)
@@ -2242,6 +2244,25 @@ def newer_answer(b: Batch, i: int, u: int, t: int, effect: int, amount: int):
             boost(b, i, t, change, t, effect, False)
 
 
+@wp.func
+def spit_out(b: Batch, i: int, u: int, t: int):
+    """Gulp Missile"""
+    PAR; DEF  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if hp(b, i, u) == 0 or b[0].absent[i] != 0 or semi_invulnerable(b, i, t):
+        return
+    now = b[0].forme[t, i] + 0
+    if now != S.cramorantgulping and now != S.cramorantgorging:
+        return
+    damage(b, i, u, max_hp(b, i, u) // 4, t, A.gulpmissile, False)
+    if now == S.cramorantgulping:
+        change = Stages()
+        change[DEF] = -1
+        boost(b, i, u, change, t, FX.move + mv(b, i, C.row), True)
+    else:
+        try_status(b, i, u, PAR, t, FX.move + mv(b, i, C.row))
+    change_forme(b, i, t, S.cramorant, T.forme, 0)
+
+
 @wp.func(inline=False)
 def answer_item(b: Batch, i: int, u: int, t: int, item: int):
     """The ``DamagingHit`` handlers of items that came after Gen 4"""
@@ -2288,7 +2309,9 @@ def damaging_hit_event(b: Batch, i: int, u: int, t: int, amount: int):
             continue
         if skipped(b, i, effect, holder_of(h, k)):
             continue
-        if effect < ITEM_BASE and b[0].ability_table[effect, AC.answers] != 0:
+        if effect == A.gulpmissile:
+            spit_out(b, i, u, t)
+        elif effect < ITEM_BASE and b[0].ability_table[effect, AC.answers] != 0:
             newer_answer(b, i, u, t, effect, amount)
         elif effect == V.frz:
             if kind == b[0].fire and category != 2:
@@ -2695,10 +2718,16 @@ def main_effects(b: Batch, i: int, u: int, t: int, dealt: int, real: bool) -> wp
 
 
 @wp.func
+def gulp(b: Batch, i: int, s: int):
+    """Cramorant catches something."""
+    change_forme(b, i, s, wp.where(2 * hp(b, i, s) <= max_hp(b, i, s), S.cramorantgorging, S.cramorantgulping), T.forme, 0)
+
+
+@wp.func
 def break_auras(b: Batch, i: int, u: int, t: int):
     """Aura Break and the user's Gem, in the ``TryPrimaryHit`` event"""
     gem = b[0].item_table[held(b, i, u), IC.gem]
-    if b[0].ability[0, i] != A.aurabreak and b[0].ability[1, i] != A.aurabreak and gem == 0:
+    if b[0].ability[0, i] != A.aurabreak and b[0].ability[1, i] != A.aurabreak and gem == 0 and (b[0].ability[u, i] != A.gulpmissile or mv(b, i, C.row) != M.surf):
         return
     h = collect(b, i, EV.TryPrimaryHit, t, u)
     if h.n > 1:
@@ -2707,6 +2736,9 @@ def break_auras(b: Batch, i: int, u: int, t: int):
         if effect_of(h, k) == A.aurabreak and u != t and mv(b, i, C.category) != 2:
             if not skipped(b, i, A.aurabreak, holder_of(h, k)):
                 set_mv(b, i, C.aura_break, 1)
+        elif effect_of(h, k) == A.gulpmissile:
+            if mv(b, i, C.row) == M.surf and holder_of(h, k) == u and b[0].forme[u, i] == S.cramorant and not ignores_ability(b, i, u):
+                gulp(b, i, u)
         elif effect_of(h, k) == held(b, i, u) and gem == 1 + mv(b, i, C.type) and u != t and mv(b, i, C.category) != 2:
             if not skipped(b, i, held(b, i, u), u):
                 use_gem(b, i, u)

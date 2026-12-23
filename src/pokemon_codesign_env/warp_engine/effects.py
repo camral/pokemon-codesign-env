@@ -154,10 +154,80 @@ def each_terrain_change(b: Batch, i: int):
                 plant_seed(b, i, s)
 
 
+# Formes
+
+
+@wp.func
+def seen_species(b: Batch, i: int, s: int, forme: int) -> int:
+    """What the players see instead of ``forme``: Illusion hides it."""
+    disguise = b[0].disguise[s, active(b, i, s), i]
+    if disguise != 0:
+        return b[0].species[s, disguise - 1, i]
+    return forme
+
+
+@wp.func
+def change_forme(b: Batch, i: int, s: int, forme: int, kind: int, ability: int):
+    """``formeChange`` until the Pokemon leaves the field. ``kind`` is its message, ``ability`` the one that does it, if any."""
+    set_forme(b, i, s, forme)
+    shown = forme
+    if ability == 0:
+        shown = seen_species(b, i, s, forme)
+    say(b, i, kind, s, value=shown, cause=ability)
+
+
+@wp.func
+def renew_max_hp(b: Batch, i: int, s: int, slot: int):
+    """``updateMaxHp``"""
+    most = full_hp(b, i, s, slot)
+    old = b[0].max_hp[s, slot, i] + 0
+    if most == old:
+        return
+    b[0].max_hp[s, slot, i] = most
+    if b[0].hp[s, slot, i] > 0:
+        b[0].hp[s, slot, i] = wp.max(most - (old - b[0].hp[s, slot, i]), 1)
+        say(b, i, T.heal, s, what=V.leechseed)  # a silent one
+
+
 @wp.func(inline=False)
-def weather_change(b: Batch, i: int, s: int):
-    """The ``WeatherChange`` event for one Pokemon"""
+def settle_forme(b: Batch, i: int, s: int, forme: int, mark: int):
+    """``formeChange`` for good, without the ability that comes with it"""
+    slot = active(b, i, s)
+    b[0].species[s, slot, i] = forme
+    b[0].marks[s, slot, i] = b[0].marks[s, slot, i] | mark
+    set_forme(b, i, s, forme)
+    say(b, i, T.details, s, value=seen_species(b, i, s, forme))
+    renew_max_hp(b, i, s, slot)
+
+
+@wp.func
+def first_ability(b: Batch, i: int, s: int):
+    """The ability that comes with a new forme, one that does nothing when it starts, in the place of one that does nothing when it ends"""
+    slot = active(b, i, s)
+    ability = b[0].species_table[b[0].species[s, slot, i], 10]
+    b[0].base_ability[s, slot, i] = ability
+    b[0].ability[s, i] = ability
+    b[0].ability_data[s, i] = 0
+
+
+@wp.func
+def freeze_face(b: Batch, i: int, s: int):
+    """Ice Face comes back in hail and snow."""
+    sky = weather(b, i)
+    if (sky == V.hail or sky == V.snowscape) and b[0].forme[s, i] == S.eiscuenoice:
+        say(b, i, T.active, s, what=A.iceface)
+        b[0].ability_data[s, i] = 0
+        settle_forme(b, i, s, S.eiscue, 0)
+
+
+@wp.func(inline=False)
+def weather_change(b: Batch, i: int, s: int, by_lock: bool):
+    """The ``WeatherChange`` event for one Pokemon. ``by_lock``: Cloud Nine or Air Lock came or went."""
     ability = b[0].ability[s, i]
+    if ability == A.iceface:
+        if not by_lock and hp(b, i, s) > 0 and not skipped(b, i, ability, s):
+            freeze_face(b, i, s)
+        return
     if ability == A.protosynthesis:
         if hp(b, i, s) > 0 and not ignores_ability(b, i, s):
             paradox(b, i, s, V.protosynthesis, weather(b, i) == V.sunnyday)
@@ -185,12 +255,13 @@ def weather_change(b: Batch, i: int, s: int):
 
 
 @wp.func
-def each_weather_change(b: Batch, i: int):
+def each_weather_change(b: Batch, i: int, by_lock: bool):
     first = first_active(b, i)
     for k in range(2):
         s = next_active(first, k)
         if s >= 0:
-            weather_change(b, i, s)
+            if not suppressed(b, i, s, b[0].ability[s, i]):
+                weather_change(b, i, s, by_lock)
 
 
 @wp.func
@@ -241,7 +312,7 @@ def set_weather(b: Batch, i: int, sky: int, source: int, by_ability: bool) -> in
         write(b, i, T.weather, -1, sky, ref(b, i, source), 0, b[0].ability[source, i])
     else:
         write(b, i, T.weather, -1, sky, -1, 0, 0)
-    each_weather_change(b, i)
+    each_weather_change(b, i, False)
     return TRUE
 
 
@@ -272,7 +343,7 @@ def clear_weather(b: Batch, i: int):
     write(b, i, T.weather_end, -1, 0, -1, 0, 0)
     drop(b, i, 0, b[0].weather[i])
     b[0].weather[i] = 0
-    each_weather_change(b, i)
+    each_weather_change(b, i, False)
 
 
 # Leaving the field and fainting
@@ -341,13 +412,18 @@ def leave_ability(b: Batch, i: int, s: int):
     clear_gas(b, i, s)
 
 
+@wp.func
+def is_zen(b: Batch, i: int, s: int) -> bool:
+    return b[0].forme[s, i] == S.darmanitanzen or b[0].forme[s, i] == S.darmanitangalarzen
+
+
 @wp.func(inline=False)
 def end_ability(b: Batch, i: int, s: int):
     """The ability's ``End``"""
     ability = b[0].ability[s, i]
     if ability == A.airlock or ability == A.cloudnine:
         b[0].ability_data[s, i] = 1
-        each_weather_change(b, i)
+        each_weather_change(b, i, True)
     elif ability == A.desolateland or ability == A.primordialsea or ability == A.deltastream:
         sky = b[0].weather[i] + 0
         if sky != 0:
@@ -364,6 +440,12 @@ def end_ability(b: Batch, i: int, s: int):
         say(b, i, T.slow_silent, s)
     elif ability == A.illusion:
         drop_disguise(b, i, s)
+    elif ability == A.zenmode:
+        if has(b, i, s, V.zenmode) and hp(b, i, s) > 0:
+            b[0].transformed[s, i] = 0
+            drop(b, i, s, V.zenmode)
+            if is_zen(b, i, s):
+                change_forme(b, i, s, wp.where(b[0].forme[s, i] == S.darmanitanzen, S.darmanitan, S.darmanitangalar), T.forme_silent, ability)
     elif ability == A.flashfire:
         remove(b, i, s, V.flashfire)
     elif ability == A.supremeoverlord:
@@ -481,6 +563,14 @@ def check_win(b: Batch, i: int, last: int = -1):
     write(b, i, wp.where(b[0].winner[i] < 0, T.tie, T.win), -1, 0, -1, b[0].winner[i], 0)
 
 
+@wp.func
+def let_go(b: Batch, i: int, s: int):
+    """Sky Drop is interrupted for ``s``. Whoever used it can have left the field."""
+    slot = b[0].by[s, V.skydrop - CB, i]
+    there = b[0].in_play[1 - s, i] != 0 and active(b, i, 1 - s) == slot
+    write(b, i, T.sky_drop_ends, 16 * (1 - s) + 8 * int(there) + slot, 0, -1, 0, 0)
+
+
 @wp.func(inline=False)
 def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
     """``faintMessages``: announce the fainted Pokemon in order, with Destiny Bond and Grudge"""
@@ -534,15 +624,23 @@ def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
                     set_pp(b, i, source, k, 0)
                     say(b, i, T.active_move, source, what=FX.move + M.grudge, value=b[0].last_move[source, i])
         if has(b, i, s, V.skydrop) and has(b, i, s, V.twoturnmove):
-            write(b, i, T.sky_drop_ends, 16 * (1 - s) + 8 + b[0].by[s, V.skydrop - CB, i], 0, -1, 0, 0)
+            let_go(b, i, s)
         if has_ability(b, i, s, A.illusion):
             b[0].disguise[s, slot, i] = 0
         leave_ability(b, i, s)
         end_item(b, i, s, held(b, i, s))
         b[0].disguise[s, slot, i] = 0
+        regresses = (b[0].marks[s, slot, i] & REGRESSES) != 0
+        if regresses and b[0].transformed[s, i] == 0:
+            b[0].species[s, slot, i] = b[0].start_species[s, slot, i]
+            b[0].base_ability[s, slot, i] = b[0].start_ability[s, slot, i]
         clear_volatile(b, i, s, False, False)
         b[0].fainted[s, slot, i] = 1
         b[0].in_play[s, i] = 0
+        if regresses:
+            write(b, i, T.details_silent, 16 * s + slot, 0, -1, b[0].species[s, slot, i], 0)
+            renew_max_hp(b, i, s, slot)
+            b[0].marks[s, slot, i] = b[0].marks[s, slot, i] - REGRESSES
         if b[0].faints[i] > left:
             must_check = 1
     if must_check != 0:
@@ -559,7 +657,22 @@ def after_faint(b: Batch, i: int, s: int, count: int):
     if ignores_ability(b, i, s):
         return
     ability = b[0].ability[s, i]
-    if ability == A.moxie or ability == A.chillingneigh:
+    if ability == A.battlebond:
+        slot = active(b, i, s)
+        if b[0].forme[s, i] == S.greninjabond and hp(b, i, s) > 0 and b[0].transformed[s, i] == 0 and b[0].left[1 - s, i] > 0 and (b[0].marks[s, slot, i] & BONDED) == 0:
+            if b[0].gen < 9:
+                say(b, i, T.active, s, what=ability)
+                settle_forme(b, i, s, S.greninjaash, REGRESSES)
+                first_ability(b, i, s)
+            else:
+                change = Stages()
+                change[ATK] = 1
+                change[SPA] = 1
+                change[SPE] = 1
+                boost(b, i, s, change, s, ability, False)
+                say(b, i, T.active, s, what=ability)
+            b[0].marks[s, slot, i] = b[0].marks[s, slot, i] | BONDED
+    elif ability == A.moxie or ability == A.chillingneigh:
         boost_one(b, i, s, ATK, count, s, ability)
     elif ability == A.grimneigh:
         boost_one(b, i, s, SPA, count, s, ability)
@@ -659,7 +772,7 @@ def heal_plain(b: Batch, i: int, s: int, amount: int, effect: int) -> int:
 @wp.func
 def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int) -> int:
     """The ``Damage`` event"""
-    FALSE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    CB; FALSE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     h = collect(b, i, EV.Damage, s, source)
     if effect == FX.move + M.falseswipe or effect == FX.move + M.holdback:
         h = add_row(b, i, h, FALSE_SWIPE_ROW, ON, effect, s, b[0].speed[s, i])
@@ -691,6 +804,20 @@ def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int
                 return NULL
         elif handler == A.gluttony:
             b[0].ability_data[s, i] = 1
+        elif handler == A.disguise:
+            masked = b[0].forme[s, i] == S.mimikyu or b[0].forme[s, i] == S.mimikyutotem
+            if by_move and masked and (b[0].gen > 7 or b[0].transformed[s, i] == 0):
+                if b[0].gen == 7 and source >= 0 and (effect == FX.move + M.rollout or effect == FX.move + M.iceball):
+                    rolling = wp.where(effect == FX.move + M.rollout, V.rollout, V.iceball)
+                    b[0].extra[source, rolling - CB, i] = b[0].extra[source, rolling - CB, i] + 1
+                say(b, i, T.active, s, what=handler)
+                b[0].ability_data[s, i] = 1
+                return 0
+        elif handler == A.iceface:
+            if by_move and effect != FX.confused and mv(b, i, C.category) == 0 and b[0].forme[s, i] == S.eiscue:
+                say(b, i, T.active, s, what=handler)
+                b[0].ability_data[s, i] = 1
+                return 0
         elif handler == A.damp:
             if effect == A.aftermath:
                 return FALSE
@@ -1089,7 +1216,6 @@ def after_use_item(b: Batch, i: int, s: int, item: int):
 def lighter(b: Batch, i: int, s: int):
     """Unburden starts when an item is gone."""
     if has_ability(b, i, s, A.unburden) and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
-        condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
         put_volatile(b, i, s, V.unburden, 0)
 
 
@@ -1166,7 +1292,7 @@ def umbrella(b: Batch, i: int, s: int):
     """Utility Umbrella makes its holder look at the sky again."""
     sky = weather(b, i)
     if sky == V.sunnyday or sky == V.raindance or sky == V.desolateland or sky == V.primordialsea:
-        weather_change(b, i, s)
+        weather_change(b, i, s, False)
 
 
 @wp.func
@@ -1215,7 +1341,6 @@ def can_take(b: Batch, i: int, s: int, source: int, item: int) -> bool:
                 say(b, i, T.active, s, what=ability)
                 return False
             if ability == A.unburden and hp(b, i, s) > 0 and not has(b, i, s, V.unburden):
-                condition_immune(b, i, s, V.unburden)  # asked for every volatile: its handlers can draw
                 put_volatile(b, i, s, V.unburden, 0)
     return not keeps_item(b, i, item, s, source)
 
@@ -1363,7 +1488,8 @@ def bring_down(b: Batch, i: int, s: int):
 @wp.func
 def lighten(b: Batch, i: int, s: int):
     """Autotomize takes 100 kg off"""
-    b[0].weight[s, i] = wp.max(b[0].weight[s, i] - 1000, 1)
+    if b[0].gen > 5:
+        b[0].weight[s, i] = wp.max(b[0].weight[s, i] - 1000, 1)
     say(b, i, T.start, s, what=V.autotomize)
 
 
@@ -1494,7 +1620,8 @@ def volatile_refused(b: Batch, i: int, s: int, volatile: int, source: int, effec
     elif volatile == V.confusion:
         refuses = ability == A.owntempo
     elif volatile == V.yawn:
-        refuses = ability == A.purifyingsalt or ability == A.insomnia or ability == A.vitalspirit or (ability == A.leafguard and sky_for(b, i, s) == V.sunnyday)
+        refuses = ability == A.purifyingsalt or ability == A.insomnia or ability == A.vitalspirit or (
+            ability == A.shieldsdown and b[0].forme[s, i] == S.miniormeteor and b[0].transformed[s, i] == 0) or (ability == A.leafguard and sky_for(b, i, s) == V.sunnyday)
     if refuses:
         if not skipped(b, i, ability, s):
             if volatile == V.yawn:
@@ -1887,6 +2014,12 @@ def status_refused(b: Batch, i: int, s: int, new: int, source: int, effect: int)
                 else:
                     say(b, i, T.immune, s, cause=handler)
             return FALSE
+        if handler == A.shieldsdown:
+            if b[0].forme[s, i] == S.miniormeteor and b[0].transformed[s, i] == 0:
+                if status_move(b, i, effect):
+                    say(b, i, T.immune, s, cause=handler)
+                return FALSE
+            continue
         if handler == A.sweetveil and new == SLP:
             say(b, i, T.block, s, what=handler, by=s)
             return NULL
@@ -1931,7 +2064,7 @@ def thaw_shaymin(b: Batch, i: int, s: int):
     b[0].base_ability[s, slot, i] = A.naturalcure
     b[0].ability[s, i] = A.naturalcure
     b[0].ability_data[s, i] = 0
-    say(b, i, T.details, s, value=S.shaymin)
+    say(b, i, T.details, s, value=seen_species(b, i, s, S.shaymin))
     say(b, i, T.forme, s, value=S.shaymin)
 
 
@@ -2082,6 +2215,29 @@ def anticipates(b: Batch, i: int, s: int) -> bool:
 
 
 @wp.func(inline=False)
+def change_shape(b: Batch, i: int, s: int, ability: int):
+    """Schooling and Shields Down look at the HP."""
+    slot = active(b, i, s)
+    number = base_number(b, i, s)
+    if b[0].transformed[s, i] != 0:
+        return
+    now = b[0].forme[s, i] + 0
+    if ability == A.schooling and number == 746 and b[0].level[s, slot, i] >= 20:
+        schools = 4 * hp(b, i, s) > max_hp(b, i, s)
+        if schools and now == S.wishiwashi:
+            change_forme(b, i, s, S.wishiwashischool, T.forme_by, ability)
+        elif not schools and now == S.wishiwashischool:
+            change_forme(b, i, s, S.wishiwashi, T.forme_by, ability)
+    elif ability == A.shieldsdown and number == 774:
+        shielded = 2 * hp(b, i, s) > max_hp(b, i, s)
+        meteor = b[0].species_table[now, 11] != 0
+        if shielded and not meteor:
+            change_forme(b, i, s, S.miniormeteor, T.forme_by, ability)
+        elif not shielded and meteor:
+            change_forme(b, i, s, b[0].start_species[s, slot, i], T.forme_by, ability)
+
+
+@wp.func(inline=False)
 def begin_ability(b: Batch, i: int, s: int):
     """The ability's ``Start``, without Trace"""
     ATK; DEF; SPA; SPD; PSN; TOX; EVASION; TRUE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
@@ -2122,6 +2278,12 @@ def begin_ability(b: Batch, i: int, s: int):
                 say(b, i, T.as_one, s)
             say(b, i, T.ability, s, what=A.unnerve)
             b[0].ability_data[s, i] = 1
+    elif ability == A.iceface:
+        freeze_face(b, i, s)
+    elif ability == A.gorillatactics:
+        b[0].ability_data[s, i] = 0  # when Neutralizing Gas ends
+    elif ability == A.schooling or ability == A.shieldsdown:
+        change_shape(b, i, s, ability)
     elif ability == A.intrepidsword or ability == A.dauntlessshield:
         bit = wp.where(ability == A.intrepidsword, 1, 2)
         if b[0].gen < 9 or (b[0].spent[s, active(b, i, s), i] & bit) == 0:
@@ -2164,6 +2326,9 @@ def begin_ability(b: Batch, i: int, s: int):
     elif ability == A.anticipation:
         if anticipates(b, i, s):
             say(b, i, T.ability, s, what=ability)
+    elif (ability == A.drizzle and held(b, i, s) == I.blueorb and b[0].forme[s, i] == S.kyogre) or (
+            ability == A.drought and held(b, i, s) == I.redorb and b[0].forme[s, i] == S.groudon):
+        return  # the orb comes later
     elif ability == A.drizzle:
         set_weather(b, i, V.raindance, s, True)
     elif ability == A.drought:
@@ -2197,13 +2362,13 @@ def begin_ability(b: Batch, i: int, s: int):
     elif ability == A.mimicry or ability == A.quarkdrive:
         terrain_change(b, i, s)
     elif ability == A.protosynthesis:
-        weather_change(b, i, s)
+        weather_change(b, i, s, False)
     elif ability == A.airlock or ability == A.cloudnine:
         b[0].ability_data[s, i] = 0
         if b[0].gen > 4:
-            each_weather_change(b, i)
+            each_weather_change(b, i, True)
     elif ability == A.forecast or ability == A.flowergift:
-        weather_change(b, i, s)
+        weather_change(b, i, s, False)
     elif ability == A.slowstart:
         b[0].ability_data[s, i] = 5
         say(b, i, T.slow_start, s)
@@ -2387,6 +2552,15 @@ def update(b: Batch, i: int, s: int):
             update_item(b, i, s, effect)
         elif effect == A.trace:
             trace(b, i, s)
+        elif effect == A.disguise:
+            if b[0].ability_data[s, i] != 0 and (b[0].forme[s, i] == S.mimikyu or b[0].forme[s, i] == S.mimikyutotem):
+                bust = wp.where(b[0].forme[s, i] == S.mimikyu, S.mimikyubusted, S.mimikyubustedtotem)
+                settle_forme(b, i, s, bust, wp.where(b[0].gen < 9, REGRESSES, 0))
+                if b[0].gen > 7:
+                    damage(b, i, s, max_hp(b, i, s) // 8, s, effect, False)
+        elif effect == A.iceface:
+            if b[0].ability_data[s, i] != 0 and b[0].forme[s, i] == S.eiscue:
+                settle_forme(b, i, s, S.eiscuenoice, 0)
         elif effect == A.oblivious and b[0].gen > 5:
             if has(b, i, s, V.attract):
                 say(b, i, T.active, s, what=effect)

@@ -30,6 +30,7 @@ AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "
 FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
 FIELD_COUNT = len(FIELD_CONDITIONS)
 FX = type("FX", (), dict(confused=CONFUSED, recoil=RECOIL, drain=DRAIN, move=MOVE_EFFECT))
+REGRESSES, BONDED, HERO_TOLD = 1, 2, 4  # marks: the set's species comes back when it faints; Battle Bond has worked; Zero to Hero was told
 LOCKS = wp.types.vector(length=7, dtype=int)(V.lockedmove, V.twoturnmove, V.mustrecharge, V.bide, V.uproar, V.rollout, V.iceball)
 
 # What a Showdown handler can return. Numbers from 0 are amounts of damage.
@@ -39,7 +40,7 @@ RULES = dict(move=2, effect=2, immune=2, condition_immune=2, hook=2, spec=2, lis
              species_table=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
 NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "grass", "normal", "fighting", "dark", "psychic", "water", "ice",
            "electric", "dragon", "bug", "fairy", "stellar", "no_type")
-TEAMS = dict(size=(2,), level=(2, TEAM), max_hp=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
+TEAMS = dict(size=(2,), level=(2, TEAM), hp_spread=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
              hidden_power=(2, TEAM), spread=(2, TEAM, 5), raised=(2, TEAM), lowered=(2, TEAM), shiny=(2, TEAM),
              start_species=(2, TEAM), start_item=(2, TEAM), start_ability=(2, TEAM), start_moves=(2, TEAM, MOVES),
              tera_type=(2, TEAM), gigantamax=(2, TEAM),  # 0 in generations without them
@@ -48,7 +49,7 @@ TEAMS = dict(size=(2,), level=(2, TEAM), max_hp=(2, TEAM), start_gender=(2, TEAM
 STATE = dict(
     # Pokemon. ``carried`` marks a status from the battle before.
     carried=(2, TEAM),
-    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), sleep_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
+    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), max_hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), sleep_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
             TEAM), knocked_off=(2, TEAM), moves=(2, TEAM, MOVES), pp=(2, TEAM, MOVES), order=(2, TEAM),
     # The active Pokemon
     ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), seen_types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,
@@ -64,6 +65,7 @@ STATE = dict(
     # Abilities that act once per battle and have done so (bits by Pokemon); what Opportunist will copy: 256 * its place + the stages
     # and the Pokemon that Illusion makes each one look like (1 + slot, 0 for none)
     spent=(2, TEAM), gain=(2, 2, 7), item_data=(2,), disguise=(2, TEAM),
+    marks=(2, TEAM),  # REGRESSES, BONDED and HERO_TOLD
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
@@ -86,7 +88,7 @@ STATE = dict(
     # Handlers of the end-of-turn event: effect, order, priority, speed, subOrder, side, the condition's ``on``
     late=(7, 64), late_length=(),
     # What the players were told since their last choice (see ``messages``), the place of the last move among it, and which hints came already
-    log=(8, LOG), log_length=(), last_line=(), hinted=())
+    log=(9, LOG), log_length=(), last_line=(), hinted=())
 
 _ARRAYS = {1: wp.array(dtype=int), 2: wp.array2d(dtype=int), 3: wp.array3d(dtype=int), 4: wp.array4d(dtype=int)}
 Battles = wp.struct(type("Battles", (), {"__module__": __name__, "__annotations__": {
@@ -213,7 +215,9 @@ def write(b: Batch, i: int, kind: int, who: int, what: int, other: int, value: i
         return
     health = 0
     ill = 0
+    most = 0
     if who >= 0:
+        most = b[0].max_hp[who >> 4, who & 7, i]
         health = b[0].hp[who >> 4, who & 7, i]
         ill = b[0].status[who >> 4, who & 7, i]
     b[0].log[0, n, i] = kind
@@ -226,6 +230,7 @@ def write(b: Batch, i: int, kind: int, who: int, what: int, other: int, value: i
     b[0].log[5, n, i] = health
     b[0].log[6, n, i] = ill
     b[0].log[7, n, i] = cause
+    b[0].log[8, n, i] = most
     b[0].log_length[i] = n + 1
 
 
@@ -502,9 +507,11 @@ def is_weather(effect: int) -> bool:
 
 @wp.func
 def plated(b: Batch, i: int, s: int) -> bool:
-    if b[0].species_table[b[0].forme[s, i], 0] != 493 or b[0].transformed[s, i] != 0:
+    """Arceus and Silvally, whose type depends on their item"""
+    number = b[0].species_table[b[0].forme[s, i], 0]
+    if (number != 493 and number != 773) or b[0].transformed[s, i] != 0:
         return False
-    return b[0].gen < 8 or b[0].ability[s, i] == A.multitype
+    return b[0].gen < 8 or b[0].ability[s, i] == wp.where(number == 493, A.multitype, A.rkssystem)
 
 
 @wp.func
@@ -514,10 +521,11 @@ def type_of(b: Batch, i: int, s: int, k: int) -> int:
         return wp.where(b[0].extra_type[s, i] == 0, b[0].no_type, b[0].extra_type[s, i] - 1)
     if b[0].gen > 4:
         if plated(b, i, s):
-            plate = b[0].item_table[held(b, i, s), IC.plate]
+            beast = b[0].species_table[b[0].forme[s, i], 0] == 773
+            plate = b[0].item_table[held(b, i, s), wp.where(beast, IC.memory, IC.plate)]
             if k != 0:
                 return b[0].no_type
-            return wp.where(plate == b[0].no_type or b[0].ability[s, i] != A.multitype, b[0].normal, plate)
+            return wp.where(plate == b[0].no_type or b[0].ability[s, i] != wp.where(beast, A.rkssystem, A.multitype), b[0].normal, plate)
     kind = b[0].types[s, k, i]
     if kind == b[0].flying and has(b, i, s, V.roost):
         if b[0].gen > 4 and k == 0 and b[0].types[s, 1, i] == b[0].no_type:
@@ -590,6 +598,15 @@ def spread_stat(b: Batch, i: int, s: int, slot: int, species: int, k: int) -> in
     if b[0].lowered[s, slot, i] == k + 1:
         return value * 90 // 100
     return value
+
+
+@wp.func
+def full_hp(b: Batch, i: int, s: int, slot: int) -> int:
+    """The maximum HP of a Pokemon as the species it is now"""
+    species = b[0].species[s, slot, i]
+    if b[0].species_table[species, 9] != 0:
+        return b[0].species_table[species, 9]
+    return (2 * b[0].species_table[species, 8] + b[0].hp_spread[s, slot, i] + 100) * b[0].level[s, slot, i] // 100 + 10
 
 
 @wp.func

@@ -188,6 +188,23 @@ def entry_priority(b: Batch, prefix: int, effect: int) -> int:
     return b[0].spec[row, 1]
 
 
+@wp.func
+def revert_primal(b: Batch, i: int, s: int, item: int):
+    """Blue Orb and Red Orb"""
+    slot = active(b, i, s)
+    species = b[0].species[s, slot, i] + 0
+    if not ((item == I.blueorb and species == S.kyogre) or (item == I.redorb and species == S.groudon)) or b[0].transformed[s, i] != 0:
+        return
+    settle_forme(b, i, s, wp.where(species == S.kyogre, S.kyogreprimal, S.groudonprimal), REGRESSES)
+    if b[0].disguise[s, slot, i] != 0:  # Illusion no longer ends
+        write(b, i, T.primal, 16 * s + b[0].disguise[s, slot, i] - 1, item, -1, 0, 0)
+    else:
+        say(b, i, T.primal, s, what=item)
+        leave_ability(b, i, s)
+    first_ability(b, i, s)
+    start_ability(b, i, s)
+
+
 @wp.func(inline=False)
 def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
     """``runSwitch`` from Gen 5: all that the ``SwitchIn`` event does for those who came in, the faster Pokemon first within each priority"""
@@ -220,6 +237,14 @@ def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
                     if (ability == A.airlock or ability == A.cloudnine) and not ignores_ability(b, i, s):
                         say(b, i, T.ability, s, what=ability)
                     start_ability(b, i, s)
+                    if ability == A.terashift and base_number(b, i, s) == 1024 and b[0].forme[s, i] != S.terapagosterastal:
+                        say(b, i, T.active, s, what=ability)
+                        settle_forme(b, i, s, S.terapagosterastal, 0)
+                        first_ability(b, i, s)
+                    if ability == A.zerotohero and b[0].forme[s, i] == S.palafinhero:
+                        if (b[0].marks[s, active(b, i, s), i] & HERO_TOLD) == 0:
+                            say(b, i, T.active, s, what=ability)
+                            b[0].marks[s, active(b, i, s), i] = b[0].marks[s, active(b, i, s), i] | HERO_TOLD
                     if ability == A.neutralizinggas and not ignores_ability(b, i, s):
                         spread_gas(b, i, s)
                     if ability == A.imposter and not ignores_ability(b, i, s):
@@ -234,6 +259,7 @@ def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
                 continue
             if entered and entry_priority(b, ON, item) == priority:
                 start_item(b, i, s)
+                revert_primal(b, i, s, item)
             if entry_priority(b, ANY, item) == priority:
                 if item == I.whiteherb:
                     white_herb(b, i, s, False)
@@ -309,6 +335,10 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
             clear_status(b, i, s)
         elif has_ability(b, i, s, A.regenerator):
             b[0].hp[s, old, i] = wp.min(hp(b, i, s) + max_hp(b, i, s) // 3, max_hp(b, i, s))
+        elif has_ability(b, i, s, A.zerotohero) and base_number(b, i, s) == 964 and b[0].forme[s, i] != S.palafinhero:
+            settle_forme(b, i, s, S.palafinhero, 0)
+            first_ability(b, i, s)
+            b[0].marks[s, old, i] = b[0].marks[s, old, i] & ~HERO_TOLD
         leave_ability(b, i, s)
         end_item(b, i, s, held(b, i, s))
         cancel_actions(b, i, s, old)
@@ -681,6 +711,29 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
         moody(b, i, s)
     elif effect == A.opportunist:
         copy_gains(b, i, s)
+    elif effect == A.schooling or effect == A.shieldsdown:
+        if hp(b, i, s) > 0:
+            change_shape(b, i, s, effect)
+    elif effect == A.hungerswitch:
+        if b[0].species_table[b[0].forme[s, i], 0] == 877:
+            change_forme(b, i, s, wp.where(b[0].forme[s, i] == S.morpeko, S.morpekohangry, S.morpeko), T.forme_by, effect)
+    elif effect == A.powerconstruct:
+        if base_number(b, i, s) == 718 and b[0].transformed[s, i] == 0 and hp(b, i, s) > 0:
+            if b[0].forme[s, i] != S.zygardecomplete and 2 * hp(b, i, s) <= full:
+                say(b, i, T.active, s, what=effect)
+                settle_forme(b, i, s, S.zygardecomplete, REGRESSES)
+                first_ability(b, i, s)
+    elif effect == A.zenmode:
+        if base_number(b, i, s) == 555 and b[0].transformed[s, i] == 0:
+            calm = 2 * hp(b, i, s) <= full
+            if calm and not is_zen(b, i, s):
+                galar = b[0].forme[s, i] == S.darmanitangalar
+                if truthy(add_volatile(b, i, s, V.zenmode, s, effect)):
+                    change_forme(b, i, s, wp.where(galar, S.darmanitangalarzen, S.darmanitanzen), T.forme, 0)
+            elif not calm and is_zen(b, i, s):
+                add_volatile(b, i, s, V.zenmode, s, effect)
+                if remove(b, i, s, V.zenmode):
+                    change_forme(b, i, s, wp.where(b[0].forme[s, i] == S.darmanitanzen, S.darmanitan, S.darmanitangalar), T.forme, 0)
     elif effect == A.speedboost:
         if b[0].active_turns[s, i] != 0:
             boost_one(b, i, s, SPE, 1, s, effect)
@@ -1346,6 +1399,16 @@ def start_battle(b: Batch, i: int):
             b[0].species[s, slot, i] = b[0].start_species[s, slot, i]
             b[0].item[s, slot, i] = b[0].start_item[s, slot, i]
             b[0].base_ability[s, slot, i] = b[0].start_ability[s, slot, i]
+            b[0].marks[s, slot, i] = 0
+            b[0].spent[s, slot, i] = 0
+            wolf = b[0].start_species[s, slot, i] == S.zacian and b[0].start_item[s, slot, i] == I.rustedsword
+            hound = b[0].start_species[s, slot, i] == S.zamazenta and b[0].start_item[s, slot, i] == I.rustedshield
+            if slot < b[0].size[s, i] and (wolf or hound):  # they start out crowned
+                b[0].species[s, slot, i] = wp.where(wolf, S.zaciancrowned, S.zamazentacrowned)
+                b[0].base_ability[s, slot, i] = wp.where(wolf, A.intrepidsword, A.dauntlessshield)
+            b[0].max_hp[s, slot, i] = 0
+            if slot < b[0].size[s, i]:
+                b[0].max_hp[s, slot, i] = full_hp(b, i, s, slot)
             b[0].hp[s, slot, i] = b[0].max_hp[s, slot, i]
             if b[0].start_hp[s, slot, i] >= 0:
                 b[0].hp[s, slot, i] = wp.min(b[0].start_hp[s, slot, i], b[0].max_hp[s, slot, i])
@@ -1361,6 +1424,8 @@ def start_battle(b: Batch, i: int):
             b[0].order[s, slot, i] = slot
             for k in range(MOVES):
                 row = b[0].start_moves[s, slot, k, i]
+                if row == M.ironhead and b[0].species[s, slot, i] != b[0].start_species[s, slot, i]:
+                    row = wp.where(wolf, M.behemothblade, M.behemothbash)
                 b[0].moves[s, slot, k, i] = row
                 b[0].pp[s, slot, k, i] = 0
                 if row >= 0:
@@ -1402,6 +1467,10 @@ def start_battle(b: Batch, i: int):
     b[0].mid_turn[i] = 1
     b[0].ended[i] = 0
     b[0].winner[i] = -1
+    for s in range(2):
+        for slot in range(b[0].size[s, i]):
+            if b[0].species[s, slot, i] != b[0].start_species[s, slot, i] and b[0].start_ability[s, slot, i] == A.neutralizinggas:
+                write(b, i, T.gas_end, 16 * s + slot, 0, -1, 0, 0)  # the crown takes the place of its ability
     for s in range(2):  # carried statuses begin anew before the leads enter
         for slot in range(b[0].size[s, i]):
             ill = b[0].start_status[s, slot, i]

@@ -101,7 +101,7 @@ class Engine:
     def team_arrays(self, teams) -> dict[str, np.ndarray]:
         t, count = self.tables, len(teams)
         shape = (count, 2, TEAM)
-        out = {name: np.zeros(shape, np.int32) for name in ("level", "max_hp", "start_gender", "happiness", "hidden_type", "hidden_power",
+        out = {name: np.zeros(shape, np.int32) for name in ("level", "hp_spread", "start_gender", "happiness", "hidden_type", "hidden_power",
                                                             "start_ability", "raised", "lowered", "shiny", "start_species",
                                                             "start_item", "tera_type", "gigantamax")}
         out |= dict(size=np.zeros((count, 2), np.int32), spread=np.zeros((*shape, len(STATS)), np.int32),
@@ -115,7 +115,7 @@ class Engine:
                     species = t.species[mon["species"]]
                     plus, minus = t.natures[mon["nature"]]
                     kind, power = t.hidden_power(mon["ivs"])
-                    row = dict(level=mon["level"], max_hp=t.stats(mon)[0],
+                    row = dict(level=mon["level"], hp_spread=mon["ivs"]["hp"] + mon["evs"]["hp"] // 4,
                                start_gender=GENDERS.get(mon.get("gender") or species["gender"], -1),
                                happiness=mon.get("happiness", 255), shiny=bool(mon.get("shiny")), hidden_type=t.type_id[mon.get("hpType") or kind],
                                hidden_power=power, start_ability=ABILITY_IDS[mon.get("ability")
@@ -145,7 +145,7 @@ class Engine:
         """What Showdown's log says about the last step (or the start) of these battles"""
         b, lanes = self.battles, range(self.lanes) if lanes is None else lanes
         log, length = b.log.numpy(), b.log_length.numpy()
-        facts = np.stack([getattr(b, name).numpy() for name in ("start_species", "level", "gender", "max_hp", "shiny")], -1)
+        facts = np.stack([getattr(b, name).numpy() for name in ("start_species", "level", "gender", "shiny")], -1)
         return [Script(self.tables, facts[:, :, k], players).lines(log[:, :length[k], k].T) for k in lanes]
 
     def legal(self) -> wp.array:

@@ -53,7 +53,8 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
         name = rng.choice(pools["species"])
         return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
                     moves=rng.sample(pools["move"], rng.randint(1, 4)),
-                    ability=rng.choice(pools["ability"]), item=item, happiness=rng.choice([255, 255, 0, 100]), shiny=rng.random() < 0.1,
+                    ability=rng.choice(pools["ability"] if not pools.get("own") or rng.random() < 0.1 else tables.species[name]["abilities"]),
+                    item=item, happiness=rng.choice([255, 255, 0, 100]), shiny=rng.random() < 0.1,
                     gender=tables.species[name]["gender"] or rng.choice(["M", "F", ""]),
                     ivs={stat: rng.choice([0, 31, rng.randrange(32)]) for stat in STATS}, evs={stat: rng.choice([0, 0, 85, 252]) for stat in STATS})
     return [pick() for _ in range(rng.randint(1, 6))]
@@ -542,6 +543,14 @@ POOLS = {
                              item="abilityshield leftovers sitrusberry choicescarf rockyhelmet lifeorb",
                              move="gastroacid worryseed simplebeam roleplay skillswap entrainment uturn batonpass roar partingshot coreenforcer transform "
                                   "doodle healbell soak conversion thunderwave toxic tackle surf explosion futuresight fakeout wish magicroom embargo dragontail"),
+    "newer formes": dict(own=True, species="greninjabond mimikyu mimikyu cramorant cramorant morpeko eiscue eiscue zygarde zygarde10 wishiwashi wishiwashischool "
+                                           "minior miniorblue miniormeteor aegislash aegislashblade darmanitan darmanitangalar darmanitanzen palafin terapagos kyogre "
+                                           "groudon meloetta arceus silvally zacian zamazenta zaciancrowned ditto zoroark abomasnow castform cherrim",
+                         ability="moldbreaker neutralizinggas illusion cloudnine airlock snowwarning drought imposter trace magicguard zenmode",
+                         item="blueorb redorb rustedsword rustedshield leftovers sitrusberry lifeorb firememory watermemory flameplate pixieplate expertbelt utilityumbrella",
+                         move="surf dive tackle ironhead kingsshield relicsong bodyslam closecombat watershuriken rollout bulletseed doublekick hail snowscape sunnyday "
+                              "raindance substitute protect uturn batonpass roar transform skillswap gastroacid thunderwave yawn spore recover explosion toxic "
+                              "falseswipe earthquake shadowball stoneedge stealthrock hyperbeam aurawheel swordsdance bellydrum electrodrift collisioncourse confuseray"),
     "newer items": dict(species="snorlax chansey farfetchd gyarados tyranitar dragonite venusaur scyther dialga palkia giratina zapdos",
                         ability="moldbreaker intimidate simple contrary klutz unburden stickyhold runaway levitate pressure rattled protosynthesis quarkdrive drought "
                                 "electricsurge grassysurge mistysurge psychicsurge ironbarbs roughskin sheerforce opportunist defiant",
@@ -561,6 +570,8 @@ POOLS = {
 
 # What came after Gen 4 and the engine knows by now
 NEWER = dict(species="", ability="""
+    battlebond disguise gulpmissile hungerswitch iceface powerconstruct schooling shieldsdown stancechange terashift terashell zenmode zerotohero multitype
+    rkssystem
     aerilate analytic armortail aurabreak battery bulletproof darkaura dazzling defeatist dragonsmaw eartheater fairyaura flareboost fluffy friendguard furcoat
     galewings galvanize goodasgold grasspelt heavymetal icescales infiltrator lightmetal liquidvoice longreach magicbounce megalauncher merciless multiscale
     myceliummight neuroforce overcoat pixilate powerspot prankster prismarmor propellertail punkrock queenlymajesty quickdraw refrigerate rockypayload
@@ -581,7 +592,8 @@ NEWER = dict(species="", ability="""
     keeberry marangaberry roseliberry assaultvest luminousmoss snowball safetygoggles weaknesspolicy pixieplate adrenalineorb electricseed grassyseed mistyseed
     psychicseed protectivepads leek blunderpolicy ejectpack roomservice throatspray utilityumbrella boosterenergy clearamulet covertcloak fairyfeather loadeddice
     mirrorherb punchingglove adamantcrystal griseouscore lustrousglobe cornerstonemask hearthflamemask wellspringmask bignugget prettyfeather prismscale sachet
-    whippeddream icestone bottlecap
+    whippeddream icestone bottlecap blueorb redorb rustedsword rustedshield burndrive chilldrive dousedrive shockdrive firememory watermemory fairymemory
+    ghostmemory flyingmemory
 """, move="""
     accelerock acidspray acrobatics afteryou alluringvoice anchorshot appleacid aquacutter aquastep armorcannon aromaticmist astralbarrage aurawheel
     axekick babydolleyes barbbarrage behemothbash behemothblade bitterblade bittermalice bleakwindstorm bloodmoon blueflare bodypress boltbeak
@@ -630,8 +642,9 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
     if tables.gen > 4:
         old = tables_of(4)
         known = dict(species=old.species, move=old.move_names, ability=old.abilities, item=old.items)
-        pools = {kind: [name for name in names if name in every[kind] and (name in known[kind] or name in NEWER[kind].split())] for kind, names in pools.items()}
-    return pools
+        pools = {kind: [name for name in names if name in every[kind] and (name in known[kind] or name in NEWER[kind].split() or kind == "species")]
+                 for kind, names in pools.items()}
+    return pools | dict(own=chosen.get("own"))
 
 
 needs_showdown = pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(),
@@ -680,7 +693,7 @@ GENS = [4, 5, 6, 7, 8, 9]
 def test_battles_match_showdown(gen, pool, encoder):
     rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), tables_of(gen), gen == 4
     pools = pools_of(tables, POOLS[pool])
-    if not all(pools.values()) or (seen and "newer" in pool):
+    if not all(names for kind, names in pools.items() if kind != "own") or (seen and "newer" in pool):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]

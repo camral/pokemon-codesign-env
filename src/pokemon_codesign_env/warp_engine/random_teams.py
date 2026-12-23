@@ -671,7 +671,7 @@ def random_set(g: Gen, b: Batch, i: int, s: int, slot: int, mon: int, team: Team
         kind_bits += (iv & 1) << place
         power_bits += ((iv >> 1) & 1) << place
         if stat == 0:
-            b[0].max_hp[s, slot, i] = wp.where(g[0].mon[mon, N.one_hp] != 0, 1, hit_points(g[0].mon[mon, N.hp], iv, hp_ev, level))
+            b[0].hp_spread[s, slot, i] = iv + hp_ev // 4
         else:
             b[0].spread[s, slot, stat - 1, i] = iv + ev // 4
     b[0].hidden_type[s, slot, i] = g[0].types[1 + kind_bits * 15 // 63]

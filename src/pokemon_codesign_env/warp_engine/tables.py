@@ -38,7 +38,7 @@ VOLATILES = ("allyswitch", "aquaring", "attract", "autotomize", "banefulbunker",
              "rollout", "rolloutstorage", "roost",
              "shadowforce", "skullbash", "skyattack", "snatch", "solarbeam", "stall", "stockpile", "substitute", "substitutebroken", "taunt",
              "torment", "trapped", "trapper", "truant",
-             "twoturnmove", "unburden", "uproar", "watersport", "yawn")
+             "twoturnmove", "unburden", "uproar", "watersport", "yawn", "zenmode")
 SIDE_CONDITIONS = ("auroraveil", "craftyshield", "lightscreen", "luckychant", "matblock", "mist", "quickguard", "reflect", "safeguard", "spikes",
                    "stealthrock", "stickyweb", "tailwind", "toxicspikes", "wideguard")
 SLOT_CONDITIONS = ("futuremove", "healingwish", "lunardance", "revivalblessing", "wish")
@@ -176,10 +176,12 @@ class Tables:
         self._types(data["types"])
         self._hooks(data)
         self._abilities_and_items()
-        # Per species: number, types, weight, base Atk and Def, whether it still evolves, whether it is a Paradox Pokemon
+        # Per species: number, types, weight, base Atk and Def, whether it still evolves, whether it is a Paradox Pokemon, base HP,
+        # its HP if they are fixed, first ability, whether it is a Meteor Forme
         self.species_table = rows(SPECIES_IDS, {
             name: [mon["num"], *(self.type_id[kind] for kind in mon["types"]), *[self.no_type] * (2 - len(mon["types"])), int(mon["weight"]),
-                   mon["baseStats"]["atk"], mon["baseStats"]["def"], mon.get("nfe", 0), mon.get("paradox", 0)] for name, mon in self.species.items()})
+                   mon["baseStats"]["atk"], mon["baseStats"]["def"], mon.get("nfe", 0), mon.get("paradox", 0), mon["baseStats"]["hp"], mon.get("maxHP") or 0,
+                   ABILITY_IDS[mon["abilities"][0]] if mon["abilities"] else 0, mon["forme"] == "Meteor"] for name, mon in self.species.items()})
         self.plate_forme = np.array([*(self.species_id.get(f"arceus{name.lower()}", self.species_id.get("arceus", 0)) for name in self.type_id),
                                      self.species_id.get("arceus", 0)], np.int32)
         self.metronome_pool = np.array(sorted((int(k) for k in np.flatnonzero(self.moves[:, COLUMN["metronome"]])),

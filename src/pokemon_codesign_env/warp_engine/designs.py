@@ -11,7 +11,6 @@ from poke_env.data import GenData, to_id_str
 from ..configs import FormatConfig, TeamSearchConfig
 from ..showdown import seed_parameter_catalogs
 from ..spaces import TeamDesignSpace
-from .random_teams import hit_points
 from .rng import Seed, below, draw, next_seed
 from .state import MOVES, TEAM, Batch
 from .tables import ABILITY_IDS, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, SPECIES, STATS, Tables
@@ -222,7 +221,7 @@ def build(d: Given, b: Batch, i: int, s: int, slot: int):
             b[0].spread[s, slot, k - 1, i] = ivs[k] + evs[k] // 4
     b[0].hidden_type[s, slot, i] = d[0].hidden_types[kind * 15 // 63]
     b[0].hidden_power[s, slot, i] = power * 40 // 63 + 30
-    b[0].max_hp[s, slot, i] = wp.where(d[0].mon[species, 8] > 0, d[0].mon[species, 8], hit_points(d[0].mon[species, 9], ivs[0], evs[0], height))
+    b[0].hp_spread[s, slot, i] = ivs[0] + evs[0] // 4
     b[0].start_hp[s, slot, i] = -1
     b[0].start_status[s, slot, i] = 0
     b[0].shiny[s, slot, i] = 0

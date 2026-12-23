@@ -455,6 +455,41 @@ def plain_effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
     return effectiveness(b, i, s, kind)
 
 
+@wp.func(inline=False)
+def spares_face(b: Batch, i: int, t: int) -> bool:
+    """Whether Disguise or Ice Face will take the move in use"""
+    ability = b[0].ability[t, i]
+    if ability == A.disguise:
+        if b[0].forme[t, i] != S.mimikyu and b[0].forme[t, i] != S.mimikyutotem:
+            return False
+    elif ability != A.iceface or mv(b, i, C.category) != 0 or b[0].forme[t, i] != S.eiscue:
+        return False
+    if has(b, i, t, V.substitute) and mv(b, i, C.bypasssub) == 0 and mv(b, i, C.infiltrates) == 0:
+        return False
+    return not skipped(b, i, ability, t) and not move_immune(b, i, t, mv(b, i, C.type), mv(b, i, C.ignores_immunity))
+
+
+@wp.func(inline=False)
+def effectiveness_now(b: Batch, i: int, t: int, kind: int) -> int:
+    """``move_effectiveness`` with the abilities that change it"""
+    total = move_effectiveness(b, i, t, kind)
+    if spares_face(b, i, t):
+        total = 0
+    if b[0].forme[t, i] == S.terapagosterastal and has_ability(b, i, t, A.terashell) and not breaking(b, i, t):
+        if mv(b, i, C.hit) == 1:
+            b[0].ability_data[t, i] = 0
+        if b[0].ability_data[t, i] != 0:
+            return -1
+        if mv(b, i, C.category) == 2 or mv(b, i, C.row) == M.struggle or total < 0 or hp(b, i, t) < max_hp(b, i, t):
+            return total
+        if move_immune(b, i, t, kind, mv(b, i, C.ignores_immunity)):
+            return total
+        say(b, i, T.active, t, what=A.terashell)
+        b[0].ability_data[t, i] = 1
+        return -1
+    return total
+
+
 @wp.func
 def terrain_factor(b: Batch, i: int, terrain: int, u: int, t: int, kind: int) -> int:
     row = mv(b, i, C.row)
@@ -490,7 +525,7 @@ def own_power_factor(b: Batch, i: int, row: int, u: int, t: int) -> int:
     if row == M.venoshock or row == M.barbbarrage:
         return wp.where(status(b, i, t) == PSN or status(b, i, t) == TOX, 8192, 0)
     if row == M.collisioncourse or row == M.electrodrift:
-        return wp.where(move_effectiveness(b, i, t, mv(b, i, C.type)) > 0, 5461, 0)
+        return wp.where(effectiveness_now(b, i, t, mv(b, i, C.type)) > 0, 5461, 0)
     if row == M.ficklebeam:
         if roll(b, i, 10) < 3:
             note(b, i, FULL_POWER)

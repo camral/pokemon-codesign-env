@@ -75,7 +75,7 @@ def test_random_attributes_follow_the_designer():
     count = 1000
     teams = [read_sheet(designer.yield_team(), tables) for _ in range(count)]
     want = Engine(None, np.zeros((count, 4))).team_arrays([[team, team] for team in teams])
-    for name in ("level", "happiness", "raised", "lowered", "start_item", "start_species", "start_gender", "hidden_power", "max_hp",
+    for name in ("level", "happiness", "raised", "lowered", "start_item", "start_species", "start_gender", "hidden_power", "hp_spread",
                  *(("spread", k) for k in range(len(STATS)))):
         ours, theirs = (x[name].astype(float) if isinstance(name, str) else x[name[0]][:, name[1]].astype(float) for x in
                         (got, {key: value[0] for key, value in want.items()}))
@@ -267,7 +267,7 @@ def sheet_of(at: dict, tables: Tables, names: dict) -> dict:
         evs = {stat: 4 * int(at["spread"][k] - ivs[stat]) for k, stat in enumerate(STATS)}
         if (tables.type_id[kind], power) == (at["hidden_type"], at["hidden_power"]) and all(0 <= ev <= 252 for ev in evs.values()):
             tries = (dict(ivs=ivs | dict(hp=low[0] + 4 * k), evs=evs | dict(hp=ev)) for k in range(8) for ev in range(0, 256, 4))
-            if both := next((both for both in tries if tables.stats(mon | both)[0] == at["max_hp"]), None):
+            if both := next((both for both in tries if both["ivs"]["hp"] + both["evs"]["hp"] // 4 == at["hp_spread"]), None):
                 break
     else:
         raise AssertionError(f"no IVs give {at}")

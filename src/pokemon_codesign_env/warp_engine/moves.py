@@ -69,6 +69,18 @@ def release_bide(b: Batch, i: int, s: int):
 
 
 @wp.func
+def change_stance(b: Batch, i: int, s: int):
+    """Stance Change"""
+    if b[0].species_table[b[0].forme[s, i], 0] != 681 or b[0].transformed[s, i] != 0:
+        return
+    if mv(b, i, C.category) == 2 and mv(b, i, C.row) != M.kingsshield:
+        return
+    forme = wp.where(mv(b, i, C.row) == M.kingsshield, S.aegislash, S.aegislashblade)
+    if b[0].forme[s, i] != forme:
+        change_forme(b, i, s, forme, T.forme_by, A.stancechange)
+
+
+@wp.func
 def before_move(b: Batch, i: int, u: int, t: int) -> int:
     """The ``BeforeMove`` event: TRUE if the Pokemon can move"""
     FALSE; NULL  # Warp must meet constants before an `if`: tests/test_warp_constants.py
@@ -128,6 +140,8 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
             elif not melts:
                 say(b, i, T.cant, u, what=effect)
                 return FALSE
+        elif effect == A.stancechange:
+            change_stance(b, i, u)
         elif effect == A.truant:
             if has(b, i, u, V.truant):
                 if b[0].gen > 4:
@@ -264,14 +278,20 @@ def modify_type(b: Batch, i: int, u: int):
             set_mv(b, i, C.type, kind)
     elif row == M.aurawheel:
         set_mv(b, i, C.type, wp.where(b[0].forme[u, i] == S.morpekohangry, b[0].dark, b[0].electric))
-    elif row == M.ivycudgel or row == M.ragingbull:
+    elif row == M.ivycudgel:
         forme = b[0].forme[u, i]
-        if forme == S.ogerponwellspring or forme == S.ogerponwellspringtera or forme == S.taurospaldeaaqua:
+        if forme == S.ogerponwellspring or forme == S.ogerponwellspringtera:
             set_mv(b, i, C.type, b[0].water)
-        elif forme == S.ogerponhearthflame or forme == S.ogerponhearthflametera or forme == S.taurospaldeablaze:
+        elif forme == S.ogerponhearthflame or forme == S.ogerponhearthflametera:
             set_mv(b, i, C.type, b[0].fire)
         elif forme == S.ogerponcornerstone or forme == S.ogerponcornerstonetera:
             set_mv(b, i, C.type, b[0].rock)
+    elif row == M.ragingbull:
+        forme = b[0].forme[u, i]
+        if forme == S.taurospaldeaaqua:
+            set_mv(b, i, C.type, b[0].water)
+        elif forme == S.taurospaldeablaze:
+            set_mv(b, i, C.type, b[0].fire)
         elif forme == S.taurospaldeacombat:
             set_mv(b, i, C.type, b[0].fighting)
     elif row == M.terrainpulse:
@@ -469,6 +489,11 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
     """The ``ModifyMove`` event: False if the Pokemon cannot use the move after all"""
     ability = b[0].ability[u, i] + 0
     works = not ignores_ability(b, i, u)
+    if works and ability == A.stancechange and b[0].gen > 6:
+        change_stance(b, i, u)
+    if works and ability == A.battlebond and mv(b, i, C.row) == M.watershuriken and b[0].forme[u, i] == S.greninjaash and b[0].transformed[u, i] == 0:
+        set_mv(b, i, C.min_hits, 3)
+        set_mv(b, i, C.max_hits, 3)
     changes = ability == A.normalize or ability == A.aerilate or ability == A.pixilate or ability == A.refrigerate or ability == A.galvanize
     if (changes or ability == A.liquidvoice) and works and b[0].gen > 4:
         change_move_type(b, i, ability)
@@ -613,6 +638,8 @@ def try_move(b: Batch, i: int, u: int, t: int) -> int:
             drop(b, i, u, charging(row))
             waits = False
         else:
+            if row == M.dive and b[0].forme[u, i] == S.cramorant and b[0].transformed[u, i] == 0 and has_ability(b, i, u, A.gulpmissile):
+                gulp(b, i, u)
             say(b, i, T.prepare, u, what=FX.move + row)
             if row == M.skullbash:
                 boost_one(b, i, u, DEF, 1, u, FX.move + row)
@@ -784,6 +811,8 @@ def after_self(b: Batch, i: int, u: int, total: int):
         return
     if mv(b, i, C.row) == M.fellstinger and (fainted(b, i, 1 - u) or hp(b, i, 1 - u) == 0):
         boost_one(b, i, u, ATK, wp.where(b[0].gen == 6, 2, 3), u, move_effect(b, i))
+    if mv(b, i, C.row) == M.relicsong and base_number(b, i, u) == 648 and b[0].transformed[u, i] == 0:
+        change_forme(b, i, u, wp.where(b[0].forme[u, i] == S.meloettapirouette, S.meloetta, S.meloettapirouette), T.forme_msg, 0)
     before = hp(b, i, u)
     stolen = False
     if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and not has(b, i, u, V.gem) and b[0].switch_flag[u, i] != 1 and mv(b, i, C.row) != M.fling and mv(b, i, C.category) != 2:
@@ -796,7 +825,7 @@ def after_self(b: Batch, i: int, u: int, total: int):
             else:
                 b[0].item[t, active(b, i, t), i] = item
     if b[0].gen > 4:
-        orb = not stolen and has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and b[0].force_switch[u, i] == 0
+        orb = not stolen and has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and (b[0].gen < 7 or b[0].force_switch[u, i] == 0)
         if orb and not (b[0].gen < 7 and mv(b, i, C.ohko) != 0):
             damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
     if has(b, i, u, V.lifeorb):
@@ -1026,7 +1055,7 @@ def try_hit(b: Batch, i: int, u: int, t: int) -> int:
 def crash(b: Batch, i: int, u: int, t: int):
     """Jump Kick and High Jump Kick hurt their user when they miss."""
     if b[0].gen > 4:
-        damage(b, i, u, max_hp(b, i, u) // 2, u, move_effect(b, i), False)
+        damage(b, i, u, wp.max(max_hp(b, i, u) // 2, 1), u, move_effect(b, i), False)
         return
     set_mv(b, i, C.crashing, 1)
     amount = get_damage(b, i, u, t, True)
@@ -1197,8 +1226,8 @@ def use_move(b: Batch, i: int, first_row: int, first_user: int, first_caller: in
 
 
 @wp.func
-def after_move(b: Batch, i: int, u: int):
-    """``AfterMove``: the move's own, then Choice items, White Herb and Charge"""
+def after_move(b: Batch, i: int, u: int, t: int):
+    """``AfterMove`` of a move aimed at ``t``: the move's own, then Choice items, White Herb and Charge"""
     CB  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     row = mv(b, i, C.row)
     if b[0].gen == 4 and (row == M.healingwish or row == M.lunardance):
@@ -1207,12 +1236,18 @@ def after_move(b: Batch, i: int, u: int):
         end_stockpile(b, i, u)
     elif row == M.beakblast:
         drop(b, i, u, V.beakblast)
+    elif row == M.rollout or row == M.iceball:
+        rolling = wp.where(row == M.rollout, V.rollout, V.iceball)
+        missed = b[0].extra[u, rolling - CB, i] + 0
+        if has(b, i, u, rolling) and data(b, i, u, rolling) == 5 and missed > 0:
+            if truthy(add_volatile(b, i, u, V.rolloutstorage, u, FX.move + row)):
+                set_data(b, i, u, V.rolloutstorage, 5 - missed)
     elif row == M.sparklingaria:
         cools = has(b, i, 1 - u, V.sparklingaria) and hp(b, i, u) > 0
         drop(b, i, 1 - u, V.sparklingaria)
         if cools and hp(b, i, 1 - u) > 0 and status(b, i, 1 - u) == BRN:
             cure_status(b, i, 1 - u)
-    h = collect(b, i, EV.AfterMove, u, 1 - u)
+    h = collect(b, i, EV.AfterMove, u, t)
     if h.n == 0:
         return
     if h.n > 1:
@@ -1290,7 +1325,7 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
     result = use_move(b, i, row, u, source)
     b[0].last_success[i] = wp.where(result == TRUE, mv(b, i, C.row), -1)
     breaks = mv(b, i, C.ignore_ability) + 0
-    after_move(b, i, u)
+    after_move(b, i, u, t)
     if mv(b, i, C.cantusetwice) != 0:
         if remove(b, i, u, V.cantusetwice):
             hint(b, i, HINT.again, move_effect(b, i))

@@ -663,9 +663,7 @@ def write_set(g: Gen, b: Batch, i: int, s: int, slot: int, x: Choice, forme: int
         hidden = 1 + kind_bits * 15 // 63
     b[0].hidden_type[s, slot, i] = g[0].types[hidden]
     b[0].hidden_power[s, slot, i] = power_bits * 40 // 63 + 30
-    b[0].max_hp[s, slot, i] = hit_points(g[0].formes[forme, 1], iv[0], ev[0], level)
-    if g[0].formes[forme, 2] != 0:
-        b[0].max_hp[s, slot, i] = 1
+    b[0].hp_spread[s, slot, i] = iv[0] + ev[0] // 4
 
     gender = g[0].mon[x.mon, N.gender] + 0
     if gender < 0 and g[0].gen > 5:  # a battle draws it in Gen 5

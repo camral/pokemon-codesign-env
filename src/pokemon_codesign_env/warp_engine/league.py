@@ -12,7 +12,7 @@ wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_
 def copy_mon(source: Batch, j: int, t: int, place: int, b: Batch, i: int, s: int, slot: int):
     """Copy one Pokemon of a team sheet: all of ``state.TEAMS`` but the size"""
     b[0].level[s, slot, i] = source[0].level[t, place, j]
-    b[0].max_hp[s, slot, i] = source[0].max_hp[t, place, j]
+    b[0].hp_spread[s, slot, i] = source[0].hp_spread[t, place, j]
     b[0].start_gender[s, slot, i] = source[0].start_gender[t, place, j]
     b[0].happiness[s, slot, i] = source[0].happiness[t, place, j]
     b[0].hidden_type[s, slot, i] = source[0].hidden_type[t, place, j]

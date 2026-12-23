@@ -21,17 +21,19 @@ TEXT = dict(
     warning="|bigerror|You will auto-tie if the battle doesn't end in {left} (on turn 1000).", hint="|-hint|{hint}",
     faint="|faint|{who}", damage="|-damage|{who}|{hp}{harm}", struggled="|-damage|{who}|{hp}|[from] recoil", heal="|-heal|{who}|{hp}{help}",
     wished="|-heal|{who}|{hp}|[from] move: {what}", wish="|-heal|{who}|{hp}|[from] move: Wish|[wisher] {name}",
-    split_silent="|-sethp|{who}|{hp}|[from] move: Pain Split|[silent]", split="|-sethp|{who}|{hp}|[from] move: Pain Split",
+    revived="|-heal|{who}|{hp}|[from] move: Revival Blessing", split_silent="|-sethp|{who}|{hp}|[from] move: Pain Split|[silent]", split="|-sethp|{who}|{hp}|[from] move: Pain Split",
     boost="|-boost|{who}|{stat}|{value}{from_}", unboost="|-unboost|{who}|{stat}|{value}{from_}", setboost="|-setboost|{who}|atk|{value}{from_}",
     ability_boost="|-ability|{who}|{what}|boost", restored="|-clearnegativeboost|{who}|[silent]", clear="|-clearboost|{who}",
     taken="|-clearpositiveboost|{who}|{other}|{full}", clear_all="|-clearallboost",
-    copyboost="|-copyboost|{who}|{other}{from_}", swapboost="|-swapboost|{who}|{other}{swapped}{from_}",
+    invert="|-invertboost|{who}{from_}", copyboost="|-copyboost|{who}|{other}{from_}", swapboost="|-swapboost|{who}|{other}{swapped}{from_}",
     status="|-status|{who}|{status}{given}", cured="|-curestatus|{who}|{status}|[msg]", cured_silent="|-curestatus|{who}|{status}|[silent]",
     cured_natural="|-curestatus|{who}|{status}|[from] ability: Natural Cure|[silent]", cured_move="|-curestatus|{who}|{status}{from_}",
     cureteam="|-cureteam|{who}{from_}", nightmare_end="|-end|{who}|Nightmare|[silent]",
     start="{start}", start_disable="|-start|{who}|Disable|{slot}", end="{end}", perish="|-start|{who}|perish{value}",
     perish_silent="|-start|{who}|perish3|[silent]",
     uproar_goes_on="|-start|{who}|Uproar|[upkeep]", typechange="|-start|{who}|typechange|{type}{from_}",
+    type_added="|-start|{who}|typeadd|{type}{from_}", type_added_shown="|-start|{who}|typeadd|{type}|[silent]",
+    types_burned="|-start|{who}|typechange|{types}{burned}", types_copied="|-start|{who}|typechange|[from] move: Reflect Type|[of] {other}",
     future="|-start|{who}|{what}", types_shown="|-start|{who}|typechange|{types}|[silent]", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
     attract_end="|-end|{who}|move: Attract{from_}", slow_start="|-start|{who}|ability: Slow Start", slow_end="|-end|{who}|Slow Start",
     slow_silent="|-end|{who}|Slow Start|[silent]", bide_end="|-end|{who}|move: Bide",
@@ -42,14 +44,15 @@ TEXT = dict(
     weather_end="|-weather|none",
     fail="|-fail|{who}", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
     fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]",
-    fail_move="|-fail|{who}|{full}", fail_forme="|-fail|{who}|{full}|[forme]", fail_heal_block="|-fail|{who}|move: Heal Block",
+    fail_move="|-fail|{who}|{full}", fail_move_weak="|-fail|{who}|{full}|[weak]", fail_forme="|-fail|{who}|{full}|[forme]", fail_heal_block="|-fail|{who}|move: Heal Block",
     fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
     fail_own_uproar="|-fail|{who}|slp|[from] Uproar|[msg]",
     notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",
     immune_ohko="|-immune|{who}|[ohko]", immune_confusion="|-immune|{who}|confusion{from_}", immune_oblivious="|-immune|{who}|[from] Oblivious",
     supereffective="|-supereffective|{who}", resisted="|-resisted|{who}", crit="|-crit|{who}", ohko="|-ohko", hitcount="|-hitcount|{who}|{value}",
     cant="|cant|{who}|{reason}{using}", damp="|cant|{who}|ability: Damp|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
-    prepare_at="|-prepare|{who}|{what}|{other}", sky_drop_end="|-end|{who}|Sky Drop", sky_drop_ends="|-end|{who}|Sky Drop|[interrupt]",
+    prepare_early="|-prepare|{who}|{what}|[premajor]", instructed="|-singleturn|{who}|move: Instruct|[of] {other}", tea="|-fieldactivate|move: Teatime",
+    haunted="|-activate|{who}|move: Poltergeist|{what}", prepare_at="|-prepare|{who}|{what}|{other}", sky_drop_end="|-end|{who}|Sky Drop", sky_drop_ends="|-end|{who}|Sky Drop|[interrupt]",
     too_heavy="|-fail|{who}|{full}|[heavy]", octolock_end="|-end|{who}|Octolock|[partiallytrapped]|[silent]",
     active="|-activate|{who}|{full}{of_}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
     mimic="|-start|{who}|Mimic|{move}", leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|{full}|{move}|{number}",
@@ -96,7 +99,7 @@ HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout",
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
                flashfire="ability: Flash Fire", focusenergy="move: Focus Energy{hushed}", foresight="Foresight", healblock="move: Heal Block",
                imprison="move: Imprison", ingrain="move: Ingrain", leechseed="move: Leech Seed", magnetrise="Magnet Rise", miracleeye="Miracle Eye",
-               mudsport="Mud Sport", nightmare="Nightmare", powertrick="Power Trick", stockpile="stockpile{value}", substitute="Substitute",
+               mudsport="Mud Sport", nightmare="Nightmare", powertrick="Power Trick", stockpile="stockpile{value}", substitute="Substitute{shed}",
                taunt="move: Taunt", torment="Torment", uproar="Uproar", watersport="move: Water Sport", attract="Attract{from_}{of_}",
                confusion="confusion{fatigue}", autotomize="Autotomize", laserfocus="move: Laser Focus{hushed}", noretreat="move: No Retreat",
                octolock="move: Octolock|[of] {other}", saltcure="Salt Cure", smackdown="Smack Down", syrupbomb="Syrup Bomb", tarshot="Tar Shot",
@@ -104,7 +107,8 @@ _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable
 _SIDES = dict(auroraveil="move: Aurora Veil", lightscreen="move: Light Screen", luckychant="move: Lucky Chant", mist="Mist", reflect="Reflect", safeguard="Safeguard",
               tailwind="move: Tailwind")
 STARTS = {name: "|-start|{who}|" + text for name, text in _BEGINS.items()} | {name: "|-sidestart|{side}|" + text for name, text in _SIDES.items()}
-STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="move: Endure", focuspunch="move: Focus Punch", protect="Protect",
+STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="move: Endure", focuspunch="move: Focus Punch", beakblast="move: Beak Blast",
+                                                                     shelltrap="move: Shell Trap", protect="Protect",
                                                                      banefulbunker="move: Protect", burningbulwark="move: Protect", spikyshield="move: Protect",
                                                                      kingsshield="Protect", obstruct="Protect", silktrap="Protect",
                                                                      electrify="move: Electrify", powder="Powder",
@@ -132,7 +136,7 @@ ENDS |= dict(gravity="|-fieldend|move: Gravity", mudsportfield="|-fieldend|move:
              mistyterrain="|-fieldend|Misty Terrain", psychicterrain="|-fieldend|move: Psychic Terrain")
 
 # Why a Pokemon cannot move, by the effect that stops it, and whether the line names the move
-CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.throatchop: ("move: Throat Chop", 0), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
+CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.throatchop: ("move: Throat Chop", 0), V.shelltrap: ("Shell Trap", 1), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
         A.truant: ("ability: Truant", 0), V.disable: ("Disable", 1), V.gravity: ("move: Gravity", 1), V.healblock: ("move: Heal Block", 1),
         V.taunt: ("move: Taunt", 1), V.imprison: ("move: Imprison", 1), V.focuspunch: ("Focus Punch", 1), 0: ("nopp", 1)}
 CRASHES = {MOVE_EFFECT + MOVE_IDS[name]: name for name in ("jumpkick", "highjumpkick", "axekick", "supercellslam", "steelbeam", "mindblown")}
@@ -309,7 +313,14 @@ class _Fields(dict):
         return self.script.types[self.number_]
 
     def get_types(self):
-        return "/".join(kinds[kind] for kind in (self.number_, self.reason_) if kind < len(kinds := self.script.types))
+        kinds = [*self.script.types, None, "???"]
+        return "/".join(kinds[kind] for kind in (self.number_, self.reason_) if kinds[kind])
+
+    def get_burned(self):
+        return f"|[from] {self._full(self.effect)}"
+
+    def get_shed(self):
+        return "|[from] move: Shed Tail" if self.reason_ == MOVE_EFFECT + M.shedtail else ""
 
     def get_species(self):
         return self.script.species[self.number_]["name"]

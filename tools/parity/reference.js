@@ -25,6 +25,9 @@ const { Teams } = require(path.join(showdown, 'dist/sim/teams'));
 function options(request) {
 	const bench = request.side.pokemon.map((mon, i) => [mon, i + 1])
 		.filter(([mon]) => !mon.active && !mon.condition.endsWith(' fnt')).map(([, slot]) => `switch ${slot}`);
+	if (request.forceSwitch && request.side.pokemon.some(mon => mon.reviving)) {
+		return request.side.pokemon.map((mon, i) => [mon, i + 1]).filter(([mon]) => mon.condition.endsWith(' fnt')).map(([, slot]) => `switch ${slot}`);
+	}
 	if (request.forceSwitch) return bench.length ? bench : ['pass'];
 	const active = request.active[0];
 	const moves = active.moves.map((move, i) => [move, i + 1])
@@ -63,6 +66,7 @@ function conditions(states) {
 function legal(side) {
 	const request = side.activeRequest, active = side.active[0];
 	if (!request || request.wait) return [];
+	if (request.forceSwitch && side.slotConditions[0].revivalblessing) return side.pokemon.map((mon, i) => [mon, i + 4]).filter(([mon]) => mon.fainted).map(([, i]) => i);
 	const bench = side.pokemon.map((mon, i) => [mon, i + 4]).filter(([mon, i]) => i > 4 && !mon.fainted && mon.hp).map(([, i]) => i);
 	if (request.forceSwitch) return bench;
 	const moves = active.getLockedMove() ? [] : active.getMoves().map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i);
@@ -83,7 +87,7 @@ function snapshot(battle, rosters) {
 				order: side.pokemon.map(mon => rosters[s].indexOf(mon)),
 				boosts: VOLATILE_BOOSTS.map(stat => active.boosts[stat]),
 				conditions: { ...conditions(active.volatiles), ...conditions(side.sideConditions), ...conditions(side.slotConditions[0]) },
-				ability: active.ability, species: active.species.id, types: active.types, stats: Object.values(active.storedStats), speed: active.speed,
+				ability: active.ability, species: active.species.id, types: active.types, added: active.addedType || '', stats: Object.values(active.storedStats), speed: active.speed,
 				moves: active.moveSlots.map(slot => slot.id), lastMove: active.lastMove ? active.lastMove.id : '', lastItem: active.lastItem, legal: legal(side),
 				mons: rosters[s].map(mon => ({
 					hp: mon.hp, maxhp: mon.maxhp, item: mon.item, status: mon.fainted ? '' : mon.status,

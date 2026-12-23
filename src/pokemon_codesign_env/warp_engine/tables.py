@@ -41,7 +41,7 @@ VOLATILES = ("allyswitch", "aquaring", "attract", "autotomize", "banefulbunker",
              "twoturnmove", "unburden", "uproar", "watersport", "yawn")
 SIDE_CONDITIONS = ("auroraveil", "craftyshield", "lightscreen", "luckychant", "matblock", "mist", "quickguard", "reflect", "safeguard", "spikes",
                    "stealthrock", "stickyweb", "tailwind", "toxicspikes", "wideguard")
-SLOT_CONDITIONS = ("futuremove", "healingwish", "lunardance", "wish")
+SLOT_CONDITIONS = ("futuremove", "healingwish", "lunardance", "revivalblessing", "wish")
 FIELD_CONDITIONS = ("echoedvoice", "fairylock", "gravity", "iondeluge", "magicroom", "mudsportfield", "trickroom", "watersportfield",
                     "wonderroom")
 SPORTS = ("mudsport", "watersport")  # volatiles that became conditions of the field in Gen 6, named so here
@@ -65,9 +65,9 @@ FALSE_SWIPE_ROW = 1  # its place among the orders of handlers
 LAST = 1 << 30  # Showdown runs handlers without an order after those with one
 KIND = dict(ability=1, item=2, volatile=4, side=8, field=16, status=32)
 
-FLAGS = ("bite", "bullet", "bypasssub", "cantusetwice", "charge", "contact", "dance", "defrost", "failcopycat", "failencore", "failmefirst", "failmimic", "futuremove", "gravity", "heal",
+FLAGS = ("bite", "bullet", "bypasssub", "cantusetwice", "charge", "contact", "dance", "defrost", "failcopycat", "failencore", "failinstruct", "failmefirst", "failmimic", "futuremove", "gravity", "heal",
          "kingsrock", "metronome", "minimize", "mustpressure", "noassist", "nomirror", "noparentalbond",
-         "nosketch", "nosleeptalk", "powder", "protect", "pulse", "punch", "reflectable", "slicing", "snatch", "sound", "wind")
+         "nosketch", "nosleeptalk", "powder", "protect", "pulse", "punch", "recharge", "reflectable", "slicing", "snatch", "sound", "wind")
 TARGETS = ("normal", "self", "all", "allySide", "foeSide", "allyTeam")
 _TARGET = {"any": "normal", "allAdjacent": "normal", "allAdjacentFoes": "normal", "adjacentFoe": "normal", "randomNormal": "normal",
            "scripted": "normal", "adjacentAllyOrSelf": "self",
@@ -80,7 +80,7 @@ MOVE_COLUMNS = ["row", "power", "accuracy", "priority", "type", "category", "bas
                 "recoil_num", "recoil_den", "heal_num", "heal_den", "selfdestruct", "ohko", "fixed_damage", "struggle", "crash", "breaks_protect",
                 "will_crit", "ignore_defense", "ignore_evasion", "attack_stat", "defense_stat", "foe_attacks", "power_hook", "thaws_target",
                 "ignores_ability", "newer", "own_recoil", "steals_boosts", "calls", *(f"after_{stat}" for stat in BOOSTS), "self_chance", "terrain",
-                "weather", "field", "side", "slot", "wide",
+                "weather", "field", "side", "slot", "wide", "personal",
                 "force_switch", "self_switch", "sleep_usable", "number", *FLAGS, "secondaries", *(f"chance_{k}" for k in range(MAX_SECONDARIES)),
                 *(f"{part}_{name}" for part in ("main", *(f"sec{k}" for k in range(MAX_SECONDARIES))) for name in _EFFECT)]
 # What a move gathers while it is used
@@ -198,9 +198,10 @@ class Tables:
     def _types(self, types: dict):
         taken = types.values()  # Showdown's damageTaken: 0 neutral, 1 weak, 2 resists, 3 immune
         count = self.no_type
-        # effect[attacker][defender] is +1, 0 or -1 doublings; immune is separate. The extra last row and column mean "no type".
-        self.effect, self.immune = np.zeros((count + 1, count + 1), np.int32), np.zeros((count + 1, count + 1), np.int32)
-        self.condition_immune = np.zeros((len(CONDITIONS), count + 1), np.int32)
+        # effect[attacker][defender] is +1, 0 or -1 doublings; immune is separate. The last two rows and columns mean "no type" and "???",
+        # which is what Burn Up leaves of a type.
+        self.effect, self.immune = np.zeros((count + 2, count + 2), np.int32), np.zeros((count + 2, count + 2), np.int32)
+        self.condition_immune = np.zeros((len(CONDITIONS), count + 2), np.int32)
         for defender, table in enumerate(taken):
             for attacker in self.type_id:
                 self.effect[self.type_id[attacker], defender] = {1: 1, 2: -1}.get(table[attacker], 0)
@@ -244,6 +245,8 @@ class Tables:
                 default = {"ability": 7, "item": 8}.get(kind) or (
                     2 * (name in VOLATILES) + 4 * (name in SIDE_CONDITIONS) + 3 * (name in SLOT_CONDITIONS) + 5 * (name in FIELD_CONDITIONS
                             + TERRAINS + WEATHERS))
+                if name in FIELD_CONDITIONS + TERRAINS and kind == "condition":
+                    default = -1  # 2 or 5, see _hooks
                 self.residual[effect] = order or LAST, priority, sub or default, acts
         # The volatiles, side and field conditions with each callback, so that an event looks only at those
         self.listed = np.zeros((len(lists), max(map(len, lists)) + 1), np.int32)
@@ -253,7 +256,7 @@ class Tables:
         self.no_copy = np.array([name in data["conditions"] and data["conditions"][name]["noCopy"] for name in CONDITIONS], np.int32)
 
     def _abilities_and_items(self):
-        flags = ("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress")
+        flags = ("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain")
         self.ability = np.zeros((CONDITION_BASE, len(flags) + 1), np.int32)
         for name, k in ABILITY_IDS.items():
             if name in self.abilities:
@@ -278,7 +281,7 @@ class Tables:
                        resists=self.type_id.get(RESISTS.get(name), none), heals=self._heals(name), dislikes=STATS.index(DISLIKES[name]) + 1 if name in DISLIKES else 0,
                        pinch=STATS.index(PINCH[name]) + 1 if name in PINCH else 0, cures=CURES.get(name,
                                0), memory=self.type_id.get(item["name"].removesuffix(" Memory"), none) if name.endswith("memory") else none,
-                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"])
+                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"], gem=name.endswith("gem"))
             self.item[k] = [int(row[column]) for column in ITEM_COLUMNS]
 
     def _heals(self, name: str) -> int:
@@ -300,7 +303,7 @@ class Tables:
                     fixed_damage=-1 if move.get("damage") == "level" else move.get("damage", 0),
                     struggle=move.get("struggleRecoil", False), crash=move.get("hasCrashDamage", False), breaks_protect=move.get("breaksProtect",
                             False),
-                    wide=move["target"] in ("allAdjacent", "allAdjacentFoes"), weather=CONDITION_IDS.get(move.get("weather", "").lower(), 0), field=CONDITION_IDS.get(move.get("pseudoWeather", "") + "field" * (name in SPORTS and self.gen > 5), 0), side=CONDITION_IDS.get(move.get("sideCondition"), 0),
+                    personal=move["target"] == "self", wide=move["target"] in ("allAdjacent", "allAdjacentFoes"), weather=CONDITION_IDS.get(move.get("weather", "").lower(), 0), field=CONDITION_IDS.get(move.get("pseudoWeather", "") + "field" * (name in SPORTS and self.gen > 5), 0), side=CONDITION_IDS.get(move.get("sideCondition"), 0),
                     slot=CONDITION_IDS.get(move.get("slotCondition", "").lower().replace(" ", ""), 0), force_switch=move.get("forceSwitch",
                             False), self_switch="selfSwitch" in move,
                     sleep_usable=move.get("sleepUsable", False), number=move["num"], **{flag: flag in flags for flag in FLAGS})
@@ -356,7 +359,7 @@ HIDDEN_TYPES = ("Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost"
                 "Dragon", "Dark")
 ITEM_COLUMNS = ("berry", "choice", "plate", "ignores_klutz", "gift_power", "gift_type", "fling_power", "fling_status", "fling_volatile",
                 "boosts_type", "resists", "heals", "dislikes", "pinch",
-                "cures", "eaten", "halves_speed", "keeper", "memory", "drive")
+                "cures", "eaten", "halves_speed", "keeper", "memory", "drive", "gem")
 # Items whose Showdown callbacks differ only in a type, a stat or an amount. Plates name their type themselves.
 BOOSTS_TYPE = dict(oddincense="Psychic", rockincense="Rock", roseincense="Grass", seaincense="Water", waveincense="Water", blackbelt="Fighting",
                    blackglasses="Dark", charcoal="Fire", dragonfang="Dragon",

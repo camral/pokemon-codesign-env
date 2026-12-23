@@ -25,7 +25,7 @@ BRN, PSN, TOX, PAR, SLP, FRZ = (STATUS[name] for name in ("brn", "psn", "tox", "
 ATK, DEF, SPA, SPD, SPE, ACCURACY, EVASION = (BOOSTS.index(name) for name in ("atk", "def", "spa", "spd", "spe", "accuracy", "evasion"))
 C = type("C", (), COLUMN)  # C.power is the column of a move's power
 IC = type("IC", (), {name: k for k, name in enumerate(ITEM_COLUMNS)})  # columns of the item table
-AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress",
+AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain",
                                                        "suppresses_weather"))})
 FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
 FIELD_COUNT = len(FIELD_CONDITIONS)
@@ -433,7 +433,9 @@ def plated(b: Batch, i: int, s: int) -> bool:
 
 @wp.func
 def type_of(b: Batch, i: int, s: int, k: int) -> int:
-    """``getTypes``: Roost takes Flying away, and from Gen 5 Arceus has the type of its plate."""
+    """``getTypes``: Roost takes Flying away, and from Gen 5 Arceus has the type of its plate. Type 2 is one that a move has added."""
+    if k == 2:
+        return wp.where(b[0].extra_type[s, i] == 0, b[0].no_type, b[0].extra_type[s, i] - 1)
     if b[0].gen > 4:
         if plated(b, i, s):
             plate = b[0].item_table[held(b, i, s), IC.plate]
@@ -450,7 +452,7 @@ def type_of(b: Batch, i: int, s: int, k: int) -> int:
 
 @wp.func
 def has_type(b: Batch, i: int, s: int, kind: int) -> bool:
-    return type_of(b, i, s, 0) == kind or type_of(b, i, s, 1) == kind
+    return type_of(b, i, s, 0) == kind or type_of(b, i, s, 1) == kind or b[0].extra_type[s, i] == kind + 1
 
 
 @wp.func
@@ -470,6 +472,7 @@ def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
         return False
     b[0].types[s, 0, i] = kind
     b[0].types[s, 1, i] = b[0].no_type
+    b[0].extra_type[s, i] = 0
     see_types(b, i, s)
     return True
 

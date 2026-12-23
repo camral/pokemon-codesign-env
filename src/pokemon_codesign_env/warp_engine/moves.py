@@ -58,9 +58,11 @@ def release_bide(b: Batch, i: int, s: int):
     set_mv(b, i, C.fixed_damage, 2 * stored)
     set_mv(b, i, C.contact, 1)
     set_mv(b, i, C.protect, 1)
-    set_mv(b, i, C.ignores_immunity, 1)
+    set_mv(b, i, C.ignores_immunity, int(b[0].gen == 4))
     set_active_move(b, i, s, t)
     if snatched(b, i, s, t) == TRUE:
+        if b[0].gen > 4:
+            type_step(b, i, t)  # only tells: the damage finds out by itself
         spread_hit(b, i, s, t)
     remove(b, i, s, V.bide)
     load_move(b, i, row)
@@ -69,6 +71,7 @@ def release_bide(b: Batch, i: int, s: int):
 @wp.func
 def before_move(b: Batch, i: int, u: int, t: int) -> int:
     """The ``BeforeMove`` event: TRUE if the Pokemon can move"""
+    FALSE; NULL  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     h = collect(b, i, EV.BeforeMove, u, t)
     if h.n == 0:
         return TRUE
@@ -93,6 +96,9 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
                 return NULL
         elif effect == V.glaiverush:
             remove(b, i, u, V.glaiverush)
+        elif effect == V.chillyreception:
+            if row == M.chillyreception:
+                say(b, i, T.prepare_early, u, what=FX.move + row)
         elif effect == V.throatchop:
             if mv(b, i, C.sound) != 0:
                 say(b, i, T.cant, u, what=effect)
@@ -145,6 +151,7 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
                 say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.gravity:
+            touch(b, i, effect)
             if mv(b, i, C.gravity) != 0:
                 say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
@@ -319,6 +326,7 @@ def magnitude_power(draw: int) -> int:
 @wp.func
 def modify_code(b: Batch, i: int, u: int, t: int):
     """The move's ``onModifyMove``"""
+    SLP  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     row = mv(b, i, C.row)
     if row == M.struggle:
         set_mv(b, i, C.type, b[0].no_type)
@@ -357,6 +365,7 @@ def modify_code(b: Batch, i: int, u: int, t: int):
     elif row == M.curse and b[0].gen > 4:
         if not has_type(b, i, u, b[0].ghost):
             set_mv(b, i, C.target, 1)
+            set_mv(b, i, C.personal, 1)
     elif row == M.curse:
         if not has_type(b, i, u, b[0].ghost):
             set_mv(b, i, C.main_volatile, 0)
@@ -365,6 +374,7 @@ def modify_code(b: Batch, i: int, u: int, t: int):
             set_mv(b, i, C.main_self_def, 1)
             set_mv(b, i, C.main_self_spe, -1)
             set_mv(b, i, C.target, 1)
+            set_mv(b, i, C.personal, 1)
         elif has(b, i, t, V.substitute):
             set_mv(b, i, C.main_volatile, 0)
             set_mv(b, i, C.skips_hit, 1)
@@ -445,6 +455,14 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
         normalize(b, i)
     elif ability == A.normalize and works and mv(b, i, C.row) != M.struggle:
         set_mv(b, i, C.type, b[0].normal)
+    if has(b, i, 0, V.iondeluge):
+        touch(b, i, V.iondeluge)
+    if has(b, i, 0, V.wonderroom):  # it has a handler too, which comes before or after that of Gravity
+        if has(b, i, 0, V.gravity) and b[0].data[1, V.gravity - CB, i] == b[0].data[1, V.wonderroom - CB, i]:
+            roll(b, i, 2)
+        touch(b, i, V.wonderroom)
+    if has(b, i, 0, V.gravity) and b[0].gen > 4:
+        touch(b, i, V.gravity)
     if (has(b, i, 0, V.iondeluge) and mv(b, i, C.type) == b[0].normal) or (has(b, i, u, V.electrify) and mv(b, i, C.row) != M.struggle):
         set_mv(b, i, C.type, b[0].electric)
     if status(b, i, u) == FRZ and mv(b, i, C.defrost) != 0:
@@ -470,7 +488,7 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
         add_secondary(b, i, 10, 0, V.flinch)
     elif works and ability == A.stench and b[0].gen > 4 and mv(b, i, C.kingsrock) != 0:
         add_secondary(b, i, 10, 0, V.flinch)
-    if works and ability == A.serenegrace and (mv(b, i, C.row) != M.chatter or b[0].gen > 4):
+    if works and ability == A.serenegrace and mv(b, i, C.row) != wp.where(b[0].gen == 4, M.chatter, wp.where(b[0].gen == 5, M.secretpower, -1)):
         for k in range(mv(b, i, C.secondaries)):
             set_mv(b, i, C.chance_0 + k, 2 * mv(b, i, C.chance_0 + k))
     if works and b[0].gen > 5 and (ability == A.keeneye or (ability == A.illuminate and b[0].gen > 8)):
@@ -534,6 +552,18 @@ def try_move(b: Batch, i: int, u: int, t: int) -> bool:
         elif b[0].turns[0, c, i] != 2:
             b[0].turns[0, c, i] = 2
             b[0].data[0, c, i] = wp.min(b[0].data[0, c, i] + 1, 5)
+    if (row == M.burnup and not has_type(b, i, u, b[0].fire)) or (row == M.doubleshock and not has_type(b, i, u, b[0].electric)):
+        say(b, i, T.fail_move, u, what=FX.move + row)
+        note(b, i, STILL)
+        return False
+    if row == M.shelltrap:
+        ready = False
+        if has(b, i, u, V.shelltrap):
+            ready = data(b, i, u, V.shelltrap) != 0
+        if not ready:
+            note(b, i, STILL)
+            say(b, i, T.cant, u, what=V.shelltrap, value=row)
+            return False
     if mv(b, i, C.charge) != 0 and row != M.skydrop:
         waits = True
         if has(b, i, u, charging(row)) and hp(b, i, u) > 0:
@@ -941,7 +971,8 @@ def finish_call(b: Batch, i: int, row: int, u: int):
     each_update(b, i)
     faint_messages(b, i, False, hp(b, i, u) == 0)
     each_update(b, i)
-    after_secondary(b, i, u)
+    if b[0].gen == 4:  # later only Color Change, which a status move does not trigger
+        after_secondary(b, i, u)
     if hp(b, i, u) == 0:
         faint(b, i, u, u, FX.move + row)
     if b[0].gen == 4:
@@ -994,11 +1025,14 @@ def use_move(b: Batch, i: int, first_row: int, first_user: int, first_caller: in
 @wp.func
 def after_move(b: Batch, i: int, u: int):
     """``AfterMove``: the move's own, then Choice items, White Herb and Charge"""
+    CB  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     row = mv(b, i, C.row)
     if b[0].gen == 4 and (row == M.healingwish or row == M.lunardance):
         b[0].switch_flag[u, i] = 1
     elif row == M.spitup:
         end_stockpile(b, i, u)
+    elif row == M.beakblast:
+        drop(b, i, u, V.beakblast)
     elif row == M.sparklingaria:
         cools = has(b, i, 1 - u, V.sparklingaria) and hp(b, i, u) > 0
         drop(b, i, 1 - u, V.sparklingaria)

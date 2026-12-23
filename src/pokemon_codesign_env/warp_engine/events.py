@@ -247,6 +247,7 @@ def skipped(b: Batch, i: int, effect: int, s: int) -> bool:
 @wp.func
 def boost_event(b: Batch, i: int, s: int, stat: int, stage: int) -> int:
     """The ``ModifyBoost`` event for one stage of side ``s``"""
+    EVASION  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if (b[0].kinds[EV.ModifyBoost * PREFIXES + ON] | b[0].kinds[EV.ModifyBoost * PREFIXES + ANY]) == 0:
         return stage
     h = collect(b, i, EV.ModifyBoost, s, -1)
@@ -350,7 +351,7 @@ def effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
     if b[0].gen > 4 and kind == b[0].ground and has_type(b, i, s, b[0].flying) and has_item(b, i, s, I.ironball):
         if not has(b, i, s, V.ingrain) and not has(b, i, s, V.smackdown) and not has(b, i, 0, V.gravity):
             return 0
-    return b[0].effect[kind, type_of(b, i, s, 0)] + b[0].effect[kind, type_of(b, i, s, 1)]
+    return b[0].effect[kind, type_of(b, i, s, 0)] + b[0].effect[kind, type_of(b, i, s, 1)] + b[0].effect[kind, type_of(b, i, s, 2)]
 
 
 @wp.func
@@ -363,7 +364,7 @@ def move_effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
         return effectiveness(b, i, s, kind) + effectiveness(b, i, s, b[0].flying)
     if row == M.freezedry:
         total = int(0)
-        for k in range(2):
+        for k in range(3):
             own = type_of(b, i, s, k)
             total += wp.where(own == b[0].water, 1, b[0].effect[kind, own])
         return total
@@ -684,7 +685,8 @@ def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
     immune = condition
     if condition == V.tox:
         immune = V.psn
-    if b[0].condition_immune[immune - CB, type_of(b, i, s, 0)] + b[0].condition_immune[immune - CB, type_of(b, i, s, 1)] > 0:
+    if b[0].condition_immune[immune - CB, type_of(b, i, s, 0)] + b[0].condition_immune[immune - CB, type_of(b, i, s, 1)] + (
+            b[0].condition_immune[immune - CB, type_of(b, i, s, 2)]) > 0:
         return True
     h = collect(b, i, EV.Immunity, s, -1)
     if h.n == 0:
@@ -720,4 +722,4 @@ def move_immune(b: Batch, i: int, s: int, kind: int, ignores: int) -> bool:
         return not grounded(b, i, s, seen)
     if seen:
         return False
-    return b[0].immune[kind, type_of(b, i, s, 0)] + b[0].immune[kind, type_of(b, i, s, 1)] > 0
+    return b[0].immune[kind, type_of(b, i, s, 0)] + b[0].immune[kind, type_of(b, i, s, 1)] + b[0].immune[kind, type_of(b, i, s, 2)] > 0

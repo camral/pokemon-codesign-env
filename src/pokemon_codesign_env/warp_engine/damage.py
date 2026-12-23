@@ -288,7 +288,7 @@ def hits_modern(b: Batch, i: int, u: int, t: int) -> bool:
                 accuracy = accuracy * (3 + stage) // 3
             elif stage < 0:
                 accuracy = accuracy * 3 // (3 - stage)
-    if (row == M.toxic and b[0].gen > 7 and has_type(b, i, u, b[0].poison)) or (u == t and row != M.acupressure and mv(b, i, C.category) == 2 and not hidden):
+    if (row == M.toxic and b[0].gen > 7 and has_type(b, i, u, b[0].poison)) or (mv(b, i, C.personal) != 0 and mv(b, i, C.category) == 2 and not hidden):
         return True
     factor = accuracy_event(b, i, u, t)
     if factor == 0 or sure:
@@ -626,6 +626,8 @@ def crit(b: Batch, i: int, u: int, t: int) -> bool:
     if here and has(b, i, u, V.focusenergy):
         ratio += 2
     if here and has(b, i, u, V.laserfocus):
+        if has(b, i, u, V.focusenergy):  # two handlers of the same rank: Showdown shuffles them
+            roll(b, i, 2)
         ratio = 5
     if here and has_ability(b, i, u, A.superluck):
         ratio += 1

@@ -641,6 +641,7 @@ def read_ability(v: Views, i: int, s: int, k: int, ability: int, cause: int):
 @wp.func(inline=False)
 def read_item(v: Views, i: int, s: int, k: int, item: int, other: int, cause: int) -> bool:
     """An ``-item`` line"""
+    MOVE_EFFECT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if other >= 0:
         if cause != MOVE_EFFECT + M.thief and cause != MOVE_EFFECT + M.covet:
             return False
@@ -701,6 +702,7 @@ def end_turn(v: Views, i: int, turn: int):
 @wp.func(inline=False)
 def read_other(v: Views, i: int, kind: int, s: int, k: int, what: int, other: int, value: int, hp: int, ill: int, cause: int) -> bool:
     """Every line about one Pokemon but its moves and switches"""
+    ITEM_BASE; MOVE_EFFECT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     meet(v, i, s, k)
     t = wp.max(other, 0) >> 4
     n = wp.max(other, 0) & 7
@@ -939,6 +941,7 @@ def offer(v: Views, i: int, k: int, row: int) -> int:
 @wp.func(inline=False)
 def request(v: Views, b: Batch, i: int):
     """``parse_request``: the player's own team, exactly, and what it may do"""
+    OTHER  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     me = v[0].me
     now = active(b, i, me)
     if v[0].active[me, i] != now:  # a switch that was lost with the rest of its update

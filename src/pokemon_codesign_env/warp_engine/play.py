@@ -234,6 +234,7 @@ def worst(v: Views, r: Rules, i: int, s: int, k: int, t: int, n: int) -> wp.floa
 @wp.func(inline=False)
 def matchup(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> wp.float64:
     """``_estimate_matchup`` of an own Pokemon against one of the opponent"""
+    SPEED_WEIGHT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     me = v[0].me
     foe = 1 - me
     score = worst(v, r, i, me, k, foe, n) - worst(v, r, i, foe, n, me, k)
@@ -443,6 +444,7 @@ def _act(agent: Views, opponent: Views, b: Batch, r: Rules, policy: int, seeds: 
 @wp.func(inline=False)
 def state_value(v: Views, b: Batch, i: int) -> wp.float64:
     """The value whose change ``_state_reward`` pays"""
+    VICTORY_VALUE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     me = v[0].me
     value = wp.float64(0.0)
     for s in range(2):

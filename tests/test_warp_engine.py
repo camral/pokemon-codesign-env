@@ -115,7 +115,7 @@ def play_in_showdown(records: list[dict]) -> list[dict]:
 
 SHAPES = dict(hp=(2, 6), max_hp=(2, 6), status=(2, 6), status_time=(2, 6), item=(2, 6), pp=(2, 6, 4), order=(2, 6), boosts=(2, 7), request=(2,),
               on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)),
-              data=(2, len(CONDITIONS)), ability=(2,), forme=(2,), types=(2, 2), stat=(2, 5), speed=(2,), slot_move=(2,
+              data=(2, len(CONDITIONS)), ability=(2,), forme=(2,), types=(2, 2), extra_type=(2,), stat=(2, 5), speed=(2,), slot_move=(2,
                       4), last_move=(2,), last_item=(2,), legal=(2, 10))
 KEPT = {"confusion", "stall", "substitute", "stockpile", "furycutter", "rollout", "iceball", "metronome", "bide", "spikes", "toxicspikes", "encore",
         "disable", "choicelock", "twoturnmove", "lockedmove"}
@@ -147,7 +147,8 @@ def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
             out["pp"][s, slot, :len(mon["pp"])] = mon["pp"]
         put(s, side["conditions"])
         out["ability"][s], out["forme"][s], out["speed"][s] = ABILITY_IDS[side["ability"]], tables.species_id[side["species"]], side["speed"]
-        out["types"][s] = [*(tables.type_id.get(kind, tables.no_type) for kind in side["types"]), tables.no_type][:2]
+        out["types"][s] = [*(tables.type_id.get(kind, tables.no_type + (kind == "???")) for kind in side["types"]), tables.no_type][:2]
+        out["extra_type"][s] = 1 + tables.type_id[side["added"]] if side["added"] else 0
         out["stat"][s] = side["stats"]
         out["slot_move"][s, :len(side["moves"])] = [MOVE_IDS[name] for name in side["moves"]]
         out["last_move"][s] = {"": -1, "recharge": -2}.get(side["lastMove"], MOVE_IDS.get(side["lastMove"], 0))
@@ -220,7 +221,7 @@ def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
             pairs = [(got, expected)]
             if name in ("order", "max_hp"):  # empty places have no meaning
                 pairs = [(got[s][:len(side["mons"])], expected[s][:len(side["mons"])]) for s, side in enumerate(state["sides"])]
-            elif name in ("ability", "forme", "types", "stat", "speed", "last_move", "boosts"):  # nor has the place of a fainted Pokemon
+            elif name in ("ability", "forme", "types", "extra_type", "stat", "speed", "last_move", "boosts"):  # nor has the place of a fainted Pokemon
                 pairs = [(got[s], expected[s]) for s in range(2) if in_play[lane, s]]
             if not all(np.array_equal(x, y) for x, y in pairs):
                 where = [f"{index if name not in ('on', 'turns', 'data') else [index[0], CONDITIONS[index[1]]]}: warp {x[tuple(index)] if x.ndim else x} showdown {y[tuple(index)] if y.ndim else y}" for x, y in pairs
@@ -471,6 +472,18 @@ POOLS = {
     "newer charges": dict(ability="moldbreaker noguard levitate runaway static", item="powerherb leftovers lifeorb ejectbutton",
                           move="freezeshock iceburn geomancy phantomforce meteorbeam electroshot solarblade skydrop fly bounce dig solarbeam raindance sunnyday "
                                "gravity gust twister earthquake thunder protect substitute roar uturn metronome swift sandstorm smackdown telekinesis encore"),
+    "newer items and healing": dict(ability="moldbreaker unburden stickyhold klutz liquidooze runaway gluttony", item="oranberry sitrusberry lumberry leftovers bigroot "
+                                    "liechiberry salacberry choiceband lifeorb",
+                                    move="healpulse floralhealing junglehealing lunarblessing purify shoreup strengthsap bestow corrosivegas incinerate poltergeist "
+                                         "stuffcheeks teatime belch takeheart toxic thunderwave willowisp sandstorm grassyterrain healblock substitute closecombat "
+                                         "surf bugbite fling recycle trick swordsdance growl"),
+    "newer types and abilities": dict(ability="moldbreaker levitate intimidate truant plus minus trace simple static insomnia", item="leftovers ironball lifeorb",
+                                      move="soak magicpowder forestscurse trickortreat reflecttype burnup doubleshock guardsplit powersplit speedswap simplebeam "
+                                           "entrainment doodle coreenforcer topsyturvy venomdrench toxic swordsdance roost conversion camouflage skillswap thunderbolt "
+                                           "flamethrower earthquake shadowball vinewhip rototiller flowershield gearup magneticflux substitute transform uturn synchronoise"),
+    "newer turns": dict(ability="moldbreaker runaway static sturdy noguard", item="leftovers quickclaw laggingtail sitrusberry custapberry focussash",
+                        move="instruct shedtail partingshot chillyreception beakblast shelltrap revivalblessing explosion memento tackle closecombat earthquake surf "
+                             "quickattack counter mirrorcoat pursuit uturn batonpass substitute protect encore spore spikes gigaimpact hail swordsdance relicsong"),
     "newer effects": dict(move="alluringvoice burningjealousy direclaw anchorshot spiritshackle eeriespell clearsmog fellstinger steelbeam mindblown "
                                "firstimpression clangoroussoul filletaway upperhand thunderclap axekick supercellslam bloodmoon gigatonhammer psychicnoise "
                                "recover swordsdance quickattack protect uturn dragondarts populationbomb"),
@@ -507,6 +520,10 @@ NEWER = dict(species="", ability="", item="terrainextender heavydutyboots", move
     autotomize banefulbunker burningbulwark dragoncheer electrify electroshot freezeshock geomancy glaiverush iceburn jawlock kingsshield laserfocus
     meteorbeam noretreat obstruct octolock phantomforce powder saltcure silktrap skydrop smackdown solarblade spikyshield syrupbomb tarshot telekinesis
     thousandwaves throatchop
+    beakblast belch bestow burnup chillyreception coreenforcer corrosivegas doodle doubleshock entrainment floralhealing flowershield forestscurse gearup
+    guardsplit healpulse incinerate instruct junglehealing lunarblessing magicpowder magneticflux partingshot poltergeist powersplit purify reflecttype
+    relicsong revivalblessing rototiller shedtail shelltrap shoreup simplebeam soak speedswap strengthsap stuffcheeks takeheart teatime topsyturvy
+    trickortreat venomdrench
 """)
 
 

@@ -11,7 +11,8 @@ from .state import *  # noqa: F403
 from .tables import EV, FALSE_SWIPE_ROW
 
 # Showdown's action orders, which also name the action
-INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, RUN_SWITCH, SWITCH_OUT, CHARGE_MOVE, USE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 101, 103, 107, 200, 201, 300
+INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, CHARGE_MOVE, USE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 107, 200, 201, 300
+FIRST_MOVE = 2  # a move that Instruct or Shell Trap has put before everything else
 SMASHED = wp.vec4i(DEF, SPD, ATK, SPA)
 Action = wp.types.vector(length=6, dtype=int)  # kind, priority in tenths, speed, side, slot, argument
 
@@ -40,7 +41,8 @@ def will_move(b: Batch, i: int, s: int) -> int:
     if b[0].fainted[s, slot, i] != 0:
         return -1
     for k in range(b[0].queue_length[i]):
-        if b[0].queue[0, k, i] == USE_MOVE and b[0].queue[3, k, i] == s and b[0].queue[4, k, i] == slot:
+        kind = b[0].queue[0, k, i]
+        if (kind == USE_MOVE or kind == FIRST_MOVE) and b[0].queue[3, k, i] == s and b[0].queue[4, k, i] == slot:
             return k
     return -1
 
@@ -49,7 +51,7 @@ def will_move(b: Batch, i: int, s: int) -> int:
 def will_act(b: Batch, i: int) -> bool:
     for k in range(b[0].queue_length[i]):
         kind = b[0].queue[0, k, i]
-        if kind == USE_MOVE or kind == SWITCH_OUT or kind == INSTASWITCH:
+        if kind == USE_MOVE or kind == FIRST_MOVE or kind == SWITCH_OUT or kind == INSTASWITCH:
             return True
     return False
 
@@ -59,6 +61,14 @@ def remove_action(b: Batch, i: int, place: int):
     for k in range(place + 1, b[0].queue_length[i]):
         place_action(b, i, k - 1, queued(b, i, k))
     b[0].queue_length[i] = b[0].queue_length[i] - 1
+
+
+@wp.func
+def put_first(b: Batch, i: int, a: Action):
+    for k in range(b[0].queue_length[i], 0, -1):
+        place_action(b, i, k, queued(b, i, k - 1))
+    place_action(b, i, 0, a)
+    b[0].queue_length[i] = b[0].queue_length[i] + 1
 
 
 # Weather
@@ -360,7 +370,7 @@ def try_heal(b: Batch, i: int, s: int, source: int, effect: int, amount: int) ->
     h = sort(b, i, h)
     value = int(amount)
     modifier = int(4096)
-    drains = effect == FX.drain or effect == V.leechseed
+    drains = effect == FX.drain or effect == V.leechseed or effect == FX.move + M.strengthsap
     for k in range(h.n):
         handler = effect_of(h, k)
         if skipped(b, i, handler, holder_of(h, k)):
@@ -407,8 +417,9 @@ def heal_plain(b: Batch, i: int, s: int, amount: int, effect: int) -> int:
 @wp.func
 def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int) -> int:
     """The ``Damage`` event"""
+    FALSE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     h = collect(b, i, EV.Damage, s, source)
-    if effect == FX.move + M.falseswipe:
+    if effect == FX.move + M.falseswipe or effect == FX.move + M.holdback:
         h = add_row(b, i, h, FALSE_SWIPE_ROW, ON, effect, s, b[0].speed[s, i])
     if h.n == 0:
         return amount
@@ -423,7 +434,7 @@ def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int
         fatal = value >= hp(b, i, s)
         if handler == A.magicguard:
             if not by_move:
-                if b[0].gen > 4 and effect > 0 and effect < ITEM_BASE and source >= 0:
+                if b[0].gen > 6 and effect > 0 and effect < ITEM_BASE and source >= 0:
                     say(b, i, T.active, source, what=effect)
                 return FALSE
         elif handler == A.poisonheal:
@@ -525,6 +536,7 @@ def heal(b: Batch, i: int, s: int, amount: int, source: int, effect: int) -> int
 @wp.func
 def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) -> int:
     """The ``TryBoost`` event for bits of falling stats: those that stay. A move does not ``tell`` when it is a secondary's effect that is stopped."""
+    ATK  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     ability = b[0].ability[s, i]
     kept = 0
     value = 0
@@ -865,7 +877,7 @@ def restart_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effec
         b[0].turns[s, c, i] = 2
         return TRUE
     if volatile == V.furycutter:
-        b[0].data[s, c, i] = wp.min(b[0].data[s, c, i] * 2, wp.where(b[0].gen == 4, 16, 4))
+        b[0].data[s, c, i] = wp.min(b[0].data[s, c, i] * 2, wp.where(b[0].gen == 4, 16, wp.where(b[0].gen == 5, 8, 4)))
         b[0].turns[s, c, i] = 2
         return TRUE
     if volatile == V.minimize or volatile == V.defensecurl:
@@ -1206,6 +1218,22 @@ def eat_effect(b: Batch, i: int, s: int, item: int, source: int):
             boost_one(b, i, s, chosen, 2, s, item)
 
 
+@wp.func(inline=False)
+def force_eat(b: Batch, i: int, s: int, source: int) -> bool:
+    """``eatItem(true)``: without asking whether the Pokemon can"""
+    item = held(b, i, s)
+    if item == 0 or b[0].in_play[s, i] == 0:
+        return False
+    if hp(b, i, s) == 0 and item != I.jabocaberry and item != I.rowapberry:
+        return False
+    say(b, i, T.eaten, s, what=item)
+    if not ignores_item(b, i, s):
+        eat_effect(b, i, s, item, source)
+    b[0].ate_berry[s, active(b, i, s), i] = 1
+    after_use_item(b, i, s, item)
+    return True
+
+
 @wp.func
 def eat_item(b: Batch, i: int, s: int) -> bool:
     """``eatItem``"""
@@ -1216,10 +1244,7 @@ def eat_item(b: Batch, i: int, s: int) -> bool:
         return False
     if b[0].gen > 4 and b[0].item_table[item, IC.heals] != 0 and has(b, i, s, V.healblock):
         return False
-    say(b, i, T.eaten, s, what=item)
-    eat_effect(b, i, s, item, s)
-    after_use_item(b, i, s, item)
-    return True
+    return force_eat(b, i, s, s)
 
 
 # Statuses
@@ -1435,7 +1460,7 @@ def anticipates(b: Batch, i: int, s: int) -> bool:
             kind = b[0].move[row, C.type] + 0
             if row == M.hiddenpower and b[0].gen > 4:
                 kind = b[0].hidden_type_now[foe, i]
-            immune = b[0].immune[kind, type_of(b, i, s, 0)] + b[0].immune[kind, type_of(b, i, s, 1)] > 0
+            immune = b[0].immune[kind, type_of(b, i, s, 0)] + b[0].immune[kind, type_of(b, i, s, 1)] + b[0].immune[kind, type_of(b, i, s, 2)] > 0
             if b[0].move[row, C.category] != 2 and (b[0].move[row, C.ohko] != 0 or (effectiveness(b, i, s, kind) > 0 and not immune)):
                 return True
     return False
@@ -1444,6 +1469,7 @@ def anticipates(b: Batch, i: int, s: int) -> bool:
 @wp.func(inline=False)
 def begin_ability(b: Batch, i: int, s: int):
     """The ability's ``Start``, without Trace"""
+    ATK; DEF; SPA; SPD  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if ignores_ability(b, i, s):
         return
     ability = b[0].ability[s, i]
@@ -1620,6 +1646,7 @@ def update_item(b: Batch, i: int, s: int, item: int):
 @wp.func
 def update(b: Batch, i: int, s: int):
     """The ``Update`` event for one Pokemon"""
+    CB  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     h = Handlers()
     h = add_pokemon(b, i, h, EV.Update * PREFIXES + ON, s)
     if h.n == 0:
@@ -1643,7 +1670,7 @@ def update(b: Batch, i: int, s: int):
                 say(b, i, T.lost, s, what=item, cause=FX.move + M.fling)
                 after_use_item(b, i, s, item)
                 drop(b, i, s, V.fling)
-        elif effect >= ITEM_BASE:
+        elif effect >= ITEM_BASE and effect < CB:
             update_item(b, i, s, effect)
         elif effect == A.trace:
             trace(b, i, s)
@@ -1678,3 +1705,38 @@ def each_update(b: Batch, i: int):
         s = next_active(first, k)
         if s >= 0:
             update(b, i, s)
+
+
+# The place of a move in the turn
+
+
+@wp.func
+def move_priority(b: Batch, i: int, s: int, row: int) -> int:
+    """The ``ModifyPriority`` event, in tenths"""
+    if row < 0:
+        return 0
+    priority = b[0].move[row, C.priority] + 0
+    if row == M.grassyglide and b[0].terrain[i] == V.grassyterrain:
+        if grounded(b, i, s, False):
+            priority += 1
+    return 10 * priority
+
+
+@wp.func
+def head_start(b: Batch, i: int, s: int, row: int) -> int:
+    """The ``FractionalPriority`` event from Gen 5, in tenths"""
+    item = held(b, i, s)
+    idle = ignores_item(b, i, s)
+    value = 0
+    if has_ability(b, i, s, A.stall) or ((item == I.laggingtail or item == I.fullincense) and not idle):
+        value = -1
+    if item == I.quickclaw and not idle:
+        if roll(b, i, 5) == 0:
+            say(b, i, T.active, s, what=item)
+            value = 1
+    elif item == I.custapberry and not idle:
+        if hungry(b, i, s):
+            if eat_item(b, i, s):
+                say(b, i, T.consumed, s, what=item)
+                value = 1
+    return value

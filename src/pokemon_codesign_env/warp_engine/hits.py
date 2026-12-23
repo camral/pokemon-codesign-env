@@ -1,0 +1,1397 @@
+"""What a move does to what it hits: the move's own code (``onTry``, ``onTryHit``, ``onHit`` ...), effects, secondaries and the handlers that answer
+a hit.
+
+A move that uses another move cannot call it from here, because Warp has no recursion: it writes the call to ``b.call`` and returns CALL,
+which ``moves.use_move`` picks up.
+"""
+
+import warp as wp
+
+from .damage import *  # noqa: F403
+from .effects import *  # noqa: F403
+from .events import *  # noqa: F403
+from .state import *  # noqa: F403
+from .tables import EFFECT_SIZE, EV, MAX_SECONDARIES, PREFIXES
+
+CALL = -6
+FROM_HIT, FROM_FAILURE = 1, 2  # how the calling move goes on: its onHit worked, or it was stopped
+ALWAYS = 1000  # the chance of a secondary without one
+_STAGES, _SELF = COLUMN["main_boost_atk"], COLUMN["main_self_atk"]
+
+
+@wp.func
+def call_move(b: Batch, i: int, row: int, s: int, caller: int, tail: int) -> int:
+    b[0].call[0, i] = row
+    b[0].call[1, i] = s
+    b[0].call[2, i] = caller
+    b[0].call[3, i] = tail
+    return CALL
+
+
+@wp.func
+def known(b: Batch, i: int, s: int, row: int) -> bool:
+    """``hasMove``"""
+    return find_move(b, i, s, row) >= 0
+
+
+@wp.func
+def move_effect(b: Batch, i: int) -> int:
+    return FX.move + mv(b, i, C.row)
+
+
+# Sides and field
+
+
+@wp.func
+def add_side(b: Batch, i: int, s: int, condition: int, source: int) -> int:
+    """``addSideCondition``"""
+    c = condition - CB
+    if b[0].on[s, c, i] != 0:
+        most = 0
+        if condition == V.spikes:
+            most = 3
+        elif condition == V.toxicspikes:
+            most = 2
+        if b[0].data[s, c, i] >= most:
+            return FALSE
+        b[0].data[s, c, i] = b[0].data[s, c, i] + 1
+        return TRUE
+    turns = b[0].duration[c]
+    if (condition == V.reflect or condition == V.lightscreen) and has_item(b, i, source, I.lightclay):
+        turns = 8
+    put(b, i, s, condition, turns)
+    b[0].data[s, c, i] = 1
+    return TRUE
+
+
+@wp.func
+def add_slot(b: Batch, i: int, s: int, condition: int, source: int) -> int:
+    """``addSlotCondition``"""
+    if b[0].on[s, condition - CB, i] != 0:
+        return FALSE
+    put(b, i, s, condition, b[0].duration[condition - CB])
+    b[0].by[s, condition - CB, i] = active(b, i, source)
+    return TRUE
+
+
+@wp.func
+def cancel_move(b: Batch, i: int, s: int) -> bool:
+    """``cancelMove``"""
+    k = will_move(b, i, s)
+    if k < 0:
+        return False
+    remove_action(b, i, k)
+    return True
+
+
+@wp.func
+def start_field(b: Batch, i: int, condition: int) -> int:
+    """``addPseudoWeather``: Trick Room ends itself, Gravity brings everyone down"""
+    if has(b, i, 0, condition):
+        if condition == V.gravity:
+            return FALSE
+        drop(b, i, 0, V.trickroom)
+        return TRUE
+    put(b, i, 0, condition, 5)
+    if condition == V.gravity:
+        for s in range(2):
+            if fainted(b, i, s):
+                continue
+            if hp(b, i, s) > 0 and (has(b, i, s, V.bounce) or has(b, i, s, V.fly)):
+                drop(b, i, s, V.bounce)
+                drop(b, i, s, V.fly)
+                cancel_move(b, i, s)
+                stop_charging(b, i, s)
+            drop(b, i, s, V.magnetrise)
+    return TRUE
+
+
+@wp.func
+def spin(b: Batch, i: int, s: int):
+    """Rapid Spin frees its user."""
+    if hp(b, i, s) > 0:
+        drop(b, i, s, V.leechseed)
+        drop(b, i, s, V.partiallytrapped)
+    drop(b, i, s, V.spikes)
+    drop(b, i, s, V.toxicspikes)
+    drop(b, i, s, V.stealthrock)
+
+
+# Protect and Fling
+
+
+@wp.func
+def stall(b: Batch, i: int, s: int) -> int:
+    """Protect, Detect and Endure before they work: someone must still act, and the ``StallMove`` event"""
+    if not will_act(b, i):
+        return FALSE
+    if has(b, i, s, V.stall):
+        if roll(b, i, data(b, i, s, V.stall)) != 0:
+            return FALSE
+    return TRUE
+
+
+@wp.func
+def add_secondary(b: Batch, i: int, chance: int, new_status: int, volatile: int):
+    k = mv(b, i, C.secondaries)
+    if k >= MAX_SECONDARIES:
+        b[0].problem[i] = 2
+        return
+    set_mv(b, i, C.chance_0 + k, chance)
+    set_mv(b, i, C.sec0_status + k * EFFECT_SIZE, new_status)
+    set_mv(b, i, C.sec0_volatile + k * EFFECT_SIZE, volatile)
+    set_mv(b, i, C.secondaries, k + 1)
+
+
+@wp.func
+def prepare_fling(b: Batch, i: int, u: int) -> int:
+    item = held(b, i, u)
+    if has(b, i, u, V.embargo) or item == 0:
+        return FALSE
+    if not own_take(b, i, item) or b[0].item_table[item, IC.fling_power] == 0:
+        return FALSE
+    set_mv(b, i, C.power, b[0].item_table[item, IC.fling_power])
+    if b[0].item_table[item, IC.berry] != 0 or item == I.mentalherb or item == I.whiteherb:
+        set_mv(b, i, C.item, item)
+    elif b[0].item_table[item, IC.fling_status] != 0 or b[0].item_table[item, IC.fling_volatile] != 0:
+        add_secondary(b, i, ALWAYS, b[0].item_table[item, IC.fling_status], b[0].item_table[item, IC.fling_volatile])
+    add_volatile(b, i, u, V.fling, u, FX.move + M.fling)
+    return TRUE
+
+
+@wp.func
+def prepare(b: Batch, i: int, u: int) -> int:
+    """The move's ``onPrepareHit``"""
+    row = mv(b, i, C.row)
+    if row == M.protect or row == M.detect or row == M.endure:
+        return stall(b, i, u)
+    if row == M.fling:
+        return prepare_fling(b, i, u)
+    if row == M.destinybond:
+        if hp(b, i, u) > 0:
+            drop(b, i, u, V.destinybond)
+    elif row == M.naturalgift:
+        item = held(b, i, u)
+        if ignores_item(b, i, u) or b[0].item_table[item, IC.gift_power] == 0:
+            return FALSE
+        set_mv(b, i, C.power, b[0].item_table[item, IC.gift_power])
+        after_use_item(b, i, u, item)
+    return TRUE
+
+
+@wp.func(inline=False)
+def snatched(b: Batch, i: int, u: int, t: int) -> int:
+    """The ``PrepareHit`` event: Snatch steals the move"""
+    if not has(b, i, 0, V.snatch) and not has(b, i, 1, V.snatch):
+        return TRUE
+    h = collect(b, i, EV.PrepareHit, u, t)
+    if h.n == 0:
+        return TRUE
+    h = sort(b, i, h)
+    if mv(b, i, C.snatch) == 0:
+        return TRUE
+    s = h.holder[0]
+    drop(b, i, s, V.snatch)
+    if s != u and has_ability(b, i, u, A.pressure):
+        deduct_pp(b, i, s, M.snatch, 1)
+    return call_move(b, i, mv(b, i, C.row), s, -2, FROM_FAILURE)
+
+
+# The move's own checks
+
+
+@wp.func
+def future_sight(b: Batch, i: int, u: int, t: int) -> int:
+    """Future Sight and Doom Desire work out their damage now and land it two turns later."""
+    if has(b, i, t, V.futuremove):
+        return FALSE
+    kind = mv(b, i, C.type) + 0
+    set_mv(b, i, C.type, b[0].no_type)
+    amount = get_damage(b, i, u, t, False)
+    set_mv(b, i, C.type, kind)
+    put(b, i, t, V.futuremove, 3)
+    b[0].data[t, V.futuremove - CB, i] = amount
+    b[0].extra[t, V.futuremove - CB, i] = mv(b, i, C.row)
+    b[0].by[t, V.futuremove - CB, i] = active(b, i, u)
+    return NULL
+
+
+@wp.func
+def last_resort(b: Batch, i: int, u: int) -> int:
+    count = int(0)
+    ready = bool(True)
+    for k in range(MOVES):
+        row = b[0].slot_move[u, k, i]
+        if row >= 0:
+            count += 1
+            ready = ready and (row == M.lastresort or b[0].slot_used[u, k, i] != 0)
+    return wp.where(ready and count > 1 and known(b, i, u, M.lastresort), TRUE, FALSE)
+
+
+@wp.func
+def attempt(b: Batch, i: int, u: int, t: int) -> int:
+    """The move's ``onTry``"""
+    row = mv(b, i, C.row)
+    if row == M.futuresight or row == M.doomdesire:
+        return future_sight(b, i, u, t)
+    if row == M.endeavor:
+        return wp.where(hp(b, i, u) >= hp(b, i, t), NULL, TRUE)
+    if row == M.fakeout:
+        return wp.where(b[0].move_actions[u, i] > 1, FALSE, TRUE)
+    if row == M.feint:
+        return wp.where(has(b, i, t, V.protect), TRUE, NULL)
+    if row == M.focuspunch:
+        return wp.where(has(b, i, u, V.focuspunch) and data(b, i, u, V.focuspunch) != 0, NULL, TRUE)
+    if row == M.followme or row == M.teleport:
+        return FALSE
+    if row == M.lastresort:
+        return last_resort(b, i, u)
+    if row == M.magnetrise:
+        if has(b, i, u, V.ingrain):
+            return FALSE
+        return wp.where(has(b, i, 0, V.gravity), NULL, TRUE)
+    if row == M.splash:
+        return wp.where(has(b, i, 0, V.gravity), NULL, TRUE)
+    if row == M.metalburst:
+        slot = last_damager(b, i, u)
+        if slot < 0:
+            return FALSE
+        return wp.where(b[0].damaged_this_turn[u, slot, i] != 0, TRUE, FALSE)
+    if row == M.sleeptalk or row == M.snore:
+        return wp.where(status(b, i, u) == SLP, TRUE, FALSE)
+    if row == M.suckerpunch:
+        k = will_move(b, i, t)
+        if k < 0 or has(b, i, t, V.mustrecharge):
+            return NULL
+        other = b[0].queue[5, k, i]
+        if other < 0:
+            return NULL
+        return wp.where(b[0].move[other, C.category] == 2, NULL, TRUE)
+    if row == M.swallow or row == M.spitup:
+        return wp.where(has(b, i, u, V.stockpile), TRUE, FALSE)
+    if row == M.stockpile:
+        return wp.where(has(b, i, u, V.stockpile) and data(b, i, u, V.stockpile) >= 3, FALSE, TRUE)
+    if row == M.rest:
+        if status(b, i, u) == SLP:
+            return FALSE
+        if hp(b, i, u) == max_hp(b, i, u) or has_ability(b, i, u, A.insomnia) or has_ability(b, i, u, A.vitalspirit):
+            return NULL
+    if row == M.counter or row == M.mirrorcoat:
+        volatile = wp.where(row == M.counter, V.counter, V.mirrorcoat)
+        return wp.where(has(b, i, u, volatile) and data(b, i, u, volatile) >= 0, TRUE, FALSE)
+    return TRUE
+
+
+@wp.func
+def works_on(b: Batch, i: int, u: int, t: int) -> bool:
+    """The move's ``onTryImmunity``"""
+    row = mv(b, i, C.row)
+    if row == M.attract or row == M.captivate:
+        return opposite(b, i, u, t)
+    if row == M.dreameater:
+        return status(b, i, t) == SLP and not has(b, i, t, V.substitute)
+    if row == M.endeavor:
+        return hp(b, i, u) < hp(b, i, t)
+    if row == M.leechseed:
+        return not has_type(b, i, t, b[0].grass)
+    if row == M.trick or row == M.switcheroo:
+        return not has_ability(b, i, t, A.stickyhold)
+    if row == M.worryseed:
+        return b[0].ability[t, i] != A.truant and b[0].ability[t, i] != A.insomnia
+    return True
+
+
+@wp.func
+def me_first(b: Batch, i: int, u: int, t: int) -> int:
+    k = will_move(b, i, t)
+    if k < 0 or has(b, i, t, V.mustrecharge):
+        return FALSE
+    row = b[0].queue[5, k, i]
+    if row < 0:
+        return FALSE
+    if b[0].move[row, C.category] == 2 or b[0].move[row, C.failmefirst] != 0:
+        return FALSE
+    add_volatile(b, i, u, V.mefirst, u, FX.move + M.mefirst)
+    return call_move(b, i, row, u, M.mefirst, FROM_FAILURE)
+
+
+@wp.func
+def try_hit_code(b: Batch, i: int, u: int, t: int) -> int:
+    """The move's ``onTryHit``: TRUE to go on, anything else fails"""
+    row = mv(b, i, C.row)
+    if row == M.curse:
+        if mv(b, i, C.main_volatile) != 0 and has(b, i, t, V.curse):
+            return FALSE
+    elif row == M.disable:
+        if b[0].last_move[t, i] < 0 or b[0].last_move[t, i] == M.struggle:
+            return FALSE
+    elif row == M.embargo:
+        if b[0].ability[t, i] == A.multitype or held(b, i, t) == I.griseousorb:
+            return FALSE
+    elif row == M.foresight or row == M.odorsleuth:
+        if has(b, i, t, V.miracleeye):
+            return FALSE
+    elif row == M.miracleeye:
+        if has(b, i, t, V.foresight):
+            return FALSE
+    elif row == M.gastroacid or row == M.worryseed:
+        if b[0].ability_table[b[0].ability[t, i], AC.cantsuppress] != 0:
+            return FALSE
+    elif row == M.healingwish or row == M.lunardance:
+        if bench_left(b, i, u) == 0:
+            return FALSE
+    elif row == M.imprison:
+        shared = bool(False)
+        for k in range(MOVES):
+            if b[0].slot_move[u, k, i] >= 0:
+                shared = shared or known(b, i, 1 - u, b[0].slot_move[u, k, i])
+        if not shared or hp(b, i, 1 - u) == 0:
+            return FALSE
+    elif row == M.lockon or row == M.mindreader:
+        if has(b, i, u, V.lockon):
+            return FALSE
+    elif row == M.mefirst:
+        return me_first(b, i, u, t)
+    elif row == M.psychoshift:
+        if status(b, i, u) == 0:
+            return FALSE
+        set_mv(b, i, C.main_status, status(b, i, u))
+    elif row == M.roleplay:
+        theirs = b[0].ability[t, i]
+        own = b[0].ability[u, i]
+        if theirs == own or b[0].ability_table[theirs, AC.failroleplay] != 0 or b[0].ability_table[own, AC.cantsuppress] != 0:
+            return FALSE
+    elif row == M.sleeptalk:
+        if has(b, i, u, V.choicelock) or has(b, i, u, V.encore):
+            return FALSE
+    elif row == M.substitute:
+        if has(b, i, u, V.substitute) or 4 * hp(b, i, u) <= max_hp(b, i, u) or max_hp(b, i, u) == 1:
+            return FALSE
+    elif row == M.uproar:
+        for s in range(2):
+            if status(b, i, s) == SLP:
+                cure_status(b, i, s)
+    elif row == M.yawn:
+        if status(b, i, t) != 0:
+            return FALSE
+        if condition_immune(b, i, t, V.slp):
+            return FALSE
+    elif row == M.brickbreak:
+        drop(b, i, t, V.reflect)
+        drop(b, i, t, V.lightscreen)
+    return TRUE
+
+
+@wp.func(inline=False)
+def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
+    """The ``TryHit`` event for target ``t``: TRUE, NULL if something stops the move, or CALL for Magic Coat"""
+    h = Handlers()
+    h = add_pokemon(b, i, h, EV.TryHit * PREFIXES + ON, t)
+    if h.n == 0:
+        return TRUE
+    if h.n > 1:
+        h = sort_stable(h, False)
+    row = mv(b, i, C.row)
+    kind = mv(b, i, C.type)
+    for k in range(h.n):
+        effect = h.effect[k]
+        if skipped(b, i, effect, t):
+            continue
+        if effect == V.protect:
+            if mv(b, i, C.protect) != 0:
+                if b[0].absent[i] == 0 and has(b, i, u, V.lockedmove):
+                    if b[0].extra[u, V.lockedmove - CB, i] >= 2:
+                        b[0].turns[u, V.lockedmove - CB, i] = 2
+                return NULL
+        elif effect == V.magiccoat:
+            if t != u and mv(b, i, C.bounced) == 0 and mv(b, i, C.reflectable) != 0:
+                drop(b, i, t, V.magiccoat)
+                return call_move(b, i, row, t, -3, FROM_FAILURE)
+        elif effect == A.sturdy:
+            if mv(b, i, C.ohko) != 0:
+                return NULL
+        elif effect == A.oblivious:
+            if row == M.captivate:
+                return NULL
+        elif effect == A.soundproof:
+            if mv(b, i, C.sound) != 0:
+                return NULL
+        elif t != u:
+            if effect == A.flashfire:
+                if kind == b[0].fire and status(b, i, t) != FRZ:
+                    add_volatile(b, i, t, V.flashfire, t, A.flashfire)
+                    return NULL
+            elif effect == A.wonderguard:
+                if row != M.firefang and mv(b, i, C.category) != 2 and kind != b[0].no_type:
+                    if effectiveness(b, i, t, kind) <= 0 or move_immune(b, i, t, kind, mv(b, i, C.ignores_immunity)):
+                        return NULL
+            elif effect == I.focussash:
+                if hp(b, i, t) == max_hp(b, i, t):
+                    add_volatile(b, i, t, V.focussash, t, I.focussash)
+            elif effect == A.motordrive:
+                if kind == b[0].electric:
+                    boost_one(b, i, t, SPE, 1, t)
+                    return NULL
+            elif (effect == A.voltabsorb and kind == b[0].electric) or ((effect == A.waterabsorb or effect == A.dryskin) and kind == b[0].water):
+                heal_plain(b, i, t, max_hp(b, i, t) // 4, effect)
+                return NULL
+    return TRUE
+
+
+# The move's onHit
+
+
+@wp.func
+def raise_random(b: Batch, i: int, s: int) -> int:
+    """Acupressure"""
+    count = int(0)
+    for stat in range(7):
+        count += int(b[0].boosts[s, stat, i] < 6)
+    if has(b, i, s, V.substitute) or count == 0:
+        return FALSE
+    pick = int(roll(b, i, count))
+    chosen = int(0)
+    for stat in range(7):
+        if b[0].boosts[s, stat, i] < 6:
+            if pick == 0:
+                chosen = stat
+            pick -= 1
+    boost_one(b, i, s, chosen, 2, s)
+    return UNDEF
+
+
+@wp.func
+def usable_here(b: Batch, i: int, s: int, row: int) -> bool:
+    """Whether Gravity and Heal Block let Assist, Copycat and Metronome pick a move"""
+    return not ((has(b, i, 0, V.gravity) and b[0].move[row, C.gravity] != 0) or (has(b, i, s, V.healblock) and b[0].move[row, C.heal] != 0))
+
+
+@wp.func
+def assist(b: Batch, i: int, s: int) -> int:
+    chosen = int(-1)
+    count = int(0)
+    for turn in range(2):  # count, then pick
+        pick = int(-1)
+        if turn == 1 and count > 0:
+            pick = roll(b, i, count)
+        for position in range(1, TEAM):
+            for k in range(MOVES):
+                if position < b[0].size[s, i]:
+                    row = b[0].moves[s, b[0].order[s, position, i], k, i]
+                    if row >= 0:
+                        if b[0].move[row, C.noassist] == 0 and usable_here(b, i, s, row):
+                            if turn == 0:
+                                count += 1
+                            else:
+                                if pick == 0:
+                                    chosen = row
+                                pick -= 1
+    if chosen < 0:
+        return FALSE
+    return call_move(b, i, chosen, s, M.assist, FROM_HIT)
+
+
+@wp.func
+def sleep_talk(b: Batch, i: int, s: int) -> int:
+    count = int(0)
+    chosen = int(-1)
+    for turn in range(2):
+        pick = int(-1)
+        if turn == 1 and count > 0:
+            pick = roll(b, i, count)
+        for k in range(MOVES):
+            row = b[0].slot_move[s, k, i]
+            if row >= 0:
+                if b[0].move[row, C.nosleeptalk] == 0 and b[0].move[row, C.charge] == 0:
+                    if turn == 0:
+                        count += 1
+                    else:
+                        if pick == 0:
+                            chosen = row
+                        pick -= 1
+    if chosen < 0:
+        return FALSE
+    return call_move(b, i, chosen, s, M.sleeptalk, FROM_HIT)
+
+
+@wp.func
+def metronome(b: Batch, i: int, s: int) -> int:
+    count = int(0)
+    total = b[0].metronome_pool.shape[0]
+    for k in range(total):
+        row = b[0].metronome_pool[k]
+        count += int(usable_here(b, i, s, row) and not known(b, i, s, row))
+    if count == 0:
+        return FALSE
+    pick = int(roll(b, i, count))
+    for k in range(total):
+        row = b[0].metronome_pool[k]
+        if usable_here(b, i, s, row) and not known(b, i, s, row):
+            if pick == 0:
+                return call_move(b, i, row, s, M.metronome, FROM_HIT)
+            pick -= 1
+    return FALSE
+
+
+@wp.func
+def mirror_move(b: Batch, i: int, s: int) -> int:
+    slot = int(-1)
+    latest = int(0)
+    for k in range(TEAM):
+        if b[0].attack_time[s, k, i] > latest:
+            latest = b[0].attack_time[s, k, i]
+            slot = k
+    foe = 1 - s
+    if slot < 0:
+        return FALSE
+    if slot != active(b, i, foe) or b[0].last_move[foe, i] < 0:
+        return FALSE
+    row = b[0].attack_move[s, slot, i]
+    if b[0].move[row, C.nomirror] != 0 or not known(b, i, foe, row):
+        return FALSE
+    return call_move(b, i, row, s, M.mirrormove, FROM_HIT)
+
+
+@wp.func
+def conversion(b: Batch, i: int, s: int) -> int:
+    count = int(0)
+    chosen = int(-1)
+    for turn in range(2):
+        pick = int(-1)
+        if turn == 1 and count > 0:
+            pick = roll(b, i, count)
+        for k in range(MOVES):
+            row = b[0].slot_move[s, k, i]
+            if row >= 0 and row != M.conversion and row != M.curse:
+                if not has_type(b, i, s, b[0].move[row, C.type]):
+                    if turn == 0:
+                        count += 1
+                    else:
+                        if pick == 0:
+                            chosen = b[0].move[row, C.type]
+                        pick -= 1
+    if chosen < 0:
+        return FALSE
+    return wp.where(set_type(b, i, s, chosen), UNDEF, FALSE)
+
+
+@wp.func
+def conversion_two(b: Batch, i: int, u: int, t: int) -> int:
+    if b[0].last_used[t, i] < 0:
+        return FALSE
+    attack = b[0].last_used_type[t, i]
+    if b[0].last_used[t, i] == M.struggle:
+        attack = b[0].normal
+    count = int(0)
+    chosen = int(-1)
+    for turn in range(2):
+        pick = int(-1)
+        if turn == 1 and count > 0:
+            pick = roll(b, i, count)
+        for kind in range(b[0].no_type):
+            if not has_type(b, i, u, kind) and (b[0].effect[attack, kind] < 0 or b[0].immune[attack, kind] != 0):
+                if turn == 0:
+                    count += 1
+                else:
+                    if pick == 0:
+                        chosen = kind
+                    pick -= 1
+    if chosen < 0:
+        return FALSE
+    return wp.where(set_type(b, i, u, chosen), UNDEF, FALSE)
+
+
+@wp.func
+def cure_team(b: Batch, i: int, s: int, bell: bool):
+    """Heal Bell and Aromatherapy"""
+    ignored = mv(b, i, C.ignore_ability) != 0
+    for position in range(b[0].size[s, i]):
+        slot = b[0].order[s, position, i]
+        deaf = b[0].base_ability[s, slot, i] == A.soundproof
+        if position == 0:
+            deaf = has_ability(b, i, s, A.soundproof)
+        if (bell and deaf and not ignored) or b[0].hp[s, slot, i] == 0:
+            continue
+        if position == 0:
+            cure_status(b, i, s)
+        else:
+            b[0].status[s, slot, i] = 0
+
+
+@wp.func(inline=False)
+def learn(b: Batch, i: int, u: int, t: int, own: int, blocked: int) -> int:
+    """Mimic and Sketch: ``own`` is the move's row, ``blocked`` the column of moves it cannot copy"""
+    row = b[0].last_move[t, i]
+    if b[0].transformed[u, i] != 0 or row < 0 or has(b, i, t, V.substitute):
+        return FALSE
+    k = find_move(b, i, u, own)
+    if b[0].move[row, blocked] != 0 or known(b, i, u, row) or k < 0:
+        return FALSE
+    b[0].slot_move[u, k, i] = row
+    b[0].slot_used[u, k, i] = 0
+    b[0].slot_disabled[u, k, i] = 0
+    b[0].slot_pp[u, k, i] = b[0].move[row, C.base_pp]
+    if own == M.mimic:
+        b[0].slot_virtual[u, k, i] = 1
+        b[0].slot_pp[u, k, i] = wp.min(b[0].move[row, C.base_pp], 5)
+    else:
+        b[0].slot_virtual[u, k, i] = 0
+        slot = active(b, i, u)
+        b[0].moves[u, slot, k, i] = row
+        b[0].pp[u, slot, k, i] = b[0].move[row, C.base_pp]
+    return UNDEF
+
+
+@wp.func
+def transform(b: Batch, i: int, u: int, t: int) -> int:
+    """``transformInto``"""
+    if fainted(b, i, t) or b[0].transformed[t, i] != 0:
+        return FALSE
+    set_forme(b, i, u, b[0].forme[t, i])
+    b[0].transformed[u, i] = 1
+    for k in range(2):
+        b[0].types[u, k, i] = b[0].types[t, k, i]
+    for k in range(5):
+        b[0].stat[u, k, i] = b[0].stat[t, k, i]
+    b[0].hidden_type_now[u, i] = b[0].hidden_type_now[t, i]
+    b[0].hidden_power_now[u, i] = b[0].hidden_power_now[t, i]
+    for k in range(MOVES):
+        row = b[0].slot_move[t, k, i] + 0
+        b[0].slot_move[u, k, i] = row
+        b[0].slot_used[u, k, i] = 0
+        b[0].slot_disabled[u, k, i] = 0
+        b[0].slot_virtual[u, k, i] = 1
+        b[0].slot_pp[u, k, i] = 0
+        if row >= 0:
+            b[0].slot_pp[u, k, i] = wp.min(b[0].move[row, C.base_pp], 5)
+    for stat in range(7):
+        b[0].boosts[u, stat, i] = b[0].boosts[t, stat, i]
+    new_ability(b, i, u, b[0].ability[t, i] + 0)
+    number = b[0].species_table[b[0].forme[u, i], 0]
+    item = held(b, i, u)
+    if number == 487:
+        shape = wp.where(item == I.griseousorb, S.giratinaorigin, S.giratina)
+        if b[0].forme[u, i] != shape:
+            set_forme(b, i, u, shape)
+    elif number == 493:
+        shape = b[0].plate_forme[b[0].item_table[item, IC.plate]]
+        if b[0].forme[u, i] != shape:
+            set_forme(b, i, u, shape)
+    return TRUE
+
+
+@wp.func
+def new_ability(b: Batch, i: int, s: int, ability: int):
+    """End the old ability and start a new one, which can be Trace"""
+    end_ability(b, i, s)
+    b[0].ability[s, i] = ability
+    b[0].ability_data[s, i] = 0
+    start_ability(b, i, s)
+
+
+@wp.func
+def swap_abilities(b: Batch, i: int, u: int, t: int) -> int:
+    """``skillSwap``"""
+    own = b[0].ability[u, i] + 0
+    theirs = b[0].ability[t, i] + 0
+    if fainted(b, i, u) or fainted(b, i, t) or own == theirs or b[0].ability_table[own, AC.failskillswap] + b[0].ability_table[theirs,
+            AC.failskillswap] != 0:
+        return FALSE
+    for s in range(2):
+        if held(b, i, s) == I.griseousorb and not ignores_item(b, i, s):
+            return FALSE
+    end_ability(b, i, u)
+    end_ability(b, i, t)
+    b[0].ability[u, i] = theirs
+    b[0].ability[t, i] = own
+    b[0].ability_data[u, i] = 0
+    b[0].ability_data[t, i] = 0
+    if hp(b, i, t) > 0:
+        start_ability(b, i, t)
+    if hp(b, i, u) > 0:
+        start_ability(b, i, u)
+    return UNDEF
+
+
+@wp.func
+def swap_items(b: Batch, i: int, u: int, t: int) -> int:
+    """Trick and Switcheroo"""
+    theirs = take_item(b, i, t, u)
+    own = take_item(b, i, u, u)
+    failed = theirs == FALSE or own == FALSE or (theirs == 0 and own == 0)
+    if mv(b, i, C.row) == M.switcheroo:
+        failed = held(b, i, t) != 0 or held(b, i, u) != 0 or (theirs <= 0 and own <= 0)
+    if failed:
+        if theirs > 0:
+            b[0].item[t, active(b, i, t), i] = theirs
+        if own > 0:
+            b[0].item[u, active(b, i, u), i] = own
+        return FALSE
+    if own > 0:
+        set_item(b, i, t, own)
+    if theirs > 0:
+        set_item(b, i, u, theirs)
+    return UNDEF
+
+
+@wp.func
+def swap_stages(b: Batch, i: int, u: int, t: int, first: int, second: int):
+    for stat in range(7):
+        if (first < 0 and second < 0) or stat == first or stat == second:
+            own = b[0].boosts[u, stat, i] + 0
+            b[0].boosts[u, stat, i] = b[0].boosts[t, stat, i]
+            b[0].boosts[t, stat, i] = own
+
+
+@wp.func
+def set_hp(b: Batch, i: int, s: int, value: int):
+    """``sethp``"""
+    if hp(b, i, s) > 0:
+        b[0].hp[s, active(b, i, s), i] = wp.clamp(value, 1, max_hp(b, i, s))
+
+
+@wp.func
+def trap(b: Batch, i: int, u: int, t: int) -> int:
+    """Block, Mean Look and Spider Web: the trap lasts while the user stays"""
+    if hp(b, i, t) == 0 or hp(b, i, u) == 0 or has(b, i, t, V.trapped):
+        return FALSE
+    put(b, i, t, V.trapped, 0)
+    put(b, i, u, V.trapper, 0)
+    return TRUE
+
+
+@wp.func
+def sunlight_heal(b: Batch, i: int, s: int):
+    sky = weather(b, i)
+    full = max_hp(b, i, s)
+    amount = full // 2
+    if sky == V.sunnyday:
+        amount = 2 * full // 3
+    elif sky != 0:
+        amount = full // 4
+    heal_plain(b, i, s, amount, move_effect(b, i))
+
+
+@wp.func
+def fling_item(b: Batch, i: int, t: int, item: int):
+    """What a flung item does to the target"""
+    if item == I.mentalherb:
+        if hp(b, i, t) > 0:
+            drop(b, i, t, V.attract)
+    elif item == I.whiteherb:
+        lift_stages(b, i, t)
+    elif not ignores_item(b, i, t):
+        eat_effect(b, i, t, item)
+
+
+@wp.func
+def status_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
+    """``onHit`` of moves that change items, types, abilities, HP or stages. UNDEF means it worked or did nothing worth telling."""
+    if row == M.trick or row == M.switcheroo:
+        return swap_items(b, i, u, t)
+    if row == M.transform:
+        return transform(b, i, u, t)
+    if row == M.skillswap:
+        return swap_abilities(b, i, u, t)
+    if row == M.roleplay:
+        if held(b, i, u) == I.griseousorb and not ignores_item(b, i, u):
+            return FALSE
+        new_ability(b, i, u, b[0].ability[t, i])
+        return UNDEF
+    if row == M.worryseed:
+        if not set_ability(b, i, t, A.insomnia):
+            return FALSE
+        if status(b, i, t) == SLP:
+            cure_status(b, i, t)
+        return UNDEF
+    if row == M.mimic:
+        return learn(b, i, u, t, M.mimic, C.failmimic)
+    if row == M.sketch:
+        return learn(b, i, u, t, M.sketch, C.nosketch)
+    if row == M.camouflage:
+        return wp.where(not has_type(b, i, u, b[0].normal) and set_type(b, i, u, b[0].normal), UNDEF, FALSE)
+    if row == M.conversion:
+        return conversion(b, i, u)
+    if row == M.conversion2:
+        return conversion_two(b, i, u, t)
+    if row == M.acupressure:
+        return raise_random(b, i, u)
+    if row == M.recycle:
+        item = b[0].last_item[u, i] + 0
+        if held(b, i, u) != 0 or item == 0:
+            return FALSE
+        b[0].last_item[u, i] = 0
+        set_item(b, i, u, item)
+    elif row == M.refresh:
+        if status(b, i, u) == 0 or status(b, i, u) == SLP or status(b, i, u) == FRZ:
+            return FALSE
+        cure_status(b, i, u)
+    elif row == M.spite:
+        if b[0].last_move[t, i] < 0:
+            return FALSE
+        if deduct_pp(b, i, t, b[0].last_move[t, i], 4) == 0:
+            return FALSE
+    elif row == M.swallow:
+        layers = data(b, i, u, V.stockpile)
+        amount = max_hp(b, i, u)
+        if layers < 3:
+            amount = modify(amount, 1024 * layers)
+        if heal_plain(b, i, u, amount, FX.move + M.swallow) <= 0:
+            end_stockpile(b, i, u)
+            return NULL
+        end_stockpile(b, i, u)
+        return TRUE
+    elif row == M.bellydrum:
+        if 2 * hp(b, i, u) <= max_hp(b, i, u) or b[0].boosts[u, ATK, i] >= 6 or max_hp(b, i, u) == 1:
+            return FALSE
+        direct_damage(b, i, u, max_hp(b, i, u) // 2)
+        boost_one(b, i, u, ATK, 12, u)
+    elif row == M.painsplit:
+        mean = wp.max((hp(b, i, t) + hp(b, i, u)) // 2, 1)
+        set_hp(b, i, t, mean)
+        set_hp(b, i, u, mean)
+    elif row == M.psychup:
+        for stat in range(7):
+            b[0].boosts[u, stat, i] = b[0].boosts[t, stat, i]
+    elif row == M.heartswap:
+        swap_stages(b, i, u, t, -1, -1)
+    elif row == M.guardswap:
+        swap_stages(b, i, u, t, DEF, SPD)
+    elif row == M.powerswap:
+        swap_stages(b, i, u, t, ATK, SPA)
+    elif row == M.rest:
+        result = set_status(b, i, u, SLP, u, FX.move + M.rest)
+        if result != TRUE:
+            return result
+        b[0].status_time[u, active(b, i, u), i] = 3
+        heal_plain(b, i, u, max_hp(b, i, u), FX.move + M.rest)
+    return UNDEF
+
+
+@wp.func
+def call_code(b: Batch, i: int, u: int, row: int) -> int:
+    """``onHit`` of moves that use another move"""
+    if row == M.assist:
+        return assist(b, i, u)
+    if row == M.metronome:
+        return metronome(b, i, u)
+    if row == M.mirrormove:
+        return mirror_move(b, i, u)
+    if row == M.naturepower:
+        return call_move(b, i, M.triattack, u, M.naturepower, FROM_HIT)
+    if row == M.sleeptalk:
+        return sleep_talk(b, i, u)
+    if row == M.copycat:
+        last = b[0].battle_last_move[i]
+        if last == -1:
+            return UNDEF
+        if last < 0:
+            return FALSE
+        if b[0].move[last, C.failcopycat] != 0 or not usable_here(b, i, u, last):
+            return FALSE
+        return call_move(b, i, last, u, M.copycat, FROM_HIT)
+    return UNDEF
+
+
+@wp.func
+def hit_code(b: Batch, i: int, u: int, t: int) -> int:
+    """The move's ``onHit``"""
+    row = mv(b, i, C.row)
+    if mv(b, i, C.item) != 0:
+        fling_item(b, i, t, mv(b, i, C.item))
+        return UNDEF
+    if row == M.smellingsalts:
+        if status(b, i, t) == PAR:
+            cure_status(b, i, t)
+    elif row == M.wakeupslap:
+        if status(b, i, t) == SLP:
+            cure_status(b, i, t)
+    elif row == M.bugbite or row == M.pluck:
+        item = held(b, i, t)
+        if hp(b, i, u) > 0 and b[0].item_table[item, IC.berry] != 0:
+            if take_item(b, i, t, u) > 0:
+                if not ignores_item(b, i, u):
+                    eat_effect(b, i, u, item)
+    if mv(b, i, C.category) != 2:
+        return UNDEF
+    if row == M.protect or row == M.detect or row == M.endure:
+        add_volatile(b, i, u, V.stall, u, FX.move + row)
+    elif row == M.substitute:
+        direct_damage(b, i, u, max_hp(b, i, u) // 4)
+    elif row == M.batonpass:
+        return wp.where(bench_left(b, i, u) == 0, NOT_FAIL, UNDEF)
+    elif row == M.curse:
+        if mv(b, i, C.skips_hit) == 0:
+            direct_damage(b, i, u, max_hp(b, i, u) // 2)
+    elif row == M.healbell or row == M.aromatherapy:
+        cure_team(b, i, u, row == M.healbell)
+    elif row == M.moonlight or row == M.morningsun or row == M.synthesis:
+        sunlight_heal(b, i, u)
+    elif row == M.defog:
+        if not has(b, i, t, V.substitute):
+            boost_one(b, i, t, EVASION, -1, u)
+        for condition in range(V.lightscreen, V.toxicspikes + 1):
+            if condition != V.luckychant and condition != V.tailwind:
+                drop(b, i, t, condition)
+    elif row == M.lockon or row == M.mindreader:
+        if hp(b, i, u) > 0:
+            put(b, i, u, V.lockon, 2)
+            b[0].by[u, V.lockon - CB, i] = active(b, i, t)
+    elif row == M.block or row == M.meanlook or row == M.spiderweb:
+        return trap(b, i, u, t)
+    else:
+        result = call_code(b, i, u, row)
+        if result != UNDEF:
+            return result
+        return status_code(b, i, u, t, row)
+    return UNDEF
+
+
+@wp.func
+def hit_field_code(b: Batch, i: int, u: int) -> int:
+    """``onHitField``: Haze and Perish Song"""
+    row = mv(b, i, C.row)
+    if row == M.haze:
+        for s in range(2):
+            if not fainted(b, i, s):
+                for stat in range(7):
+                    b[0].boosts[s, stat, i] = 0
+                if hp(b, i, s) > 0:
+                    drop(b, i, s, V.focusenergy)
+    elif row == M.perishsong:
+        worked = bool(False)
+        for s in range(2):
+            if fainted(b, i, s):
+                continue
+            if out_of_reach(b, i, u, s):
+                worked = True
+            elif try_hit_event(b, i, u, s) != TRUE:
+                worked = True
+            elif not has(b, i, s, V.perishsong):
+                add_volatile(b, i, s, V.perishsong, u, FX.move + M.perishsong)
+                worked = True
+        if not worked:
+            return FALSE
+    return UNDEF
+
+
+# What answers a hit
+
+
+@wp.func
+def hit_event(b: Batch, i: int, u: int, t: int):
+    """The ``Hit`` event"""
+    h = Handlers()
+    h = add_pokemon(b, i, h, EV.Hit * PREFIXES + ON, t)
+    if h.n == 0:
+        return
+    if h.n > 1:
+        h = sort(b, i, h)
+    harmful = mv(b, i, C.category) != 2
+    for k in range(h.n):
+        effect = h.effect[k]
+        if skipped(b, i, effect, t):
+            continue
+        if effect == A.angerpoint:
+            if hp(b, i, t) > 0 and mv(b, i, C.crit) != 0:
+                boost_one(b, i, t, ATK, 12, t)
+        elif effect == I.stickybarb:
+            if b[0].absent[i] == 0 and u != t and mv(b, i, C.contact) != 0:
+                if held(b, i, u) == 0:
+                    if take_item(b, i, t, t) > 0:
+                        set_item(b, i, u, I.stickybarb)
+        elif effect == I.enigmaberry:
+            if mv(b, i, C.type_mod) > 0:
+                if eat_item(b, i, t):
+                    heal_plain(b, i, t, max_hp(b, i, t) // 4, I.enigmaberry)
+        elif effect == V.focuspunch:
+            if harmful:
+                set_data(b, i, t, V.focuspunch, 1)
+        elif effect == V.rage:
+            if harmful and u != t:
+                boost_one(b, i, t, ATK, 1, t)
+
+
+@wp.func(inline=False)
+def recoil_berry(b: Batch, i: int, u: int, t: int, effect: int):
+    """Jaboca and Rowap Berry"""
+    if b[0].absent[i] != 0:  # eaten, but an attacker that has left takes no damage
+        if b[0].base_ability[u, b[0].absent[i] - 1, i] != A.magicguard:
+            eat_item(b, i, t)
+        return
+    if has_ability(b, i, u, A.magicguard):
+        return
+    if eat_item(b, i, t):
+        damage(b, i, u, max_hp(b, i, u) // 8, t, effect, True)
+
+
+@wp.func
+def damaging_hit_event(b: Batch, i: int, u: int, t: int, amount: int):
+    """The ``DamagingHit`` event"""
+    h = Handlers()
+    h = add_pokemon(b, i, h, EV.DamagingHit * PREFIXES + ON, t)
+    if h.n == 0:
+        return
+    if h.n > 1:
+        h = sort_stable(h, False)
+    kind = mv(b, i, C.type)
+    category = mv(b, i, C.category)
+    touch = mv(b, i, C.contact) != 0
+    for k in range(h.n):
+        effect = h.effect[k]
+        if effect == V.frz and status(b, i, t) != FRZ:
+            continue
+        if skipped(b, i, effect, t):
+            continue
+        if effect == V.frz:
+            if kind == b[0].fire and category != 2:
+                cure_status(b, i, t)
+        elif effect == V.counter or effect == V.mirrorcoat:
+            if category == wp.where(effect == V.counter, 0, 1) and u != t:
+                set_data(b, i, t, effect, 2 * amount)
+        elif effect == A.colorchange:
+            if amount > 0 and hp(b, i, t) > 0 and category != 2 and kind != b[0].no_type:
+                if not has_type(b, i, t, kind):
+                    set_type(b, i, t, kind)
+        elif effect == I.jabocaberry:
+            if category == 0:
+                recoil_berry(b, i, u, t, effect)
+        elif effect == I.rowapberry:
+            if category == 1:
+                recoil_berry(b, i, u, t, effect)
+        elif touch:
+            if effect == A.aftermath:
+                if hp(b, i, t) == 0:
+                    damage(b, i, u, max_hp(b, i, u) // 4, t, effect, True)
+            elif amount > 0:
+                if effect == A.roughskin:
+                    damage(b, i, u, max_hp(b, i, u) // 8, t, effect, False)
+                elif roll(b, i, 10) < 3:
+                    if effect == A.cutecharm:
+                        add_volatile(b, i, u, V.attract, t, effect)
+                    elif effect == A.flamebody:
+                        try_status(b, i, u, BRN, t, effect)
+                    elif effect == A.poisonpoint:
+                        try_status(b, i, u, PSN, t, effect)
+                    elif effect == A.static:
+                        try_status(b, i, u, PAR, t, effect)
+                    elif effect == A.effectspore:
+                        pick = roll(b, i, 3)
+                        new = SLP
+                        if pick == 1:
+                            new = PAR
+                        elif pick == 2:
+                            new = PSN
+                        try_status(b, i, u, new, t, effect)
+
+
+@wp.func
+def after_hit_code(b: Batch, i: int, u: int, t: int):
+    """``onAfterHit``: Thief, Covet, Knock Off and Rapid Spin"""
+    row = mv(b, i, C.row)
+    slot = active(b, i, t)
+    if row == M.rapidspin:
+        spin(b, i, u)
+    elif row == M.knockoff:
+        item = held(b, i, t)
+        if item != 0:
+            if can_take(b, i, t, u, item):
+                b[0].item[t, slot, i] = 0
+                b[0].knocked_off[t, slot, i] = 1
+    elif row == M.thief or row == M.covet:
+        if held(b, i, u) == 0:
+            item = take_item(b, i, t, u)
+            if item > 0:
+                if not set_item(b, i, u, item):
+                    b[0].item[t, slot, i] = item
+
+
+# Substitute
+
+
+@wp.func
+def recoil(b: Batch, i: int, u: int, done: int):
+    """Gen 4's ``applyRecoilDamage``"""
+    if mv(b, i, C.struggle) != 0:
+        direct_damage(b, i, u, max_hp(b, i, u) // 4)
+    elif mv(b, i, C.recoil_num) != 0:
+        damage(b, i, u, wp.max(done * mv(b, i, C.recoil_num) // mv(b, i, C.recoil_den), 1), u, FX.recoil, False)
+
+
+@wp.func
+def hit_substitute(b: Batch, i: int, u: int, t: int) -> int:
+    """The Substitute's ``onTryPrimaryHit``: NULL if the move cannot hurt it, else TRUE"""
+    amount = 0
+    if mv(b, i, C.futuremove) != 0:
+        amount = mv(b, i, C.fixed_damage)
+    else:
+        amount = get_damage(b, i, u, t, True)
+    if amount < 0:
+        return NULL
+    left = data(b, i, t, V.substitute)
+    taken = wp.min(100 * amount + mv(b, i, C.cents), left)
+    set_data(b, i, t, V.substitute, left - taken)
+    if taken == left:
+        drop(b, i, t, V.substitute)
+        add_volatile(b, i, t, V.substitutebroken, u, 0)
+        set_data(b, i, t, V.substitutebroken, mv(b, i, C.row))
+    if taken > 0:
+        recoil(b, i, u, taken // 100)
+    if mv(b, i, C.drain_num) != 0:
+        den = 100 * mv(b, i, C.drain_den)
+        heal(b, i, u, (taken * mv(b, i, C.drain_num) + den - 1) // den, t, FX.drain)
+    if has_ability(b, i, t, A.angerpoint) and not suppressed(b, i, t, A.angerpoint) and hp(b, i, t) > 0 and mv(b, i, C.crit) != 0:
+        b[0].boosts[t, ATK, i] = 6
+    return TRUE
+
+
+# One hit
+
+
+@wp.func
+def stages_at(b: Batch, i: int, column: int) -> Stages:
+    change = Stages()
+    for stat in range(7):
+        change[stat] = b[0].mv[column + stat, i]
+    return change
+
+
+@wp.func
+def any_stage(change: Stages) -> bool:
+    return change[0] != 0 or change[1] != 0 or change[2] != 0 or change[3] != 0 or change[4] != 0 or change[5] != 0 or change[6] != 0
+
+
+@wp.func
+def has_self(b: Batch, i: int) -> bool:
+    """Whether the move data has a ``self`` part"""
+    row = mv(b, i, C.row)
+    return mv(b, i, C.main_self_volatile) != 0 or any_stage(stages_at(b, i,
+                                                                      _SELF)) or row == M.rapidspin or row == M.psychoshift or row == M.batonpass
+
+
+@wp.func(inline=False)
+def self_part(b: Batch, i: int, u: int, part: int):
+    """The ``self`` effect of the move (part 0) or of a secondary (1 and up)"""
+    offset = part * EFFECT_SIZE
+    change = stages_at(b, i, _SELF + offset)
+    if any_stage(change):
+        boost(b, i, u, change, u)
+    volatile = mv(b, i, C.main_self_volatile + offset)
+    if volatile != 0:
+        add_volatile(b, i, u, volatile, u, move_effect(b, i))
+    if part == 0:
+        row = mv(b, i, C.row)
+        if row == M.rapidspin:
+            spin(b, i, u)
+        elif row == M.psychoshift:
+            cure_status(b, i, u)
+        elif row == M.batonpass:
+            b[0].skip_switch_out[u, i] = 1
+
+
+@wp.func
+def secondaries(b: Batch, i: int, u: int, t: int, real: bool):
+    """``secondaries``. ``real`` is false when a Substitute took the hit."""
+    dusted = real and has_ability(b, i, t, A.shielddust) and not suppressed(b, i, t, A.shielddust)
+    for k in range(MAX_SECONDARIES):
+        if k >= mv(b, i, C.secondaries):
+            break
+        offset = (k + 1) * EFFECT_SIZE
+        own = any_stage(stages_at(b, i, _SELF + offset)) or mv(b, i, C.main_self_volatile + offset) != 0
+        if dusted and not own:
+            continue
+        change = stages_at(b, i, _STAGES + offset)
+        chance = mv(b, i, C.chance_0 + k)
+        if own or any_stage(change):
+            chance = chance % 256
+        if roll(b, i, 100) >= chance:
+            continue
+        if real:
+            if any_stage(change) and not fainted(b, i, t):
+                boost(b, i, t, change, u)
+            new = mv(b, i, C.main_status + offset)
+            if new != 0:
+                try_status(b, i, t, new, u, move_effect(b, i))
+            volatile = mv(b, i, C.main_volatile + offset)
+            if volatile != 0:
+                add_volatile(b, i, t, volatile, u, move_effect(b, i))
+            if mv(b, i, C.main_onhit + offset) != 0:
+                pick = roll(b, i, 3)
+                new = BRN
+                if pick == 1:
+                    new = PAR
+                elif pick == 2:
+                    new = FRZ
+                try_status(b, i, t, new, u, move_effect(b, i))
+        if own:
+            self_part(b, i, u, k + 1)
+
+
+@wp.func
+def field_like(target: int) -> bool:
+    return target >= 2
+
+
+@wp.func
+def switch_out_flag(b: Batch, i: int, u: int):
+    b[0].switch_flag[u, i] = mv(b, i, C.row) + 2  # 1 is a flag without a move
+
+
+@wp.func
+def main_effects(b: Batch, i: int, u: int, t: int, dealt: int, real: bool) -> wp.vec2i:
+    """``runMoveEffects`` for the move itself: the hit's result, then whether anything happened. The first is CALL if the move uses another one."""
+    did = int(UNDEF)
+    target = mv(b, i, C.target)
+    effect = move_effect(b, i)
+    if real:
+        change = stages_at(b, i, _STAGES)
+        if any_stage(change) and not fainted(b, i, t):
+            did = combine(did, boost(b, i, t, change, u))
+        if mv(b, i, C.heal_num) != 0 and not fainted(b, i, t):
+            if hp(b, i, t) >= max_hp(b, i, t):
+                return wp.vec2i(combine(dealt, FALSE), combine(dealt, NULL))
+            gained = heal_plain(b, i, t, max_hp(b, i, t) * mv(b, i, C.heal_num) // mv(b, i, C.heal_den), effect)
+            if gained < 0:
+                return wp.vec2i(combine(dealt, FALSE), combine(dealt, NULL))
+            did = TRUE
+        new = mv(b, i, C.main_status)
+        if new != 0:
+            result = try_status(b, i, t, new, u, effect)
+            if not truthy(result):
+                return wp.vec2i(combine(dealt, FALSE), combine(dealt, NULL))
+            did = combine(did, result)
+        volatile = mv(b, i, C.main_volatile)
+        if volatile != 0:
+            did = combine(did, add_volatile(b, i, t, volatile, u, effect))
+        side = mv(b, i, C.side)
+        if side != 0:
+            did = combine(did, add_side(b, i, t, side, u))
+        slot = mv(b, i, C.slot)
+        if slot != 0:
+            did = combine(did, add_slot(b, i, t, slot, u))
+        sky = mv(b, i, C.weather)
+        if sky != 0:
+            did = combine(did, set_weather(b, i, sky, u, False))
+        field = mv(b, i, C.field)
+        if field != 0:
+            did = combine(did, start_field(b, i, field))
+        if mv(b, i, C.force_switch) != 0:
+            did = combine(did, wp.where(bench_left(b, i, t) > 0, TRUE, FALSE))
+        if target == 2:
+            did = combine(did, hit_field_code(b, i, u))
+        elif target != 3 and target != 4:
+            result = hit_code(b, i, u, t)
+            if result == CALL:
+                return wp.vec2i(CALL, 0)
+            did = combine(did, result)
+            hit_event(b, i, u, t)
+    if mv(b, i, C.selfdestruct) == 2 and dealt != FALSE:
+        faint(b, i, u, u, effect)
+    if mv(b, i, C.self_switch) != 0:
+        if bench_left(b, i, u) > 0:
+            did = TRUE
+        else:
+            did = combine(did, FALSE)
+    if did == UNDEF:
+        did = TRUE
+    anything = combine(dealt, did)
+    if did == NULL:
+        did = FALSE
+    return wp.vec2i(combine(dealt, did), anything)
+
+
+@wp.func(inline=False)
+def spread_hit(b: Batch, i: int, u: int, t: int) -> int:
+    """``spreadMoveHit`` for the move itself: an amount of damage, TRUE, NULL (nothing failed, nothing happened), FALSE, or CALL.
+
+    ``mv[whole]`` tells whether the target itself took the hit, rather than nothing or its Substitute."""
+    set_mv(b, i, C.whole, 0)
+    fieldwide = field_like(mv(b, i, C.target))
+    if not fieldwide:
+        result = try_hit_code(b, i, u, t)
+        if result == CALL:
+            return CALL
+        if result != TRUE:
+            return FALSE
+    dealt = int(TRUE)
+    real = True
+    if not fieldwide and (u != t or b[0].absent[i] != 0) and mv(b, i, C.bypasssub) == 0 and has(b, i, t, V.substitute):
+        if hit_substitute(b, i, u, t) == NULL:
+            if mv(b, i, C.self_switch) != 0 and has_self(b, i) and hp(b, i, u) > 0:
+                switch_out_flag(b, i, u)
+            return NULL
+        real = False
+    if real:
+        if mv(b, i, C.futuremove) != 0:
+            dealt = mv(b, i, C.fixed_damage)
+        else:
+            dealt = get_damage(b, i, u, t, True)
+        if dealt == NULL:
+            dealt = FALSE
+        if dealt >= 0:
+            if hp(b, i, t) == 0:
+                dealt = 0
+            else:
+                source = u
+                before = dealt
+                dealt = 0
+                if before > 0:
+                    dealt = damage(b, i, t, before, source, move_effect(b, i), False)
+                if dealt > 0 and mv(b, i, C.drain_num) != 0:
+                    heal(b, i, u, wp.max(dealt * mv(b, i, C.drain_num) // mv(b, i, C.drain_den), 1), t, FX.drain)
+        if dealt == FALSE:
+            real = False
+    failed = dealt == FALSE or dealt == NULL
+    anything = int(dealt)
+    if not failed:
+        outcome = main_effects(b, i, u, t, dealt, real)
+        if outcome[0] == CALL:
+            return CALL
+        dealt = outcome[0]
+        anything = outcome[1]
+    if truthy(anything) or anything == 0 or has_self(b, i) or mv(b, i, C.selfdestruct) != 0:
+        if mv(b, i, C.self_switch) != 0 and hp(b, i, u) > 0:
+            switch_out_flag(b, i, u)
+    if not truthy(dealt) and dealt != 0:
+        return dealt
+    if has_self(b, i) and mv(b, i, C.self_dropped) == 0:
+        if any_stage(stages_at(b, i, _SELF)):
+            roll(b, i, 100)
+            self_part(b, i, u, 0)
+            if mv(b, i, C.max_hits) == 1:
+                set_mv(b, i, C.self_dropped, 1)
+        else:
+            self_part(b, i, u, 0)
+    if mv(b, i, C.secondaries) > 0:
+        secondaries(b, i, u, t, real)
+    if mv(b, i, C.force_switch) != 0 and real:
+        if hp(b, i, t) > 0 and hp(b, i, u) > 0 and bench_left(b, i, t) > 0:
+            if drags_out(b, i, t):
+                b[0].force_switch[t, i] = 1
+    if real:
+        set_mv(b, i, C.whole, 1)
+        if dealt >= 0:
+            if hp(b, i, u) > 0:
+                after_hit_code(b, i, u, t)
+            damaging_hit_event(b, i, u, t, dealt)
+    return dealt
+
+
+@wp.func
+def drags_out(b: Batch, i: int, s: int) -> bool:
+    """The ``DragOut`` event"""
+    if has(b, i, s, V.ingrain):
+        return False
+    return not has_ability(b, i, s, A.suctioncups) or suppressed(b, i, s, A.suctioncups)
+
+
+@wp.func
+def got_attacked(b: Batch, i: int, s: int, slot: int, dealt: int):
+    """``gotAttacked``: remember the attack for Counter, Mirror Move, Revenge and the like"""
+    b[0].clock[i] = b[0].clock[i] + 1
+    b[0].attack_move[s, slot, i] = mv(b, i, C.row)
+    b[0].attack_time[s, slot, i] = b[0].clock[i]
+    if dealt >= 0:
+        b[0].damage_taken[s, slot, i] = dealt
+        b[0].damage_time[s, slot, i] = b[0].clock[i]
+        b[0].damaged_this_turn[s, slot, i] = wp.max(b[0].damaged_this_turn[s, slot, i], wp.where(dealt > 0, 2, 1))

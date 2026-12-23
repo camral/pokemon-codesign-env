@@ -1,4 +1,4 @@
-"""The Warp engine must stay equal to the real Showdown simulator, state and generator, at every decision of random battles."""
+"""The Warp engine must stay equal to the real Showdown simulator, state and generator, at every decision of battles between random choices."""
 
 import json
 import os
@@ -14,29 +14,32 @@ import pytest
 wp = pytest.importorskip("warp")
 
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, Engine  # noqa: E402
-from pokemon_codesign_env.warp_engine.tables import STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, CONDITIONS, ITEM_IDS, MOVE_IDS, STATUS, Tables  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOWDOWN = ROOT / "pokemon-showdown"
-BATTLES = int(os.environ.get("WARP_PARITY_BATTLES", 300))
+BATTLES = int(os.environ.get("WARP_PARITY_BATTLES", 150))
 STATS = ("hp", "atk", "def", "spa", "spd", "spe")
 REQUEST = {"wait": 0, "move": MOVE, "switch": SWITCH}
 
 
-def random_team(rng: random.Random, tables: Tables, species: list, moves: list) -> list[dict]:
-    """Any species with any supported moves. Few levels and spreads, so that speed ties are common, and extra Poison Fang, the only source of toxic."""
+def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
+    """Any species, move, ability and item. Few levels and spreads, so that speed ties are common."""
     def pick():
-        chosen = rng.sample(moves, rng.randint(1, 4))
-        return chosen if "poisonfang" in chosen or rng.random() > 0.2 else ["poisonfang", *chosen[1:]]
-    return [dict(species=rng.choice(species), level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)), moves=pick(),
-                 ivs={stat: rng.choice([0, 31]) for stat in STATS}, evs={stat: rng.choice([0, 0, 85, 252]) for stat in STATS}) for _ in range(rng.randint(1, 6))]
+        item = rng.choice(pools["item"]) if rng.random() < 0.8 else ""
+        return dict(species=rng.choice(pools["species"]), level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
+                    moves=rng.sample(pools["move"], rng.randint(1, 4)),
+                    ability=rng.choice(pools["ability"]), item=item, gender=rng.choice("MF"), happiness=rng.choice([255, 255, 0, 100]),
+                    ivs={stat: rng.choice([0, 31, rng.randrange(32)]) for stat in STATS}, evs={stat: rng.choice([0, 0, 85, 252]) for stat in STATS})
+    return [pick() for _ in range(rng.randint(1, 6))]
 
 
 def packed(team: list[dict], tables: Tables) -> str:
     def one(mon):
         spread = [",".join(str(mon[key][stat]) for stat in STATS) for key in ("evs", "ivs")]
-        gender = tables.species[mon["species"]].get("gender") or "M"  # an unset gender would take a draw before the battle starts
-        return "|".join([mon["species"], "", "", "noability", ",".join(mon["moves"]), mon["nature"], spread[0], gender, spread[1], "", str(mon["level"]), ""])
+        gender = tables.species[mon["species"]].get("gender") or mon["gender"]  # an unset gender would take a draw before the battle starts
+        return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], gender, spread[1], "",
+                         str(mon["level"]), str(mon["happiness"])])
     return "]".join(map(one, team))
 
 
@@ -44,46 +47,91 @@ def play_in_showdown(records: list[dict]) -> list[dict]:
     workers = min(8, os.cpu_count() or 1)
 
     def run(chunk):
-        done = subprocess.run(["node", str(ROOT / "tools/parity/reference.js"), str(SHOWDOWN)], input="\n".join(map(json.dumps, chunk)), capture_output=True, text=True, check=True)
+        done = subprocess.run(["node", str(ROOT / "tools/parity/reference.js"), str(SHOWDOWN)], input="\n".join(map(json.dumps, chunk)),
+                              capture_output=True, text=True, check=True)
         return [json.loads(line) for line in done.stdout.splitlines()]
     with ThreadPoolExecutor(workers) as pool:
         results = [result for part in pool.map(run, [records[k::workers] for k in range(workers)]) for result in part]
     return sorted(results, key=lambda result: result["id"])
 
 
-def flat(state: dict) -> dict[str, np.ndarray]:
+SHAPES = dict(hp=(2, 6), max_hp=(2, 6), status=(2, 6), status_time=(2, 6), item=(2, 6), pp=(2, 6, 4), order=(2, 6), boosts=(2, 7), request=(2,),
+              on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)),
+              data=(2, len(CONDITIONS)), ability=(2,), forme=(2,), types=(2, 2), stat=(2, 5), speed=(2,), slot_move=(2,
+                      4), last_move=(2,), last_item=(2,), legal=(2, 10))
+KEPT = {"confusion", "stall", "substitute", "stockpile", "furycutter", "rollout", "iceball", "metronome", "bide", "spikes", "toxicspikes", "encore",
+        "disable", "choicelock", "twoturnmove", "lockedmove"}
+UNKEPT = [k for k, name in enumerate(CONDITIONS) if name not in KEPT]
+IGNORED = {"rolloutstorage", "trapper", "trapped"}  # links and leftovers of Showdown that nothing reads
+
+
+def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
     """A reference snapshot in the engine's arrays, without the lane axis."""
     out = dict(seed=np.array([int(x) for x in state["seed"].split(",")]), turn=np.array(state["turn"]), ended=np.array(int(state["ended"])))
-    for name, shape in dict(hp=(2, 6), max_hp=(2, 6), status=(2, 6), status_time=(2, 6), stats=(2, 6, 5), pp=(2, 6, 4), order=(2, 6), boosts=(2, 7), confusion=(2,), request=(2,)).items():
-        out[name] = np.zeros(shape, dtype=int)
+    out |= {name: np.zeros(shape, dtype=int) for name, shape in SHAPES.items()}
+    out["slot_move"][:] = -1
+
+    def put(s, conditions):
+        for name, (duration, value) in conditions.items():
+            k = CONDITIONS.index(name)
+            out["on"][s, k], out["turns"][s, k] = 1, duration
+            out["data"][s, k] = value if not isinstance(value, str) else MOVE_IDS[value]
+    put(0, state["field"])
     for s, side in enumerate(state["sides"]):
-        out["boosts"][s], out["confusion"][s], out["request"][s] = side["boosts"], side["confusion"], REQUEST[side["request"]]
+        out["boosts"][s], out["request"][s] = side["boosts"], REQUEST[side["request"]]
         out["order"][s, :len(side["order"])] = side["order"]
+        out["legal"][s, side["legal"]] = 1
         for slot, mon in enumerate(side["mons"]):
-            out["hp"][s, slot], out["max_hp"][s, slot], out["stats"][s, slot] = mon["hp"], mon["maxhp"], mon["stats"]
-            out["status"][s, slot] = STATUS[mon["status"]]
-            out["status_time"][s, slot] = mon["statusTime"] if mon["status"] else 0
+            out["hp"][s, slot], out["max_hp"][s, slot] = mon["hp"], mon["maxhp"]
+            out["status"][s, slot], out["status_time"][s, slot] = STATUS[mon["status"]], mon["statusTime"] if mon["status"] else 0
+            out["item"][s, slot] = ITEM_IDS.get(mon["item"], 0)
             out["pp"][s, slot, :len(mon["pp"])] = mon["pp"]
+        put(s, side["conditions"])
+        out["ability"][s], out["forme"][s], out["speed"][s] = ABILITY_IDS[side["ability"]], tables.species_id[side["species"]], side["speed"]
+        out["types"][s] = [*(tables.type_id.get(kind, tables.no_type) for kind in side["types"]), tables.no_type][:2]
+        out["stat"][s] = side["stats"]
+        out["slot_move"][s, :len(side["moves"])] = [MOVE_IDS[name] for name in side["moves"]]
+        out["last_move"][s] = {"": -1, "recharge": -2}.get(side["lastMove"], MOVE_IDS.get(side["lastMove"], 0))
+        out["last_item"][s] = ITEM_IDS.get(side["lastItem"], 0)
     return out
 
 
 def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
     b, problems = engine.battles, []
-    mine = {name: np.moveaxis(getattr(b, name).numpy(), -1, 0) for name in ("turn", "ended", "hp", "max_hp", "status", "status_time", "stats", "pp", "order", "boosts", "confusion", "request")}
-    mine["seed"] = b.seed.numpy()
+    mine = {name: np.moveaxis(getattr(b, name).numpy().copy(), -1, 0) for name in ("turn", "ended", *(name for name in SHAPES if name != "legal"))}
+    mine["legal"], mine["seed"] = np.moveaxis(engine.legal().numpy(), -1, 0), b.seed.numpy()
+    mine["status"][np.moveaxis(b.fainted.numpy(), -1, 0) != 0] = 0
     mine["status_time"] = np.where(np.isin(mine["status"], [STATUS["slp"], STATUS["tox"]]), mine["status_time"], 0)
+    mine["on"] = (mine["on"] != 0).astype(int)
+    mine["on"][:, :, [CONDITIONS.index(name) for name in IGNORED]] = 0
+    mine["data"][:, :, CONDITIONS.index("lockedmove")] = np.moveaxis(b.extra.numpy(), -1, 0)[:, :, CONDITIONS.index("lockedmove")]
+    for name in ("turns", "data"):
+        mine[name] = np.where(mine["on"] != 0, mine[name], 0)
+    mine["data"][:, :, UNKEPT] = 0
+    slot_pp, in_play = np.moveaxis(b.slot_pp.numpy(), -1, 0), np.moveaxis(b.in_play.numpy(), -1, 0)
     for lane, result in enumerate(results):
         if decision >= len(result["states"]):
             continue
-        for name, expected in flat(result["states"][decision]).items():
+        state = result["states"][decision]
+        for s in range(2):
+            mine["pp"][lane, s, mine["order"][lane, s, 0]] = slot_pp[lane, s]
+        for name, expected in flat(state, engine.tables).items():
             got = mine[name][lane]
-            if name in ("stats", "order", "max_hp"):  # empty places have no meaning
-                sizes = [len(side["mons"]) for side in result["states"][decision]["sides"]]
-                got, expected = [got[s][:n] for s, n in enumerate(sizes)], [expected[s][:n] for s, n in enumerate(sizes)]
-            if name == "request" and result["states"][decision]["ended"]:
+            if name in ("on", "turns", "data"):
+                expected[:, [CONDITIONS.index(x) for x in IGNORED]] = 0
+            if state["ended"] and name not in ("seed", "ended", "hp"):
                 continue
-            if not all(np.array_equal(x, y) for x, y in zip(got, expected)) if isinstance(got, list) else not np.array_equal(got, expected):
-                problems.append(f"battle {lane} decision {decision} {name}: warp {np.array(got, dtype=object).tolist()} showdown {np.array(expected, dtype=object).tolist()}")
+            pairs = [(got, expected)]
+            if name in ("order", "max_hp"):  # empty places have no meaning
+                pairs = [(got[s][:len(side["mons"])], expected[s][:len(side["mons"])]) for s, side in enumerate(state["sides"])]
+            elif name in ("ability", "forme", "types", "stat", "speed", "last_move", "boosts"):  # nor has the place of a fainted Pokemon
+                pairs = [(got[s], expected[s]) for s in range(2) if in_play[lane, s]]
+            if not all(np.array_equal(x, y) for x, y in pairs):
+                where = [f"{index}: warp {x[tuple(index)] if x.ndim else x} showdown {y[tuple(index)] if y.ndim else y}" for x, y in pairs
+                         for index in np.argwhere(np.atleast_1d(x != y)).tolist()] if name != "seed" else ""
+                problems.append(f"battle {lane} decision {decision} {name} {where}")
+    if b.problem.numpy().any():
+        problems.append(f"engine problems {np.unique(b.problem.numpy())} in {np.flatnonzero(b.problem.numpy())[:5]}")
     return problems
 
 
@@ -94,14 +142,77 @@ def action(choice: str | None) -> int:
     return int(number) - 1 + (MOVES if kind == "switch" else 0)
 
 
+# Moves, abilities, items and species that act on each other, which battles with random ones seldom bring together
+POOLS = {
+    "random": {},
+    "ties": dict(ties=True),  # everyone is equally fast: each order is drawn
+    "ties and abilities": dict(ties=True, ability="unaware damp noguard trace speedboost baddreams intimidate snowwarning"),
+    "ties and items": dict(ties=True, item="leftovers blacksludge toxicorb flameorb stickybarb lifeorb custapberry quickclaw whiteherb mentalherb"),
+    "abilities": dict(ability="unaware simple damp noguard trace multitype",
+                      move="transform explosion skillswap swordsdance growl bodyslam roleplay worryseed gastroacid"),
+    "formes": dict(species="arceus giratina giratinaorigin ditto castform cherrim", ability="multitype levitate forecast flowergift trace",
+                   item="flameplate splashplate griseousorb choicescarf ironball",
+                   move="transform judgment sunnyday raindance hail knockoff trick shadowball skillswap"),
+    "baton pass": dict(move="batonpass substitute swordsdance agility curse confuseray leechseed ingrain aquaring magnetrise perishsong lockon "
+                            "powertrick focusenergy embargo healblock gastroacid meanlook tackle"),
+    "switching": dict(move="pursuit uturn batonpass tackle healingwish lunardance memento roar whirlwind spikes stealthrock toxicspikes rapidspin "
+                           "destinybond"),
+    "trapping": dict(ability="arenatrap shadowtag magnetpull runaway suctioncups", item="shedshell ironball",
+                     move="whirlwind roar meanlook block bind wrap firespin ingrain uturn batonpass tackle rapidspin substitute"),
+    "stealing": dict(move="snatch magiccoat toxic swordsdance recover willowisp reflect taunt safeguard substitute refresh leechseed thunderwave"),
+    "calling": dict(move="metronome assist sleeptalk copycat mefirst mirrormove naturepower spore rest snore mimic sketch encore disable"),
+    "delayed": dict(ability="magicguard levitate sturdy", item="rowapberry jabocaberry lifeorb leftovers",
+                    move="futuresight doomdesire bide counter mirrorcoat wish yawn tackle surf uturn protect endure perishsong"),
+    "berries": dict(item="custapberry salacberry starfberry lansatberry micleberry sitrusberry enigmaberry figyberry lumberry occaberry jabocaberry "
+                         "rowapberry leppaberry",
+                    move="tackle substitute bellydrum surf fling pluck bugbite recycle trick naturalgift flamethrower spore"),
+    "held items": dict(item="whiteherb focussash focusband laggingtail berryjuice choiceband choicescarf metronome mentalherb destinyknot",
+                       ability="klutz unburden stickyhold simple intimidate stall",
+                       move="overheat closecombat embargo trick thief knockoff attract taunt encore healblock tackle uturn"),
+    "charging": dict(item="powerherb lifeorb shellbell metronome",
+                     move="fly dig dive bounce shadowforce earthquake surf gust thunder solarbeam skullbash razorwind gravity lockon swift "
+                          "twister whirlpool magnitude"),
+    "in a row": dict(move="outrage petaldance uproar rollout iceball furycutter magnitude present triplekick stockpile swallow spitup charge "
+                          "thunderbolt spore minimize stomp"),
+    "pp": dict(item="leppaberry", move="sketch lunardance mimic transform trumpcard spite grudge stomp minimize"),
+    "field": dict(move="trickroom tailwind gravity healblock watersport mudsport luckychant lightscreen reflect mist safeguard brickbreak defog "
+                       "recover tackle haze spikes thunderbolt flamethrower surf"),
+    "status": dict(ability="insomnia immunity limber waterveil magmaarmor leafguard owntempo synchronize shedskin naturalcure poisonheal",
+                   move="skillswap worryseed rest toxic spore thunderwave willowisp icebeam confuseray sunnyday yawn psychoshift healbell facade"),
+    "accuracy": dict(ability="sandveil snowcloak tangledfeet compoundeyes hustle noguard", item="brightpowder widelens zoomlens micleberry",
+                     move="sandstorm hail gravity thunder blizzard sheercold foresight miracleeye doubleteam confuseray lockon dig"),
+    "absorbing": dict(ability="dryskin waterabsorb voltabsorb flashfire motordrive levitate wonderguard soundproof thickfat moldbreaker rockhead "
+                              "magicguard",
+                      move="surf thunderbolt flamethrower earthquake hypervoice flareblitz toxic icebeam doubleedge raindance gravity roost"),
+    "contact": dict(ability="aftermath colorchange roughskin effectspore cutecharm angerpoint rivalry steadfast technician skilllink serenegrace "
+                            "sniper tintedlens filter liquidooze",
+                    move="gigadrain explosion drainpunch bulletseed furyattack bite megapunch slash uturn airslash"),
+    "stats": dict(move="conversion conversion2 camouflage roost powerswap guardswap heartswap psychup acupressure haze swordsdance irondefense "
+                       "powertrick painsplit endeavor memento"),
+}
+
+
+def pools_of(tables: Tables, chosen: dict) -> dict:
+    alternate = [name for name in tables.species if name.startswith(("castform", "cherrim", "arceus"))
+                 and name not in ("castform", "cherrim", "arceus")]  # formes that need an item or weather
+    every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in MOVE_IDS if name != "struggle"],
+                 ability=[name for name in tables.abilities if name != "noability"],
+                 item=list(tables.items))
+    return {kind: chosen[kind].split() if kind in chosen else names for kind, names in every.items()}
+
+
 @pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(), reason="needs Node and a built pokemon-showdown")
-def test_random_battles_match_showdown():
-    rng, tables = random.Random(int(os.environ.get("WARP_PARITY_SEED", 0))), Tables(4)
-    species = [name for name, mon in tables.species.items() if not mon["forme"]]
-    moves = [name for name in tables.move_id if name != "struggle"]
+@pytest.mark.parametrize("pool", POOLS)
+def test_battles_match_showdown(pool):
+    rng, tables = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(4)
+    pools = pools_of(tables, POOLS[pool])
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
-    teams = [[random_team(rng, tables, species, moves) for _ in range(2)] for _ in range(BATTLES)]
-    results = play_in_showdown([dict(id=i, format="gen4customgame", seed=seed(), policySeed=seed(), teams=[packed(team, tables) for team in pair]) for i, pair in enumerate(teams)])
+    teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]
+    if "ties" in POOLS[pool]:
+        for mon in (mon for pair in teams for team in pair for mon in team):
+            mon.update({key: teams[0][0][0][key] for key in ("species", "level", "ivs", "evs", "nature")})
+    results = play_in_showdown([dict(id=i, format="gen4customgame", seed=seed(), policySeed=seed(), teams=[packed(team, tables) for team in pair])
+                                for i, pair in enumerate(teams)])
     assert not [result["error"] for result in results if "error" in result]
     assert all(result["ended"] for result in results)
 
@@ -109,7 +220,8 @@ def test_random_battles_match_showdown():
     for decision in range(max(len(result["states"]) for result in results)):
         if decision:
             chosen = [result["choices"][decision - 1] if decision <= len(result["choices"]) else {} for result in results]
-            engine.step(wp.array(np.array([[action(choice.get(side)) for choice in chosen] for side in ("p1", "p2")]), dtype=int, device=engine.device))
+            engine.step(wp.array(np.array([[action(choice.get(side)) for choice in chosen] for side in ("p1", "p2")]), dtype=int,
+                                 device=engine.device))
         problems = compare(engine, results, decision)
         assert not problems, "\n".join(problems[:20])
     winners = [{"Player 1": 0, "Player 2": 1}.get(result["winner"], -1) for result in results]

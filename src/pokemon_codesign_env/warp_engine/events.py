@@ -1,0 +1,588 @@
+"""Showdown's ``runEvent``: collect the handlers an event reaches, sort them (ties draw), and run them.
+
+``collect`` gathers handlers in the order of ``findEventHandlers``, ``sort`` is ``speedSort`` and ``skipped`` holds the checks made just before a
+handler runs.
+A handler that will be skipped still takes part in ties. Each event has a function that runs its handlers here or in the modules above this one:
+Warp has no recursion, so an event whose handlers cause others is defined after them.
+"""
+
+import warp as wp
+
+from .state import *  # noqa: F403
+from .tables import EV, KIND, PREFIXES
+
+ON, ALLY, ANY, FOE, SOURCE, SIDE, FIELD = range(PREFIXES)
+ABILITY, ITEM, VOLATILE, SIDED, FIELDED, STATUSED = (KIND[name] for name in ("ability", "item", "volatile", "side", "field", "status"))
+MOST = 12
+Row = wp.types.vector(length=MOST, dtype=int)
+Change = wp.types.vector(length=2, dtype=int)  # an event's value and its modifier in 4096ths
+
+
+@wp.struct
+class Handlers:
+    n: int
+    effect: Row
+    holder: Row
+    prefix: Row
+    order: Row
+    priority: Row
+    speed: Row
+    sub: Row
+
+
+@wp.func
+def add_handler(b: Batch, i: int, h: Handlers, callback: int, effect: int, holder: int, speed: int) -> Handlers:
+    row = b[0].hook[callback, effect]
+    if row == 0:
+        return h
+    k = h.n
+    if k >= MOST:
+        b[0].problem[i] = 1
+        return h
+    h.effect[k] = effect
+    h.holder[k] = holder
+    h.prefix[k] = callback % PREFIXES
+    h.order[k] = b[0].spec[row, 0]
+    h.priority[k] = b[0].spec[row, 1]
+    h.speed[k] = speed
+    h.sub[k] = b[0].spec[row, 2]
+    h.n = k + 1
+    return h
+
+
+@wp.func
+def swap(h: Handlers, j: int, k: int) -> Handlers:
+    if j == k:
+        return h
+    t = Row()
+    t[0] = h.effect[j]
+    t[1] = h.holder[j]
+    t[2] = h.prefix[j]
+    t[3] = h.order[j]
+    t[4] = h.priority[j]
+    t[5] = h.speed[j]
+    t[6] = h.sub[j]
+    h.effect[j] = h.effect[k]
+    h.holder[j] = h.holder[k]
+    h.prefix[j] = h.prefix[k]
+    h.order[j] = h.order[k]
+    h.priority[j] = h.priority[k]
+    h.speed[j] = h.speed[k]
+    h.sub[j] = h.sub[k]
+    h.effect[k] = t[0]
+    h.holder[k] = t[1]
+    h.prefix[k] = t[2]
+    h.order[k] = t[3]
+    h.priority[k] = t[4]
+    h.speed[k] = t[5]
+    h.sub[k] = t[6]
+    return h
+
+
+@wp.func(inline=False)
+def add_conditions(b: Batch, i: int, h: Handlers, callback: int, s: int, speed: int, sided: bool) -> Handlers:
+    """The volatiles (or side conditions) with this callback, oldest first"""
+    first = h.n
+    k = int(0)
+    while b[0].listed[callback, k] != 0:
+        effect = b[0].listed[callback, k]
+        if b[0].on[s, effect - CB, i] != 0 and (effect >= V.lightscreen) == sided:
+            h = add_handler(b, i, h, callback, effect, s, speed)
+            j = int(h.n - 1)
+            while j > first:
+                if b[0].on[s, h.effect[j - 1] - CB, i] <= b[0].on[s, h.effect[j] - CB, i]:
+                    break
+                h = swap(h, j, j - 1)
+                j -= 1
+        k += 1
+    return h
+
+
+@wp.func(inline=False)
+def add_pokemon(b: Batch, i: int, h: Handlers, callback: int, s: int) -> Handlers:
+    """``findPokemonEventHandlers``"""
+    kinds = b[0].kinds[callback]
+    if (kinds & (STATUSED | VOLATILE | ABILITY | ITEM)) == 0:
+        return h
+    speed = b[0].speed[s, i]
+    if (kinds & STATUSED) != 0 and status(b, i, s) != 0:
+        h = add_handler(b, i, h, callback, CB + status(b, i, s) - 1, s, speed)
+    if (kinds & VOLATILE) != 0:
+        h = add_conditions(b, i, h, callback, s, speed, False)
+    if (kinds & ABILITY) != 0:
+        h = add_handler(b, i, h, callback, b[0].ability[s, i], s, speed)
+    if (kinds & ITEM) != 0:
+        h = add_handler(b, i, h, callback, held(b, i, s), s, speed)
+    return h
+
+
+@wp.func(inline=False)
+def add_field(b: Batch, i: int, h: Handlers, callback: int) -> Handlers:
+    if (b[0].kinds[callback] & FIELDED) == 0:
+        return h
+    if has(b, i, 0, V.gravity):
+        h = add_handler(b, i, h, callback, V.gravity, 0, 0)
+    if b[0].weather[i] != 0:
+        h = add_handler(b, i, h, callback, b[0].weather[i], 0, 0)
+    return h
+
+
+@wp.func(inline=False)
+def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
+    """``findEventHandlers`` for an event on side ``target``'s active Pokemon. ``source`` is a side, or -1."""
+    h = Handlers()
+    base = event * PREFIXES
+    foe = 1 - target
+    present = b[0].in_play[target, i] != 0
+    if source >= 0:
+        present = present or b[0].in_play[source, i] != 0
+    if not present:
+        return add_field(b, i, h, base + ON)
+    h = add_pokemon(b, i, h, base + ON, target)
+    if hp(b, i, target) > 0:
+        h = add_pokemon(b, i, h, base + ALLY, target)
+        h = add_pokemon(b, i, h, base + ANY, target)
+    if hp(b, i, foe) > 0:
+        h = add_pokemon(b, i, h, base + FOE, foe)
+        h = add_pokemon(b, i, h, base + ANY, foe)
+    if source >= 0 and b[0].absent[i] == 0:
+        h = add_pokemon(b, i, h, base + SOURCE, source)
+    if ((b[0].kinds[base + ON] | b[0].kinds[base + ANY]) & SIDED) != 0:
+        for s in range(2):
+            if s == target:
+                h = add_conditions(b, i, h, base + ON, s, 0, True)
+            h = add_conditions(b, i, h, base + ANY, s, 0, True)
+    return add_field(b, i, h, base + ON)
+
+
+@wp.func
+def order_of(h: Handlers, j: int, k: int) -> int:
+    """``comparePriority``: negative if ``j`` goes first"""
+    if h.order[j] != h.order[k]:
+        return wp.where(h.order[j] < h.order[k], -1, 1)
+    if h.priority[j] != h.priority[k]:
+        return h.priority[k] - h.priority[j]
+    if h.speed[j] != h.speed[k]:
+        return h.speed[k] - h.speed[j]
+    return h.sub[j] - h.sub[k]
+
+
+@wp.func(inline=False)
+def sort(b: Batch, i: int, h: Handlers) -> Handlers:
+    """``speedSort``: a selection sort that shuffles what ties"""
+    done = int(0)
+    while done + 1 < h.n:
+        best = int(done)
+        ties = int(1)
+        for k in range(done + 1, h.n):
+            delta = order_of(h, best, k)
+            if delta > 0:
+                best = k
+                ties = 1
+            elif delta == 0:
+                ties += 1
+        # Showdown swaps the tied handlers into place one by one, first to last
+        place = int(done)
+        k = int(best)
+        first = best
+        while place < done + ties:
+            if place != done:
+                k += 1
+                while order_same(h, done, k) == 0:
+                    k += 1
+            h = swap(h, place, k)
+            place += 1
+        if ties > 1:
+            for start in range(done, done + ties - 1):
+                h = swap(h, start, start + roll(b, i, done + ties - start))
+        done += ties
+    return h
+
+
+@wp.func
+def order_same(h: Handlers, j: int, k: int) -> int:
+    return int(order_of(h, j, k) == 0)
+
+
+@wp.func(inline=False)
+def sort_stable(h: Handlers, by_speed: bool) -> Handlers:
+    """The orders without draws: ``compareLeftToRightOrder``, and ``compareRedirectOrder`` for events that stop at the first answer"""
+    for k in range(1, h.n):
+        j = int(k)
+        while j > 0:
+            earlier = False
+            if by_speed:
+                earlier = h.priority[j] > h.priority[j - 1] or (h.priority[j] == h.priority[j - 1] and h.speed[j] > h.speed[j - 1])
+            else:
+                earlier = h.order[j] < h.order[j - 1] or (h.order[j] == h.order[j - 1] and h.priority[j] > h.priority[j - 1])
+            if not earlier:
+                break
+            h = swap(h, j, j - 1)
+            j -= 1
+    return h
+
+
+@wp.func(inline=False)
+def skipped(b: Batch, i: int, effect: int, s: int) -> bool:
+    """The checks before a handler runs: an ability or item that does nothing now, or a suppressed weather"""
+    if effect >= CB:
+        return effect >= V.raindance and effect <= V.hail and weather_suppressed(b, i)
+    if effect >= ITEM_BASE:
+        return ignores_item(b, i, s)
+    return suppressed(b, i, s, effect) or ignores_ability(b, i, s)
+
+
+# Events that change a number
+
+
+@wp.func
+def boost_event(b: Batch, i: int, s: int, stat: int, stage: int) -> int:
+    """The ``ModifyBoost`` event for one stage of side ``s``"""
+    if b[0].kinds[EV.ModifyBoost * PREFIXES + ON] == 0:
+        return stage
+    h = collect(b, i, EV.ModifyBoost, s, -1)
+    if h.n == 0:
+        return stage
+    if h.n > 1:
+        h = sort(b, i, h)
+    value = int(stage)
+    for k in range(h.n):
+        effect = h.effect[k]
+        holder = h.holder[k]
+        if skipped(b, i, effect, holder):
+            continue
+        if effect == A.simple:
+            value *= 2
+        elif effect == A.unaware:
+            if holder != s and b[0].moving[i] != 0 and b[0].absent[i] == 0:
+                if holder == b[0].user[i] and s == b[0].aim[i] and (stat == DEF or stat == SPD or stat == EVASION):
+                    value = 0
+                if s == b[0].user[i] and holder == b[0].aim[i] and (stat == ATK or stat == DEF or stat == SPA or stat == ACCURACY):
+                    value = 0
+        elif stat == EVASION and value > 0:  # Foresight, Miracle Eye
+            value = 0
+    return value
+
+
+@wp.func
+def staged(stat: int, stage: int) -> int:
+    if stage >= 0:
+        return stat * (2 + wp.min(stage, 6)) // 2
+    return stat * 2 // (2 - wp.max(stage, -6))
+
+
+@wp.func
+def base_power_factor(b: Batch, i: int, effect: int, prefix: int, user: int, target: int, kind: int) -> int:
+    """The ``BasePower`` handlers of abilities: the factor in 4096ths, 0 for none"""
+    if (effect == A.blaze and kind == b[0].fire or effect == A.overgrow and kind == b[0].grass or effect == A.torrent and kind == b[0].water
+        or effect == A.swarm and kind == b[0].bug):
+        if 3 * hp(b, i, user) <= max_hp(b, i, user):
+            return 6144
+    elif effect == A.ironfist:
+        if mv(b, i, C.punch) != 0:
+            return 4915
+    elif effect == A.reckless:
+        if mv(b, i, C.recoil_num) != 0 or mv(b, i, C.crash) != 0:
+            return 4915
+    elif effect == A.rivalry:
+        if gender(b, i, user) != 0 and gender(b, i, target) != 0:
+            return wp.where(gender(b, i, user) == gender(b, i, target), 5120, 3072)
+    elif effect == A.thickfat:
+        if kind == b[0].ice or kind == b[0].fire:
+            return 2048
+    elif effect == A.heatproof:
+        if kind == b[0].fire:
+            return 2048
+    elif effect == A.dryskin:
+        if kind == b[0].fire:
+            return 5120
+    return 0
+
+
+@wp.func
+def item_power_factor(b: Batch, i: int, effect: int, user: int, kind: int) -> int:
+    """The ``BasePower`` handlers of items"""
+    if b[0].item_table[effect, IC.boosts_type] == kind and kind != b[0].no_type:
+        return 4915
+    number = b[0].species_table[b[0].forme[user, i], 0]
+    if effect == I.muscleband:
+        return wp.where(mv(b, i, C.category) == 0, 4505, 0)
+    if effect == I.wiseglasses:
+        return wp.where(mv(b, i, C.category) == 1, 4505, 0)
+    if effect == I.adamantorb and number == 483 and (kind == b[0].steel or kind == b[0].dragon):
+        return 4915
+    if effect == I.lustrousorb and number == 484 and (kind == b[0].water or kind == b[0].dragon):
+        return 4915
+    if effect == I.griseousorb and number == 487 and (kind == b[0].ghost or kind == b[0].dragon):
+        return 4915
+    if effect == I.lightball and number == 25:
+        return 8192
+    return 0
+
+
+@wp.func
+def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, by_effect: int) -> int:
+    """The handlers of ``ModifyAtk``, ``ModifySpA``, ``ModifyDef``, ``ModifySpD`` and ``ModifySpe`` that multiply. ``by_effect`` is 1 when a move's
+    damage asks."""
+    number = b[0].species_table[b[0].forme[s, i], 0]
+    ill = status(b, i, s) != 0
+    if event == EV.ModifySpe:
+        if effect == V.par:
+            return wp.where(has_ability(b, i, s, A.quickfeet), 0, 1024)
+        if effect == I.choicescarf:
+            return 6144
+        if effect == A.chlorophyll:
+            return wp.where(weather(b, i) == V.sunnyday, 8192, 0)
+        if effect == A.swiftswim:
+            return wp.where(weather(b, i) == V.raindance, 8192, 0)
+        if effect == A.quickfeet:
+            return wp.where(ill, 6144, 0)
+        if effect == A.slowstart:
+            return wp.where(b[0].ability_data[s, i] > 0, 2048, 0)
+        if effect == V.unburden:
+            return wp.where(held(b, i, s) == 0 and not ignores_ability(b, i, s), 8192, 0)
+        if effect == I.quickpowder:
+            return wp.where(number == 132 and b[0].transformed[s, i] == 0, 8192, 0)
+        if effect < CB:
+            if b[0].item_table[effect, IC.halves_speed] != 0:
+                return 2048
+        return 0
+    if effect == I.choiceband or effect == I.choicespecs:
+        return 6144
+    if effect == A.hugepower or effect == A.purepower:
+        return 8192
+    if effect == A.guts or effect == A.marvelscale:
+        return wp.where(ill, 6144, 0)
+    if effect == A.flowergift or effect == A.solarpower:
+        return wp.where(weather(b, i) == V.sunnyday, 6144, 0)
+    if effect == A.slowstart:
+        return wp.where(event == EV.ModifyAtk and b[0].ability_data[s, i] > 0 and by_effect != 0 and mv(b, i, C.row) >= 0, 2048, 0)
+    if effect == I.thickclub:
+        return wp.where(number == 104 or number == 105, 8192, 0)
+    if effect == I.deepseatooth or effect == I.deepseascale:
+        return wp.where(number == 366, 8192, 0)
+    if effect == I.metalpowder:
+        return wp.where(number == 132 and b[0].transformed[s, i] == 0, 8192, 0)
+    if effect == I.souldew:
+        base = b[0].species_table[b[0].species[s, active(b, i, s), i], 0]
+        return wp.where(base == 380 or base == 381, 6144, 0)
+    return 0
+
+
+@wp.func(inline=False)
+def power_event(b: Batch, i: int, event: int, target: int, source: int, value: int) -> int:
+    """The events that multiply a stat, a base power or the damage and cause nothing else"""
+    h = collect(b, i, event, target, source)
+    own = mv(b, i, C.row)
+    if event == EV.BasePower and b[0].moving[i] != 0 and (own == M.brine or own == M.facade or own == M.solarbeam):
+        # The move's own handler comes first in the list
+        k = h.n
+        h.effect[k] = FX.move + own
+        h.holder[k] = target
+        h.prefix[k] = ON
+        h.order[k] = b[0].spec[0, 0]
+        h.priority[k] = 0
+        h.speed[k] = b[0].speed[target, i]
+        h.sub[k] = 0
+        h.n = k + 1
+        for j in range(k, 0, -1):
+            h = swap(h, j, j - 1)
+    if h.n == 0:
+        return value
+    if h.n > 1:
+        if event == EV.WeatherModifyDamage:
+            h = sort_stable(h, True)
+        else:
+            h = sort(b, i, h)
+    modifier = int(4096)
+    now = int(value)
+    kind = mv(b, i, C.type)
+    for k in range(h.n):
+        effect = h.effect[k]
+        s = h.holder[k]
+        if effect < FX.move:
+            if skipped(b, i, effect, s):
+                continue
+        factor = int(0)
+        if event == EV.BasePower:
+            if effect >= FX.move:
+                if effect == FX.move + M.brine:
+                    factor = wp.where(2 * hp(b, i, source) <= max_hp(b, i, source), 8192, 0)
+                elif effect == FX.move + M.facade:
+                    factor = wp.where(status(b, i, target) != 0 and status(b, i, target) != SLP, 8192, 0)
+                else:
+                    sky = weather(b, i)
+                    factor = wp.where(sky != 0 and sky != V.sunnyday, 2048, 0)
+            elif effect >= CB:
+                if effect == V.charge:
+                    factor = wp.where(kind == b[0].electric, 8192, 0)
+                elif effect == V.mudsport:
+                    factor = wp.where(kind == b[0].electric, 2048, 0)
+                elif effect == V.watersport:
+                    factor = wp.where(kind == b[0].fire, 2048, 0)
+                elif effect == V.bounce:
+                    factor = wp.where(own == M.gust or own == M.twister, 8192, 0)
+                elif effect == V.rolloutstorage:
+                    now = wp.max(mv(b, i, C.power), 1) << data(b, i, s, V.rolloutstorage)
+                    if has(b, i, s, V.defensecurl):
+                        now *= 2
+                    drop(b, i, s, V.rolloutstorage)
+            elif effect == A.technician:
+                factor = wp.where(modify(now, modifier) <= 60, 6144, 0)
+            elif effect == I.lifeorb:
+                if not has(b, i, source, V.substitute) and not has(b, i, target, V.lifeorb):
+                    put(b, i, target, V.lifeorb, 1)
+            else:
+                factor = base_power_factor(b, i, effect, h.prefix[k], target, source, kind) + item_power_factor(b, i, effect, target, kind)
+        elif event == EV.ModifyDamagePhase1:
+            if effect == V.flashfire:
+                factor = wp.where(kind == b[0].fire, 6144, 0)
+            else:  # screens protect side s
+                shields = wp.where(effect == V.reflect, 0, 1)
+                factor = wp.where(source == s and target != source and mv(b, i, C.category) == shields and mv(b, i, C.crit) == 0
+                                  and mv(b, i, C.infiltrates) == 0, 2048, 0)
+        elif event == EV.WeatherModifyDamage:
+            if effect == V.raindance:
+                factor = wp.where(kind == b[0].water, 6144, 0) + wp.where(kind == b[0].fire, 2048, 0)
+            elif effect == V.sunnyday:
+                factor = wp.where(kind == b[0].fire, 6144, 0) + wp.where(kind == b[0].water, 2048, 0)
+        elif effect == A.hustle:
+            now = modify(now, 6144)
+        elif effect == V.sandstorm:
+            if has_type(b, i, target, b[0].rock):
+                now = modify(now, 6144)
+        elif effect == V.tailwind:
+            now *= 2
+        elif effect == V.beatup:
+            modifier = 4096
+            if event == EV.ModifyAtk:
+                now = beat_up_attack(b, i, s)
+            else:
+                now = b[0].species_table[b[0].start_species[target, active(b, i, target), i], 5]
+        else:
+            factor = attack_factor(b, i, event, effect, s, int(source >= 0))
+            if event == EV.ModifySpe and effect == V.par and factor == 0:
+                continue
+        if factor != 0:
+            modifier = chain(modifier, factor)
+        if now == 0:
+            break
+    return modify(now, modifier)
+
+
+@wp.func
+def beat_up_attack(b: Batch, i: int, s: int) -> int:
+    """The base Attack of the party member whose turn it is: the k-th that was healthy when Beat Up began"""
+    left = int(mv(b, i, C.hit))
+    for position in range(b[0].size[s, i]):
+        slot = b[0].order[s, position, i]
+        if (mv(b, i, C.allies) >> slot) & 1:
+            left -= 1
+            if left == 0:
+                return b[0].species_table[b[0].start_species[s, slot, i], 4]
+    return 0
+
+
+@wp.func(inline=False)
+def speed_stat(b: Batch, i: int, s: int) -> int:
+    """``getStat('spe')``"""
+    speed = staged(b[0].stat[s, SPE, i], boost_event(b, i, s, SPE, b[0].boosts[s, SPE, i]))
+    return power_event(b, i, EV.ModifySpe, s, -1, speed)
+
+
+@wp.func
+def action_speed(b: Batch, i: int, s: int) -> int:
+    """``getActionSpeed``"""
+    speed = speed_stat(b, i, s)
+    if has(b, i, 0, V.trickroom):
+        return -speed
+    return speed
+
+
+@wp.func
+def update_speed(b: Batch, i: int):
+    for s in range(2):
+        if not fainted(b, i, s):
+            b[0].speed[s, i] = action_speed(b, i, s)
+
+
+@wp.func(inline=False)
+def first_active(b: Batch, i: int) -> int:
+    """The order of ``eachEvent``: 0 or 1 for the side to go first when both Pokemon stand (ties draw), 2 or 3 if only side 0 or 1 does, else 4"""
+    one = not fainted(b, i, 0)
+    two = not fainted(b, i, 1)
+    if one and two:
+        if b[0].speed[0, i] == b[0].speed[1, i]:
+            return roll(b, i, 2)
+        return wp.where(b[0].speed[0, i] > b[0].speed[1, i], 0, 1)
+    if one:
+        return 2
+    if two:
+        return 3
+    return 4
+
+
+@wp.func
+def next_active(first: int, k: int) -> int:
+    """The side in place ``k`` of that order, -1 if there is none"""
+    if first < 2:
+        return wp.where(k == 0, first, 1 - first)
+    if first < 4 and k == 0:
+        return first - 2
+    return -1
+
+
+# Immunities
+
+
+@wp.func(inline=False)
+def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
+    """``runStatusImmunity`` for a condition or weather by its effect id"""
+    if fainted(b, i, s):
+        return True
+    immune = condition
+    if condition == V.tox:
+        immune = V.psn
+    if b[0].condition_immune[immune - CB, type_of(b, i, s, 0)] + b[0].condition_immune[immune - CB, type_of(b, i, s, 1)] > 0:
+        return True
+    h = collect(b, i, EV.Immunity, s, -1)
+    if h.n == 0:
+        return False
+    h = sort(b, i, h)
+    for k in range(h.n):
+        effect = h.effect[k]
+        if skipped(b, i, effect, h.holder[k]):
+            continue
+        if immune == V.sandstorm and (effect == A.sandveil or effect == V.dig or effect == V.dive):
+            return True
+        if immune == V.hail and (effect == A.snowcloak or effect == A.icebody or effect == V.dig or effect == V.dive):
+            return True
+        if immune == V.frz and (effect == A.magmaarmor or effect == V.sunnyday):
+            return True
+        if immune == V.attract and effect == A.oblivious:
+            return True
+    return False
+
+
+@wp.func(inline=False)
+def move_immune(b: Batch, i: int, s: int, kind: int, ignores: int) -> bool:
+    """``runImmunity`` for a move of type ``kind``. ``ignores`` is the move's ``ignoreImmunity`` (2: Scrappy)."""
+    if ignores == 1 or kind == b[0].no_type:
+        return False
+    if fainted(b, i, s) and not (ignores == 2 and (kind == b[0].normal or kind == b[0].fighting)):
+        return True
+    if ignores == 2 and (kind == b[0].normal or kind == b[0].fighting):
+        return False
+    seen = (has(b, i, s, V.foresight) and has_type(b, i, s, b[0].ghost) and (kind == b[0].normal or kind == b[0].fighting)) or (has(b, i, s,
+            V.miracleeye) and has_type(b, i, s, b[0].dark) and kind == b[0].psychic)
+    if kind == b[0].ground:
+        return not grounded(b, i, s, seen)
+    if seen:
+        return False
+    return b[0].immune[kind, type_of(b, i, s, 0)] + b[0].immune[kind, type_of(b, i, s, 1)] > 0
+
+
+@wp.func
+def effectiveness(b: Batch, i: int, s: int, kind: int) -> int:
+    """``runEffectiveness``: how many times the damage doubles"""
+    return b[0].effect[kind, type_of(b, i, s, 0)] + b[0].effect[kind, type_of(b, i, s, 1)]

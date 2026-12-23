@@ -12,17 +12,22 @@ import numpy as np
 import warp as wp
 
 from pokemon_codesign_env.warp_engine import engine as warp_engine
-from pokemon_codesign_env.warp_engine.tables import Tables
+from pokemon_codesign_env.warp_engine.tables import MOVE_COLUMNS, MOVE_IDS, Tables
 
+POWER = MOVE_COLUMNS.index("power")
 STATS = ("hp", "atk", "def", "spa", "spd", "spe")
 
 
 def random_teams(count: int) -> list:
+    """Teams of six fully evolved Pokemon with any ability and item"""
     rng, tables = random.Random(0), Tables(4)
     species = [name for name, mon in tables.species.items() if not mon["forme"] and sum(mon["baseStats"].values()) >= 450]
-    attacks = [name for name, i in tables.move_id.items() if tables.moves[i, 0] >= 60 and name != "struggle"]
-    others = [name for name, i in tables.move_id.items() if tables.moves[i, 0] < 60]
-    mon = lambda: dict(species=rng.choice(species), level=80, nature="serious", moves=rng.sample(attacks, 3) + rng.sample(others, 1), ivs=dict.fromkeys(STATS, 31), evs=dict.fromkeys(STATS, 85))  # noqa: E731
+    attacks = [name for name, i in MOVE_IDS.items() if tables.moves[i, POWER] >= 60 and name != "struggle"]
+    others = [name for name, i in MOVE_IDS.items() if tables.moves[i, POWER] < 60 and name != "struggle"]
+    abilities, items = [name for name in tables.abilities if name != "noability"], list(tables.items)
+    mon = lambda: dict(species=rng.choice(species), level=80, nature="serious", moves=rng.sample(attacks, 3) + rng.sample(others, 1),
+                       ability=rng.choice(abilities), item=rng.choice(items), ivs=dict.fromkeys(STATS, 31), evs=dict.fromkeys(STATS,
+                               85))  # noqa: E731
     return [[[mon() for _ in range(6)] for _ in range(2)] for _ in range(count)]
 
 
@@ -35,9 +40,9 @@ def measure(lanes: int, device, teams: list, seconds: float) -> str:
         wp.synchronize_device(device)
         start = time.perf_counter()
         for step in range(first, first + steps):
-            wp.launch(warp_engine._random_actions, dim=(2, lanes), inputs=[engine.battles, step, actions], device=device)
+            wp.launch(warp_engine._random_actions, dim=(2, lanes), inputs=[engine._batch, step, actions], device=device)
             engine.step(actions)
-            wp.launch(warp_engine._restart_ended, dim=lanes, inputs=[engine.battles, finished], device=device)
+            wp.launch(warp_engine._restart_ended, dim=lanes, inputs=[engine._batch, finished], device=device)
         wp.synchronize_device(device)
         return time.perf_counter() - start
 

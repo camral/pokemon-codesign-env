@@ -39,9 +39,35 @@ function chooseRandomly(battle, side, policy) {
 
 const VOLATILE_BOOSTS = ['atk', 'def', 'spa', 'spd', 'spe', 'accuracy', 'evasion'];
 
+// The number that each condition keeps besides its duration
+const VALUES = {
+	confusion: state => state.time, stall: state => state.counter, substitute: state => Math.round(state.hp * 100),
+ lockedmove: state => state.trueDuration, stockpile: state => state.layers,
+	furycutter: state => state.multiplier, rollout: state => state.hitCount, iceball: state => state.hitCount, metronome: state => state.numConsecutive,
+ bide: state => state.totalDamage,
+	spikes: state => state.layers, toxicspikes: state => state.layers, encore: state => state.move, disable: state => state.move,
+ choicelock: state => state.move, twoturnmove: state => state.move,
+};
+
+function conditions(states) {
+	return Object.fromEntries(Object.entries(states).map(([id, state]) => [id, [state.duration || 0, VALUES[id] ? VALUES[id](state) : 0]]));
+}
+
+/** The options the simulator accepts, hidden ones refused: move slots 0-3, party positions 4-9. A locked or Struggling Pokemon has option 0. */
+function legal(side) {
+	const request = side.activeRequest, active = side.active[0];
+	if (!request || request.wait) return [];
+	const bench = side.pokemon.map((mon, i) => [mon, i + 4]).filter(([mon, i]) => i > 4 && !mon.fainted && mon.hp).map(([, i]) => i);
+	if (request.forceSwitch) return bench;
+	const moves = active.getLockedMove() ? [] : active.getMoves().map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i);
+	return [...moves.length ? moves : [0], ...active.trapped ? [] : bench];
+}
+
 function snapshot(battle, rosters) {
 	return {
 		seed: battle.prng.getSeed(), turn: battle.turn, ended: battle.ended,
+		field: { ...conditions(battle.field.pseudoWeather), ...(battle.field.weather && { [battle.field.weather]: [battle.field.weatherState.duration || 0,
+          0] }) },
 		sides: battle.sides.map((side, s) => {
 			const active = side.active[0];
 			const request = side.activeRequest;
@@ -50,9 +76,11 @@ function snapshot(battle, rosters) {
 				active: rosters[s].indexOf(active),
 				order: side.pokemon.map(mon => rosters[s].indexOf(mon)),
 				boosts: VOLATILE_BOOSTS.map(stat => active.boosts[stat]),
-				confusion: active.volatiles['confusion'] ? active.volatiles['confusion'].time : 0,
+				conditions: { ...conditions(active.volatiles), ...conditions(side.sideConditions), ...conditions(side.slotConditions[0]) },
+				ability: active.ability, species: active.species.id, types: active.types, stats: Object.values(active.storedStats), speed: active.speed,
+				moves: active.moveSlots.map(slot => slot.id), lastMove: active.lastMove ? active.lastMove.id : '', lastItem: active.lastItem, legal: legal(side),
 				mons: rosters[s].map(mon => ({
-					hp: mon.hp, maxhp: mon.maxhp, stats: Object.values(mon.storedStats), status: mon.fainted ? '' : mon.status,
+					hp: mon.hp, maxhp: mon.maxhp, item: mon.item, status: mon.fainted ? '' : mon.status,
 					statusTime: mon.status === 'slp' ? mon.statusState.time : mon.status === 'tox' ? mon.statusState.stage : 0,
 					pp: mon.moveSlots.map(slot => slot.pp),
 				})),

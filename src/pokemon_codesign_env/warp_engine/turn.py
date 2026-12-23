@@ -1,0 +1,962 @@
+"""The turn: the queue of actions, switching, the end-of-turn event, what a side may choose, and playing on until the next choice."""
+
+import warp as wp
+
+from .effects import *  # noqa: F403
+from .events import *  # noqa: F403
+from .hits import cancel_move, drags_out
+from .moves import *  # noqa: F403
+from .state import *  # noqa: F403
+from .tables import EV, PREFIXES
+
+WAIT, MOVE, SWITCH = 0, 1, 2  # what a side is asked for
+MAX_TURNS = 1000
+NO_ACTION = -1
+LATE = 64
+
+
+# Switching
+
+
+@wp.func
+def compare(a: Action, c: Action) -> int:
+    """``comparePriority``: negative if ``a`` goes first"""
+    if a[0] != c[0]:
+        order = wp.where(a[0] == CUSTAP, USE_MOVE, a[0])
+        other = wp.where(c[0] == CUSTAP, USE_MOVE, c[0])
+        if order != other:
+            return order - other
+    if a[1] != c[1]:
+        return c[1] - a[1]
+    return c[2] - a[2]
+
+
+@wp.func(inline=False)
+def insert_action(b: Batch, i: int, a: Action):
+    """``insertChoice``: among equals the place is drawn"""
+    n = b[0].queue_length[i]
+    first = int(-1)
+    last = int(-1)
+    for k in range(n):
+        order = compare(a, queued(b, i, k))
+        if order <= 0 and first < 0:
+            first = k
+        if order < 0:
+            last = k
+            break
+    place = int(n)
+    if first >= 0:
+        if last < 0:
+            last = n
+        place = first
+        if first != last:
+            place = first + roll(b, i, last + 1 - first)
+    if n >= QUEUE:
+        b[0].problem[i] = 4
+        return
+    for k in range(n, place, -1):
+        place_action(b, i, k, queued(b, i, k - 1))
+    place_action(b, i, place, a)
+    b[0].queue_length[i] = n + 1
+
+
+@wp.func
+def cancel_actions(b: Batch, i: int, s: int, slot: int):
+    """``cancelAction``"""
+    kept = int(0)
+    for k in range(b[0].queue_length[i]):
+        a = queued(b, i, k)
+        if a[3] != s or a[4] != slot or a[0] == RESIDUAL or a[0] == BEFORE_TURN:
+            if kept != k:
+                place_action(b, i, kept, a)
+            kept += 1
+    b[0].queue_length[i] = kept
+
+
+@wp.func(inline=False)
+def before_switch_out(b: Batch, i: int, s: int):
+    """The ``BeforeSwitchOut`` event: Pursuit"""
+    foe = 1 - s
+    if hp(b, i, foe) > 0 and has(b, i, foe, V.pursuit):
+        pursue(b, i, foe)
+
+
+@wp.func(inline=False)
+def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool:
+    """``switchIn``: False if Pursuit felled the Pokemon that was leaving. ``move`` is the row of the move that switches, or -1."""
+    old = active(b, i, s)
+    passes = False
+    last = int(-1)
+    if hp(b, i, s) > 0:
+        b[0].called_back[s, i] = 1
+        if b[0].skip_switch_out[s, i] == 0 and not drag:
+            before_switch_out(b, i, s)
+        b[0].skip_switch_out[s, i] = 0
+        if hp(b, i, s) == 0:
+            return False
+        if has_ability(b, i, s, A.naturalcure):
+            b[0].status[s, old, i] = 0
+        end_ability(b, i, s)
+        cancel_actions(b, i, s, old)
+        if move >= 0:
+            last = b[0].last_move[s, i] + 0
+        passes = move == M.batonpass
+        clear_volatile(b, i, s, True, passes)
+    if b[0].fainted[s, old, i] != 0:
+        b[0].status[s, old, i] = 0
+    for position in range(TEAM):
+        if b[0].order[s, position, i] == slot:
+            b[0].order[s, position, i] = old
+    b[0].order[s, 0, i] = slot
+    b[0].in_play[s, i] = 1
+    clear_volatile(b, i, s, True, passes)
+    b[0].skip_switch_out[s, i] = 0
+    b[0].last_move[s, i] = last
+    b[0].active_turns[s, i] = 0
+    b[0].move_actions[s, i] = 0
+    for k in range(MOVES):
+        b[0].slot_used[s, k, i] = 0
+        b[0].slot_disabled[s, k, i] = 0
+    b[0].ability_data[s, i] = 0
+    b[0].clock[i] = b[0].clock[i] + 1
+    b[0].item_order[s, i] = b[0].clock[i]
+    if passes:
+        if has(b, i, s, V.powertrick):
+            swap_power_trick(b, i, s)
+        if has(b, i, s, V.gastroacid) and b[0].ability_table[b[0].ability[s, i], AC.cantsuppress] != 0:
+            drop(b, i, s, V.gastroacid)
+    b[0].speed[s, i] = action_speed(b, i, s)
+    speed = action_speed(b, i, s)  # as in ``insertChoice``: worked out twice, and each time can draw
+    insert_action(b, i, Action(RUN_SWITCH, 0, speed, s, slot, 0))
+    return True
+
+
+@wp.func
+def drag_in(b: Batch, i: int, s: int):
+    """``dragIn``: a random Pokemon replaces the one blown away"""
+    count = bench_left(b, i, s)
+    if count == 0:
+        return
+    pick = int(roll(b, i, count))
+    chosen = int(-1)
+    for position in range(1, b[0].size[s, i]):
+        slot = b[0].order[s, position, i] + 0
+        if b[0].fainted[s, slot, i] == 0:
+            if pick == 0:
+                chosen = slot
+            pick -= 1
+    if drags_out(b, i, s):
+        bring_in(b, i, s, chosen, -1, True)
+
+
+@wp.func
+def entry_hazard(b: Batch, i: int, s: int, hazard: int):
+    full = max_hp(b, i, s)
+    if hazard == V.stealthrock:
+        times = effectiveness(b, i, s, b[0].rock)
+        damage(b, i, s, wp.where(times >= 0, (full << wp.max(times, 0)) // 8, full // (8 << wp.max(-times, 0))), -1, hazard, False)
+        return
+    if not grounded(b, i, s, False):
+        return
+    layers = data(b, i, s, hazard)
+    if hazard == V.spikes:
+        damage(b, i, s, wp.where(layers == 1, 3, wp.where(layers == 2, 4, 6)) * full // 24, -1, hazard, False)
+    elif has_type(b, i, s, b[0].poison):
+        drop(b, i, s, V.toxicspikes)
+    elif not (has(b, i, s, V.substitute) or has_type(b, i, s, b[0].steel) or has_ability(b, i, s, A.magicguard)):
+        try_status(b, i, s, wp.where(layers >= 2, TOX, PSN), 1 - s, hazard)
+
+
+@wp.func
+def heal_wishes(b: Batch, i: int, s: int):
+    """Healing Wish and Lunar Dance heal whoever comes in"""
+    slot = active(b, i, s)
+    first = V.healingwish
+    second = V.lunardance
+    if has(b, i, s, V.lunardance) and b[0].on[s, V.lunardance - CB, i] < b[0].on[s, V.healingwish - CB, i]:
+        first = V.lunardance
+        second = V.healingwish
+    for turn in range(2):
+        wish = wp.where(turn == 0, first, second)
+        if has(b, i, s, wish):
+            if hp(b, i, s) > 0:
+                heal_plain(b, i, s, max_hp(b, i, s), wish)
+                b[0].status[s, slot, i] = 0
+                if wish == V.lunardance:
+                    for k in range(MOVES):
+                        if b[0].slot_move[s, k, i] >= 0:
+                            set_pp(b, i, s, k, most_pp(b, i, s, k))
+                drop(b, i, s, wish)
+                b[0].last_move[s, i] = b[0].battle_last_move[i]
+            else:
+                b[0].switch_flag[s, i] = 1
+
+
+@wp.func
+def run_switch(b: Batch, i: int, s: int):
+    """``runSwitch``: hazards, the ``SwitchIn`` event, then the ability and the item start"""
+    slot = active(b, i, s)
+    done = int(0)
+    for turn in range(3):  # hazards in the order they were laid
+        hazard = int(0)
+        oldest = int(1 << 30)
+        for k in range(3):
+            c = wp.where(k == 0, V.spikes, wp.where(k == 1, V.stealthrock, V.toxicspikes))
+            since = b[0].on[s, c - CB, i]
+            if since > done and since < oldest:
+                oldest = since
+                hazard = c
+        if hazard == 0:
+            break
+        done = oldest
+        entry_hazard(b, i, s, hazard)
+    if status(b, i, s) == TOX:
+        b[0].status_time[s, slot, i] = 0
+    if b[0].species[s, slot, i] == S.arceus and b[0].ability[s, i] == A.multitype:
+        shape = b[0].plate_forme[b[0].item_table[held(b, i, s), IC.plate]]
+        if held(b, i, s) != 0 and shape != b[0].forme[s, i]:
+            set_forme(b, i, s, shape)
+    heal_wishes(b, i, s)
+    for k in range(2):
+        if hp(b, i, k) > 0:
+            white_herb(b, i, k, True)
+    if hp(b, i, s) == 0:
+        return
+    start_ability(b, i, s)
+    start_item(b, i, s)
+    if hp(b, i, 1 - s) > 0:
+        drop(b, i, 1 - s, V.substitutebroken)
+
+
+# The end of the turn
+
+
+@wp.func
+def add_late(b: Batch, i: int, effect: int, s: int, speed: int, since: int):
+    n = b[0].late_length[i]
+    if n >= LATE:
+        b[0].problem[i] = 5
+        return
+    b[0].late[0, n, i] = effect
+    b[0].late[1, n, i] = b[0].residual[effect, 0]
+    b[0].late[2, n, i] = b[0].residual[effect, 1]
+    b[0].late[3, n, i] = speed
+    b[0].late[4, n, i] = b[0].residual[effect, 2]
+    b[0].late[5, n, i] = s
+    b[0].late[6, n, i] = since
+    b[0].late_length[i] = n + 1
+
+
+@wp.func
+def add_late_conditions(b: Batch, i: int, s: int, first: int, count: int, speed: int):
+    """Those that count down or act, oldest first"""
+    done = int(0)
+    while True:
+        best = int(-1)
+        oldest = int(1 << 30)
+        for c in range(first, first + count):
+            since = b[0].on[s, c, i]
+            if since > done and since < oldest and (b[0].turns[s, c, i] != 0 or b[0].residual[c + CB, 3] != 0):
+                oldest = since
+                best = c
+        if best < 0:
+            break
+        add_late(b, i, best + CB, s, speed, oldest)
+        done = oldest
+
+
+@wp.func
+def late_order(b: Batch, i: int, j: int, order: wp.vec4i) -> int:
+    """How handler ``j`` compares with one of these keys: negative if it goes first"""
+    if b[0].late[1, j, i] != order[0]:
+        return b[0].late[1, j, i] - order[0]
+    if b[0].late[2, j, i] != order[1]:
+        return order[1] - b[0].late[2, j, i]
+    if b[0].late[3, j, i] != order[2]:
+        return order[2] - b[0].late[3, j, i]
+    return b[0].late[4, j, i] - order[3]
+
+
+@wp.func
+def late_swap(b: Batch, i: int, j: int, k: int):
+    if j != k:
+        for field in range(7):
+            value = b[0].late[field, j, i] + 0
+            b[0].late[field, j, i] = b[0].late[field, k, i]
+            b[0].late[field, k, i] = value
+
+
+@wp.func
+def sort_late(b: Batch, i: int):
+    """``speedSort``"""
+    n = b[0].late_length[i]
+    place = int(0)
+    while place + 1 < n:
+        best = wp.vec4i(b[0].late[1, place, i], b[0].late[2, place, i], b[0].late[3, place, i], b[0].late[4, place, i])
+        for j in range(place + 1, n):
+            if late_order(b, i, j, best) < 0:
+                best = wp.vec4i(b[0].late[1, j, i], b[0].late[2, j, i], b[0].late[3, j, i], b[0].late[4, j, i])
+        ties = int(0)
+        for j in range(place, n):
+            if late_order(b, i, j, best) == 0:
+                late_swap(b, i, place + ties, j)
+                ties += 1
+        for k in range(ties - 1):
+            late_swap(b, i, place + k, place + k + roll(b, i, ties - k))
+        place += ties
+
+
+@wp.func
+def weather_event(b: Batch, i: int, s: int):
+    """The ``Weather`` event for one Pokemon"""
+    sky = b[0].weather[i]
+    if sky == 0:
+        return
+    h = collect(b, i, EV.Weather, s, -1)
+    if h.n > 1:
+        h = sort(b, i, h)
+    full = max_hp(b, i, s)
+    for k in range(h.n):
+        effect = h.effect[k]
+        if weather_suppressed(b, i) or skipped(b, i, effect, s):
+            continue
+        if effect == V.sandstorm or effect == V.hail:
+            damage(b, i, s, full // 16, -1, effect, False)
+        elif effect == A.hydration:
+            if sky == V.raindance and status(b, i, s) != 0:
+                cure_status(b, i, s)
+        elif effect == A.icebody:
+            if sky == V.hail:
+                heal_plain(b, i, s, full // 16, effect)
+        elif effect == A.raindish:
+            if sky == V.raindance:
+                heal_plain(b, i, s, full // 16, effect)
+        elif sky == V.sunnyday:  # Dry Skin and Solar Power
+            damage(b, i, s, full // 8, s, effect, False)
+        elif sky == V.raindance and effect == A.dryskin:
+            heal_plain(b, i, s, full // 8, effect)
+
+
+@wp.func(inline=False)
+def each_weather(b: Batch, i: int):
+    first = first_active(b, i)
+    for k in range(2):
+        s = next_active(first, k)
+        if s >= 0:
+            weather_event(b, i, s)
+
+
+@wp.func
+def expire(b: Batch, i: int, s: int, effect: int):
+    """The End of a condition that has run out"""
+    if effect >= V.raindance and effect <= V.hail:
+        clear_weather(b, i)
+        return
+    if effect == V.futuremove:
+        future_hit(b, i, s)
+        return
+    if effect >= FIRST_VOLATILE + CB and effect < FIRST_VOLATILE + CB + VOLATILE_COUNT and hp(b, i, s) == 0:
+        return
+    if effect == V.twoturnmove:
+        stop_charging(b, i, s)
+        return
+    source = b[0].by[s, effect - CB, i] + 0
+    left = b[0].extra[s, effect - CB, i] + 0
+    if effect == V.lockedmove:
+        if left <= 1:
+            add_volatile(b, i, s, V.confusion, s, V.lockedmove)
+    elif effect == V.perishsong:
+        faint(b, i, s, -1, V.perishsong)
+    elif effect == V.yawn:
+        try_status(b, i, s, SLP, wp.where(source >= 0, 1 - s, -1), V.yawn)
+    elif effect == V.wish:
+        if not fainted(b, i, s):
+            heal_plain(b, i, s, max_hp(b, i, s) // 2, V.wish)
+    drop(b, i, s, effect)
+
+
+@wp.func
+def residual_condition(b: Batch, i: int, s: int, effect: int):
+    """``onResidual`` of statuses, volatiles and weather"""
+    full = max_hp(b, i, s)
+    slot = active(b, i, s)
+    foe = 1 - s
+    if effect == V.brn or effect == V.psn:
+        damage(b, i, s, full // 8, -1, effect, False)
+    elif effect == V.tox:
+        b[0].status_time[s, slot, i] = wp.min(b[0].status_time[s, slot, i] + 1, 15)
+        damage(b, i, s, wp.max(full // 16, 1) * b[0].status_time[s, slot, i], -1, effect, False)
+    elif effect == V.aquaring or effect == V.ingrain:
+        heal_plain(b, i, s, full // 16, effect)
+    elif effect == V.curse or effect == V.nightmare:
+        damage(b, i, s, full // 4, -1, effect, False)
+    elif effect == V.leechseed:
+        if not fainted(b, i, foe) and hp(b, i, foe) > 0:
+            done = damage(b, i, s, full // 8, foe, effect, False)
+            if done > 0:
+                heal(b, i, foe, done, s, effect)
+    elif effect == V.partiallytrapped:
+        if active(b, i, foe) != b[0].by[s, effect - CB, i] or b[0].in_play[foe, i] == 0 or hp(b, i, foe) == 0 or b[0].active_turns[foe, i] == 0:
+            drop(b, i, s, effect)
+        else:
+            damage(b, i, s, full // 16, -1, effect, False)
+    elif effect == V.encore:
+        k = find_move(b, i, s, data(b, i, s, V.encore))
+        gone = k < 0
+        if k >= 0:
+            gone = b[0].slot_pp[s, k, i] <= 0
+        if gone and hp(b, i, s) > 0:
+            drop(b, i, s, effect)
+    elif effect == V.uproar or effect == V.rollout or effect == V.iceball:
+        if b[0].last_move[s, i] == M.struggle:
+            drop(b, i, s, effect)
+    elif effect == V.lockedmove:
+        b[0].extra[s, effect - CB, i] = b[0].extra[s, effect - CB, i] - 1
+        if status(b, i, s) == SLP:
+            drop(b, i, s, effect)
+    elif effect == V.sandstorm or effect == V.hail:
+        if not weather_suppressed(b, i):
+            each_weather(b, i)
+    elif effect == V.raindance or effect == V.sunnyday:
+        each_weather(b, i)
+
+
+@wp.func
+def residual_holder(b: Batch, i: int, s: int, effect: int):
+    """``onResidual`` of abilities and items"""
+    full = max_hp(b, i, s)
+    if effect == A.baddreams:
+        if hp(b, i, s) > 0 and hp(b, i, 1 - s) > 0 and status(b, i, 1 - s) == SLP:
+            damage(b, i, 1 - s, max_hp(b, i, 1 - s) // 8, s, effect, False)
+    elif effect == A.shedskin:
+        if hp(b, i, s) > 0 and status(b, i, s) != 0:
+            if roll(b, i, 100) < 33:
+                cure_status(b, i, s)
+    elif effect == A.speedboost:
+        if b[0].active_turns[s, i] != 0:
+            boost_one(b, i, s, SPE, 1, s)
+    elif effect == A.truant:
+        if has(b, i, s, V.truant) and hp(b, i, s) > 0:
+            drop(b, i, s, V.truant)
+        else:
+            add_volatile(b, i, s, V.truant, s, effect)
+    elif effect == A.slowstart:
+        if b[0].active_turns[s, i] != 0 and b[0].ability_data[s, i] > 0:
+            b[0].ability_data[s, i] = b[0].ability_data[s, i] - 1
+    elif effect == I.leftovers:
+        heal_plain(b, i, s, full // 16, effect)
+    elif effect == I.blacksludge:
+        if has_type(b, i, s, b[0].poison):
+            heal_plain(b, i, s, full // 16, effect)
+        else:
+            damage(b, i, s, full // 8, -1, effect, False)
+    elif effect == I.stickybarb:
+        damage(b, i, s, full // 8, -1, effect, False)
+    elif effect == I.flameorb:
+        try_status(b, i, s, BRN, s, effect)
+    elif effect == I.toxicorb:
+        try_status(b, i, s, TOX, s, effect)
+    elif effect == I.micleberry:
+        if hungry(b, i, s):
+            eat_item(b, i, s)
+    elif effect == I.whiteherb:
+        white_herb(b, i, s, False)
+
+
+@wp.func
+def residual(b: Batch, i: int):
+    """The ``Residual`` field event"""
+    b[0].late_length[i] = 0
+    add_late_conditions(b, i, 0, V.gravity - CB, 2, 0)
+    if b[0].weather[i] != 0:
+        add_late(b, i, b[0].weather[i], 0, 0, b[0].on[0, b[0].weather[i] - CB, i])
+    for s in range(2):
+        speed = b[0].speed[s, i] + 0
+        add_late_conditions(b, i, s, V.lightscreen - CB, V.toxicspikes - V.lightscreen + 1, 0)
+        if status(b, i, s) != 0 and b[0].residual[CB + status(b, i, s) - 1, 3] != 0:
+            add_late(b, i, CB + status(b, i, s) - 1, s, speed, 0)
+        add_late_conditions(b, i, s, FIRST_VOLATILE, VOLATILE_COUNT, speed)
+        if b[0].residual[b[0].ability[s, i], 3] != 0:
+            add_late(b, i, b[0].ability[s, i], s, speed, 0)
+        if b[0].residual[held(b, i, s), 3] != 0:
+            add_late(b, i, held(b, i, s), s, speed, b[0].item_order[s, i])
+        add_late_conditions(b, i, s, V.futuremove - CB, 4, speed)
+    sort_late(b, i)
+    for k in range(b[0].late_length[i]):
+        effect = b[0].late[0, k, i]
+        s = b[0].late[5, k, i]
+        since = b[0].late[6, k, i]
+        c = effect - CB
+        if effect >= CB:
+            volatile = c >= FIRST_VOLATILE and c < FIRST_VOLATILE + VOLATILE_COUNT
+            if (volatile or c < FIRST_VOLATILE) and fainted(b, i, s):
+                continue
+            if c < FIRST_VOLATILE:
+                if status(b, i, s) != c + 1:
+                    continue
+            else:
+                if b[0].on[s, c, i] != since:
+                    continue
+                if b[0].turns[s, c, i] != 0:
+                    b[0].turns[s, c, i] = b[0].turns[s, c, i] - 1
+                    if b[0].turns[s, c, i] == 0:
+                        expire(b, i, s, effect)
+                        if b[0].ended[i] != 0:
+                            return
+                        continue
+            if b[0].residual[effect, 3] != 0:
+                residual_condition(b, i, s, effect)
+        else:
+            if fainted(b, i, s):
+                continue
+            if effect < ITEM_BASE:
+                if b[0].ability[s, i] != effect or ignores_ability(b, i, s):
+                    continue
+            elif held(b, i, s) != effect or b[0].item_order[s, i] != since or ignores_item(b, i, s):
+                continue
+            residual_holder(b, i, s, effect)
+        faint_messages(b, i, False, True)
+        if b[0].ended[i] != 0:
+            return
+
+
+# The next request
+
+
+@wp.func
+def disable_others(b: Batch, i: int, s: int, row: int):
+    for k in range(MOVES):
+        if b[0].slot_move[s, k, i] != row:
+            b[0].slot_disabled[s, k, i] = 1
+
+
+@wp.func
+def disable_moves(b: Batch, i: int, s: int):
+    """The ``DisableMove`` event"""
+    for k in range(MOVES):
+        b[0].slot_disabled[s, k, i] = 0
+    h = collect(b, i, EV.DisableMove, s, -1)
+    if h.n > 1:
+        h = sort(b, i, h)
+    for j in range(h.n):
+        effect = h.effect[j]
+        if effect == V.choicelock:
+            row = data(b, i, s, V.choicelock)
+            if b[0].item_table[held(b, i, s), IC.choice] == 0 or not known(b, i, s, row):
+                if hp(b, i, s) > 0:
+                    drop(b, i, s, V.choicelock)
+            elif not ignores_item(b, i, s):
+                disable_others(b, i, s, row)
+        elif effect == V.encore:
+            if known(b, i, s, data(b, i, s, V.encore)):
+                disable_others(b, i, s, data(b, i, s, V.encore))
+        else:
+            for k in range(MOVES):
+                row = b[0].slot_move[s, k, i]
+                if row < 0:
+                    continue
+                off = False
+                if effect == V.disable:
+                    off = row == data(b, i, s, V.disable)
+                elif effect == V.gravity:
+                    off = b[0].move[row, C.gravity] != 0
+                elif effect == V.healblock:
+                    off = b[0].move[row, C.heal] != 0
+                elif effect == V.taunt:
+                    off = b[0].move[row, C.category] == 2
+                elif effect == V.torment:
+                    off = row == b[0].last_move[s, i] and row != M.struggle
+                elif effect == V.imprison:
+                    off = known(b, i, h.holder[j], row) and row != M.struggle
+                if off:
+                    b[0].slot_disabled[s, k, i] = 1
+
+
+@wp.func
+def trap_check(b: Batch, i: int, s: int):
+    """The ``TrapPokemon`` and ``MaybeTrapPokemon`` events"""
+    b[0].trapped[s, i] = 0
+    b[0].maybe_trapped[s, i] = 0
+    foe = 1 - s
+    for event in range(2):
+        h = collect(b, i, wp.where(event == 0, EV.TrapPokemon, EV.MaybeTrapPokemon), s, -1)
+        if h.n > 1:
+            h = sort(b, i, h)
+        caught = int(0)
+        for k in range(h.n):
+            effect = h.effect[k]
+            if skipped(b, i, effect, h.holder[k]):
+                continue
+            if effect == I.shedshell:
+                caught = 0
+            elif effect == A.arenatrap:
+                if grounded(b, i, s, False):
+                    caught = 1
+            elif effect == A.magnetpull:
+                if has_type(b, i, s, b[0].steel):
+                    caught = 1
+            elif effect == A.shadowtag:
+                if not has_ability(b, i, s, A.shadowtag):
+                    caught = 1
+            elif effect == V.partiallytrapped:
+                if active(b, i, foe) == b[0].by[s, effect - CB, i] and b[0].in_play[foe, i] != 0:
+                    caught = 1
+            else:  # Ingrain, Mean Look
+                caught = 1
+        if event == 0:
+            b[0].trapped[s, i] = caught
+        else:
+            b[0].maybe_trapped[s, i] = caught
+
+
+@wp.func
+def end_turn(b: Batch, i: int):
+    """``endTurn``"""
+    b[0].turn[i] = b[0].turn[i] + 1
+    for s in range(2):
+        b[0].newly_switched[s, i] = 0
+        b[0].last_result[s, i] = b[0].result[s, i]
+        b[0].result[s, i] = 0
+        if b[0].turn[i] != 1:
+            b[0].hurt_this_turn[s, i] = 0
+        disable_moves(b, i, s)
+        foe = 1 - s
+        for slot in range(TEAM):
+            b[0].damaged_this_turn[s, slot, i] = 0
+            if slot != active(b, i, foe) or b[0].in_play[foe, i] == 0:
+                b[0].attack_time[s, slot, i] = 0
+                b[0].damage_time[s, slot, i] = 0
+        trap_check(b, i, s)
+        if not fainted(b, i, s):
+            b[0].active_turns[s, i] = b[0].active_turns[s, i] + 1
+    if b[0].turn[i] > MAX_TURNS:
+        b[0].ended[i] = 1
+        return
+    for s in range(2):
+        b[0].request[s, i] = MOVE
+        if locked_move(b, i, s) != -1:
+            b[0].trapped[s, i] = 1
+
+
+# Actions
+
+
+@wp.func(inline=False)
+def finish_action(b: Batch, i: int):
+    """The end of ``runAction``"""
+    for s in range(2):
+        if b[0].force_switch[s, i] != 0:
+            b[0].force_switch[s, i] = 0
+            if hp(b, i, s) > 0:
+                drag_in(b, i, s)
+    clear_active_move(b, i, False)
+    faint_messages(b, i, False, True)
+    if b[0].ended[i] != 0:
+        return
+    if b[0].queue_length[i] == 0:
+        for s in range(2):
+            if fainted(b, i, s):
+                b[0].status[s, active(b, i, s), i] = 0
+                b[0].switch_flag[s, i] = 1
+    elif b[0].queue[0, 0, i] == INSTASWITCH:
+        return
+    asked = int(0)
+    for s in range(2):
+        if b[0].switch_flag[s, i] != 0:
+            if bench_left(b, i, s) == 0:
+                b[0].switch_flag[s, i] = 0
+            elif hp(b, i, s) > 0 and b[0].skip_switch_out[s, i] == 0:
+                before_switch_out(b, i, s)
+                b[0].skip_switch_out[s, i] = 1
+                faint_messages(b, i, False, True)
+                if b[0].ended[i] != 0:
+                    return
+    for s in range(2):
+        if b[0].switch_flag[s, i] != 0:
+            b[0].request[s, i] = SWITCH
+            asked = 1
+    if asked == 0:
+        each_update(b, i)
+
+
+@wp.func
+def before_turn(b: Batch, i: int):
+    """The ``BeforeTurn`` event: Custap Berry and Quick Claw put their holder first"""
+    first = first_active(b, i)
+    for turn in range(2):
+        s = next_active(first, turn)
+        if s < 0:
+            continue
+        item = held(b, i, s)
+        if (item != I.custapberry and item != I.quickclaw) or ignores_item(b, i, s):
+            continue
+        ready = False
+        if item == I.quickclaw:
+            ready = roll(b, i, 5) == 0
+        else:
+            ready = 4 * hp(b, i, s) <= max_hp(b, i, s) or (2 * hp(b, i, s) <= max_hp(b, i, s) and b[0].ability[s, i] == A.gluttony)
+        k = will_move(b, i, s)
+        if ready and k >= 0 and will_move(b, i, 1 - s) >= 0:
+            a = queued(b, i, k)
+            speed = action_speed(b, i, s)
+            b[0].speed[s, i] = speed
+            insert_action(b, i, Action(CUSTAP, a[1] + 1, speed, s, a[4], a[5]))
+
+
+@wp.func
+def jump_ahead(b: Batch, i: int, s: int, slot: int):
+    """The ``Custap`` event: use the move now, as an action of its own"""
+    item = held(b, i, s)
+    if active(b, i, s) != slot or b[0].in_play[s, i] == 0 or (item != I.custapberry and item != I.quickclaw) or ignores_item(b, i, s):
+        return
+    k = will_move(b, i, s)
+    if k < 0:
+        return
+    a = queued(b, i, k)
+    if item == I.custapberry:
+        if not eat_item(b, i, s):
+            return
+    cancel_actions(b, i, s, slot)
+    if fainted(b, i, s):
+        return
+    run_move(b, i, s, a[5], wp.where(item == I.quickclaw, FROM_ITEM, -1))
+    finish_action(b, i)
+
+
+@wp.func
+def run_action(b: Batch, i: int, a: Action):
+    """``runAction``"""
+    kind = a[0]
+    s = a[3]
+    slot = a[4]
+    if kind == USE_MOVE or kind == BEFORE_MOVE:
+        if active(b, i, s) != slot or b[0].in_play[s, i] == 0:
+            return
+        if kind == USE_MOVE:
+            run_move(b, i, s, a[5], -1)
+        else:
+            row = a[5]
+            add_volatile(b, i, s, wp.where(row == M.focuspunch, V.focuspunch, wp.where(row == M.pursuit, V.pursuit,
+                    wp.where(row == M.counter, V.counter, V.mirrorcoat))), s, FX.move + row)
+    elif kind == CUSTAP:
+        jump_ahead(b, i, s, slot)
+        if b[0].ended[i] != 0 or b[0].request[0, i] != WAIT or b[0].request[1, i] != WAIT:
+            return
+    elif kind == INSTASWITCH or kind == SWITCH_OUT:
+        if not bring_in(b, i, s, a[5] & 7, (a[5] >> 3) - 1, False):
+            # The switch goes on once the Pokemon that Pursuit felled has fainted
+            for k in range(b[0].queue_length[i], 0, -1):
+                place_action(b, i, k, queued(b, i, k - 1))
+            place_action(b, i, 0, a)
+            b[0].queue_length[i] = b[0].queue_length[i] + 1
+    elif kind == RUN_SWITCH:
+        run_switch(b, i, s)
+    elif kind == BEFORE_TURN:
+        before_turn(b, i)
+    else:
+        clear_active_move(b, i, True)
+        update_speed(b, i)
+        residual(b, i)
+    finish_action(b, i)
+
+
+@wp.func(inline=False)
+def turn_loop(b: Batch, i: int):
+    """``turnLoop``, up to the next request or the end of the battle"""
+    if b[0].mid_turn[i] == 0:
+        b[0].mid_turn[i] = 1
+        for k in range(b[0].queue_length[i], 0, -1):
+            place_action(b, i, k, queued(b, i, k - 1))
+        place_action(b, i, 0, Action(BEFORE_TURN, 0, 1, -1, -1, 0))
+        n = b[0].queue_length[i] + 1
+        place_action(b, i, n, Action(RESIDUAL, 0, 1, -1, -1, 0))
+        b[0].queue_length[i] = n + 1
+    while b[0].queue_length[i] > 0:
+        a = queued(b, i, 0)
+        remove_action(b, i, 0)
+        run_action(b, i, a)
+        if b[0].ended[i] != 0 or b[0].request[0, i] != WAIT or b[0].request[1, i] != WAIT:
+            return
+    end_turn(b, i)
+    b[0].mid_turn[i] = 0
+
+
+# Choices
+
+
+@wp.func
+def usable(b: Batch, i: int, s: int, k: int) -> bool:
+    return b[0].slot_move[s, k, i] >= 0 and b[0].slot_pp[s, k, i] > 0 and b[0].slot_disabled[s, k, i] == 0
+
+
+@wp.func(inline=False)
+def legal(b: Batch, i: int, s: int, action: int) -> bool:
+    """Whether a side may choose this action now. Action 0 is also the move a Pokemon is locked into, and Struggle when it has no other."""
+    request = b[0].request[s, i]
+    if request == WAIT:
+        return False
+    if action < MOVES:
+        if request != MOVE:
+            return False
+        if locked_move(b, i, s) != -1:
+            return action == 0
+        none = not (usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3))
+        return usable(b, i, s, action) or (action == 0 and none)
+    position = action - MOVES
+    if position == 0 or position >= b[0].size[s, i] or (request == MOVE and b[0].trapped[s, i] != 0):
+        return False
+    return b[0].hp[s, b[0].order[s, position, i], i] > 0
+
+
+@wp.func
+def chosen_move(b: Batch, i: int, s: int, action: int) -> int:
+    locked = locked_move(b, i, s)
+    if locked != -1:
+        return locked
+    if usable(b, i, s, action):
+        return b[0].slot_move[s, action, i]
+    return M.struggle
+
+
+@wp.func
+def add_action(b: Batch, i: int, a: Action):
+    n = b[0].queue_length[i]
+    place_action(b, i, n, a)
+    b[0].queue_length[i] = n + 1
+
+
+@wp.func
+def resolve(b: Batch, i: int, s: int, request: int, choice: int):
+    """``resolveAction``"""
+    slot = active(b, i, s)
+    if choice >= MOVES:
+        speed = action_speed(b, i, s)
+        flag = b[0].switch_flag[s, i]
+        b[0].switch_flag[s, i] = 0
+        target = b[0].order[s, choice - MOVES, i] + 8 * wp.max(flag - 1, 0)
+        add_action(b, i, Action(wp.where(request == SWITCH, INSTASWITCH, SWITCH_OUT), 0, speed, s, slot, target))
+        return
+    row = chosen_move(b, i, s, choice)
+    if row == M.focuspunch or row == M.pursuit or row == M.counter or row == M.mirrorcoat:
+        add_action(b, i, Action(BEFORE_MOVE, 0, action_speed(b, i, s), s, slot, row))
+    late = int(0)
+    if (held(b, i, s) == I.laggingtail or held(b, i, s) == I.fullincense) and not ignores_item(b, i, s):
+        late = 2
+    elif has_ability(b, i, s, A.stall):
+        late = 1
+    priority = 0
+    if row >= 0:
+        priority = 10 * b[0].move[row, C.priority]
+    if late > 0:
+        order = -speed_stat(b, i, s)
+    else:
+        order = action_speed(b, i, s)
+    add_action(b, i, Action(USE_MOVE, priority - late, order, s, slot, row))
+
+
+@wp.func
+def sort_queue(b: Batch, i: int, first: int):
+    """``speedSort`` for the actions from ``first``"""
+    n = b[0].queue_length[i]
+    place = int(first)
+    while place + 1 < n:
+        best = queued(b, i, place)
+        for j in range(place + 1, n):
+            if compare(queued(b, i, j), best) < 0:
+                best = queued(b, i, j)
+        ties = int(0)
+        for j in range(place, n):
+            a = queued(b, i, j)
+            if compare(a, best) == 0:
+                place_action(b, i, j, queued(b, i, place + ties))
+                place_action(b, i, place + ties, a)
+                ties += 1
+        for k in range(ties - 1):
+            other = place + k + roll(b, i, ties - k)
+            a = queued(b, i, other)
+            place_action(b, i, other, queued(b, i, place + k))
+            place_action(b, i, place + k, a)
+        place += ties
+
+
+@wp.func
+def choose(b: Batch, i: int, first: int, second: int):
+    """``commitChoices``: queue both sides' choices ahead of what is left of the turn, and play until the next request"""
+    if b[0].ended[i] != 0:
+        return
+    update_speed(b, i)
+    choices = wp.vec2i(first, second)
+    waiting = b[0].queue_length[i] + 0
+    for s in range(2):
+        request = b[0].request[s, i] + 0
+        b[0].request[s, i] = WAIT
+        if request == MOVE or (request == SWITCH and choices[s] >= MOVES):
+            resolve(b, i, s, request, choices[s])
+    sort_queue(b, i, waiting)
+    total = b[0].queue_length[i] + 0
+    for turn in range(waiting):  # the new actions go first
+        a = queued(b, i, 0)
+        remove_action(b, i, 0)
+        place_action(b, i, total - 1, a)
+        b[0].queue_length[i] = total
+    turn_loop(b, i)
+
+
+@wp.func(inline=False)
+def start_battle(b: Batch, i: int):
+    """``start``: full health, then both leads enter."""
+    for s in range(2):
+        for slot in range(TEAM):
+            b[0].species[s, slot, i] = b[0].start_species[s, slot, i]
+            b[0].item[s, slot, i] = b[0].start_item[s, slot, i]
+            b[0].base_ability[s, slot, i] = b[0].start_ability[s, slot, i]
+            b[0].hp[s, slot, i] = b[0].max_hp[s, slot, i]
+            b[0].status[s, slot, i] = 0
+            b[0].status_time[s, slot, i] = 0
+            b[0].fainted[s, slot, i] = 0
+            b[0].knocked_off[s, slot, i] = 0
+            b[0].order[s, slot, i] = slot
+            for k in range(MOVES):
+                row = b[0].start_moves[s, slot, k, i]
+                b[0].moves[s, slot, k, i] = row
+                b[0].pp[s, slot, k, i] = 0
+                if row >= 0:
+                    b[0].pp[s, slot, k, i] = b[0].move[row, C.pp]
+        for c in range(b[0].on.shape[1]):
+            b[0].on[s, c, i] = 0
+        b[0].left[s, i] = b[0].size[s, i]
+        b[0].request[s, i] = WAIT
+        b[0].last_item[s, i] = 0
+        b[0].in_play[s, i] = 0
+        b[0].speed[s, i] = 0
+        b[0].ability_data[s, i] = 0
+        b[0].skip_switch_out[s, i] = 0
+    b[0].weather[i] = 0
+    b[0].moving[i] = 0
+    b[0].user[i] = 0
+    b[0].aim[i] = 0
+    b[0].absent[i] = 0
+    b[0].battle_last_move[i] = -1
+    b[0].queue_length[i] = 0
+    b[0].faints[i] = 0
+    b[0].clock[i] = 0
+    b[0].problem[i] = 0
+    b[0].turn[i] = 0
+    b[0].mid_turn[i] = 1
+    b[0].ended[i] = 0
+    b[0].winner[i] = -1
+    for s in range(2):
+        clear_volatile(b, i, s, True, False)
+        b[0].in_play[s, i] = 1
+        b[0].active_turns[s, i] = 0
+        b[0].move_actions[s, i] = 0
+        b[0].clock[i] = b[0].clock[i] + 1
+        b[0].item_order[s, i] = b[0].clock[i]
+        for k in range(MOVES):
+            b[0].slot_used[s, k, i] = 0
+            b[0].slot_disabled[s, k, i] = 0
+        b[0].speed[s, i] = action_speed(b, i, s)
+        speed = action_speed(b, i, s)
+        insert_action(b, i, Action(RUN_SWITCH, 0, speed, s, 0, 0))
+    each_update(b, i)
+    turn_loop(b, i)

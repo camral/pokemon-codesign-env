@@ -1,0 +1,576 @@
+"""The move in use, whether it hits, and how much damage it does: Gen 4's ``getDamage``, ``modifyDamage`` and ``hitStepAccuracy``.
+
+``b.mv`` holds a copy of the move's row that the move can change while it is used, as Showdown's ActiveMove. ``u`` is the user's side, ``t`` the
+target's.
+"""
+
+import warp as wp
+
+from .effects import *  # noqa: F403
+from .events import *  # noqa: F403
+from .state import *  # noqa: F403
+from .tables import EV, PREFIXES
+
+COLUMNS, OWN_COLUMNS = len(COLUMN), COLUMN["hit"]
+
+
+# The move in use
+
+
+@wp.func
+def set_mv(b: Batch, i: int, column: int, value: int):
+    b[0].mv[column, i] = value
+
+
+@wp.func
+def load_move(b: Batch, i: int, row: int):
+    """``getActiveMove``. A negative row is a move without data: -1 for hitting oneself, -2 for recharging."""
+    for column in range(COLUMNS):
+        b[0].mv[column, i] = 0
+    if row >= 0:
+        for column in range(OWN_COLUMNS):
+            b[0].mv[column, i] = b[0].move[row, column]
+    else:
+        b[0].mv[C.row, i] = row
+        b[0].mv[C.type, i] = b[0].no_type
+    b[0].mv[C.caller, i] = -1
+
+
+@wp.func
+def set_active_move(b: Batch, i: int, u: int, t: int):
+    b[0].moving[i] = 1
+    b[0].user[i] = u
+    b[0].aim[i] = t
+
+
+@wp.func
+def clear_active_move(b: Batch, i: int, failed: bool):
+    """``clearActiveMove``"""
+    if b[0].moving[i] != 0:
+        if not failed:
+            b[0].battle_last_move[i] = b[0].mv[C.row, i]
+        b[0].moving[i] = 0
+        b[0].user[i] = -1
+        b[0].aim[i] = -1
+
+
+@wp.func
+def user_slot(b: Batch, i: int, u: int) -> int:
+    if b[0].absent[i] != 0:
+        return b[0].absent[i] - 1
+    return active(b, i, u)
+
+
+# Accuracy
+
+
+@wp.func
+def semi_invulnerable(b: Batch, i: int, s: int) -> bool:
+    return has(b, i, s, V.fly) or has(b, i, s, V.bounce) or has(b, i, s, V.dig) or has(b, i, s, V.dive) or has(b, i, s, V.shadowforce)
+
+
+@wp.func
+def locked_on(b: Batch, i: int, u: int, t: int) -> bool:
+    """Whether Lock-On makes the user's move hit"""
+    return b[0].absent[i] == 0 and u != t and has(b, i, u, V.lockon) and b[0].by[u, V.lockon - CB, i] == active(b, i, t)
+
+
+@wp.func
+def no_guard(b: Batch, i: int, u: int, t: int) -> bool:
+    if hp(b, i, t) > 0 and has_ability(b, i, t, A.noguard):
+        return True
+    return b[0].absent[i] == 0 and hp(b, i, u) > 0 and has_ability(b, i, u, A.noguard)
+
+
+@wp.func(inline=False)
+def out_of_reach(b: Batch, i: int, u: int, t: int) -> bool:
+    """The ``Invulnerability`` event"""
+    if not semi_invulnerable(b, i, t):
+        return False
+    if no_guard(b, i, u, t) or locked_on(b, i, u, t):
+        return False
+    row = mv(b, i, C.row)
+    if has(b, i, t, V.fly) or has(b, i, t, V.bounce):
+        return not (row == M.gust or row == M.twister or row == M.skyuppercut or row == M.thunder)
+    if has(b, i, t, V.dig):
+        return not (row == M.earthquake or row == M.magnitude)
+    if has(b, i, t, V.dive):
+        return not (row == M.surf or row == M.whirlpool)
+    return True
+
+
+@wp.func
+def tenths(value: wp.float64, numerator: int) -> wp.float64:
+    """``value * 0.9`` and the like in doubles: Warp would round the constant to a float"""
+    return value * (wp.float64(numerator) / wp.float64(10.0))
+
+
+@wp.func
+def scaled_accuracy(accuracy: wp.float64, stage: int) -> wp.float64:
+    three = wp.float64(3.0)
+    if stage > 0:
+        return accuracy * (wp.float64(3 + stage) / three)
+    return accuracy / (wp.float64(3 - stage) / three)
+
+
+@wp.func
+def stage_accuracy(b: Batch, i: int, u: int, t: int) -> wp.float64:
+    """The move's accuracy with both Pokemon's stages, in doubles because Showdown compares the draw with an unrounded number"""
+    accuracy = wp.float64(mv(b, i, C.accuracy))
+    stage = int(0)
+    if b[0].absent[i] == 0:
+        stage = wp.clamp(boost_event(b, i, u, ACCURACY, b[0].boosts[u, ACCURACY, i]), -6, 6)
+    accuracy = scaled_accuracy(accuracy, stage)
+    stage = wp.clamp(boost_event(b, i, t, EVASION, b[0].boosts[t, EVASION, i]), -6, 6)
+    three = wp.float64(3.0)
+    if stage > 0:
+        accuracy = accuracy / (wp.float64(3 + stage) / three)
+    elif stage < 0:
+        accuracy = accuracy * (wp.float64(3 - stage) / three)
+    return accuracy
+
+
+@wp.func
+def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure: bool) -> wp.float64:
+    """The ``ModifyAccuracy`` event. With ``sure`` the accuracy is ``true``, which no handler changes."""
+    h = collect(b, i, EV.ModifyAccuracy, t, u)
+    if b[0].absent[i] != 0:
+        slot = b[0].absent[i] - 1
+        ability = b[0].base_ability[u, slot, i]
+        item = b[0].item[u, slot, i]
+        callback = EV.ModifyAccuracy * PREFIXES + SOURCE
+        h = add_handler(b, i, h, callback, ability, 2, 0)
+        if ability != A.klutz or b[0].item_table[item, IC.ignores_klutz] != 0:
+            h = add_handler(b, i, h, callback, item, 2, 0)
+    if h.n == 0:
+        return accuracy
+    h = sort(b, i, h)
+    modifier = int(4096)
+    value = wp.float64(accuracy)
+    for k in range(h.n):
+        effect = h.effect[k]
+        holder = h.holder[k]
+        if holder < 2:
+            if skipped(b, i, effect, holder):
+                continue
+        if effect == V.micleberry:
+            drop(b, i, u, V.micleberry)
+        if sure:
+            continue
+        if effect == V.micleberry:
+            value = tenths(value, 12)
+        elif effect == A.compoundeyes:
+            modifier = chain(modifier, 5324)
+        elif effect == A.hustle:
+            if mv(b, i, C.category) == 0:
+                modifier = chain(modifier, 3276)
+        elif effect == A.sandveil:
+            if weather(b, i) == V.sandstorm:
+                modifier = chain(modifier, 3276)
+        elif effect == A.snowcloak:
+            if weather(b, i) == V.hail:
+                modifier = chain(modifier, 3276)
+        elif effect == A.tangledfeet:
+            if has(b, i, t, V.confusion):
+                modifier = chain(modifier, 2048)
+        elif effect == I.brightpowder or effect == I.laxincense:
+            value = tenths(value, 9)
+        elif effect == I.widelens:
+            value = tenths(value, 11)
+        elif effect == I.zoomlens:
+            if will_move(b, i, t) < 0:
+                value = tenths(value, 12)
+        elif effect == V.gravity:
+            modifier = chain(modifier, 6840)
+    if value == wp.floor(value):  # Showdown applies the modifier only to whole numbers
+        return wp.float64(modify(int(value), modifier))
+    return value
+
+
+@wp.func
+def accuracy_event(b: Batch, i: int, u: int, t: int) -> bool:
+    """The ``Accuracy`` event: whether No Guard or Lock-On makes the move hit"""
+    h = collect(b, i, EV.Accuracy, t, u)
+    if h.n == 0:
+        return False
+    h = sort(b, i, h)
+    sure = int(0)
+    for k in range(h.n):
+        effect = h.effect[k]
+        holder = h.holder[k]
+        if skipped(b, i, effect, holder):
+            continue
+        if effect == A.noguard:
+            sure += int(b[0].absent[i] == 0 or holder == t)
+        elif effect == V.lockon:
+            sure += int(locked_on(b, i, u, t))
+    return sure > 0
+
+
+@wp.func(inline=False)
+def hits(b: Batch, i: int, u: int, t: int) -> bool:
+    """``hitStepAccuracy`` and the check that Triple Kick repeats"""
+    sure = mv(b, i, C.accuracy) == 0
+    accuracy = wp.float64(mv(b, i, C.accuracy))
+    if mv(b, i, C.ohko) != 0:
+        if not semi_invulnerable(b, i, t):
+            lead = b[0].level[u, user_slot(b, i, u), i] - b[0].level[t, active(b, i, t), i]
+            if lead < 0:
+                return False
+            accuracy = wp.float64(30 + lead)
+    else:
+        if not sure:
+            accuracy = stage_accuracy(b, i, u, t)
+        accuracy = modify_accuracy(b, i, u, t, accuracy, sure)
+    if accuracy_event(b, i, u, t) or sure:
+        return True
+    return wp.float64(roll(b, i, 100)) < accuracy
+
+
+# Base power
+
+
+@wp.func
+def weight_power(b: Batch, i: int, t: int) -> int:
+    weight = b[0].species_table[b[0].forme[t, i], 3]
+    return 20 + 20 * (int(weight >= 100) + int(weight >= 250) + int(weight >= 500) + int(weight >= 1000) + int(weight >= 2000))
+
+
+@wp.func
+def flail_power(ratio: int) -> int:
+    if ratio < 2:
+        return 200
+    if ratio < 6:
+        return 150
+    if ratio < 13:
+        return 100
+    if ratio < 22:
+        return 80
+    if ratio < 43:
+        return 40
+    return 20
+
+
+@wp.func
+def rolling_power(b: Batch, i: int, u: int, volatile: int, power: int) -> int:
+    """Rollout and Ice Ball double with every hit in a row."""
+    value = power
+    c = volatile - CB
+    if b[0].on[u, c, i] != 0:
+        value = power << b[0].data[u, c, i]
+        if status(b, i, u) != SLP:
+            b[0].data[u, c, i] = b[0].data[u, c, i] + 1
+            if b[0].data[u, c, i] < 5:
+                b[0].turns[u, c, i] = 2
+    if has(b, i, u, V.defensecurl):
+        value *= 2
+    return value
+
+
+@wp.func
+def trump_power(b: Batch, i: int, u: int) -> int:
+    row = mv(b, i, C.row)
+    if mv(b, i, C.caller) != -1:
+        row = mv(b, i, C.caller)
+    if row < 0:
+        return 40
+    k = find_move(b, i, u, row)
+    if k < 0:
+        return 40
+    left = b[0].slot_pp[u, k, i]
+    if left == 0:
+        return 200
+    if left == 1:
+        return 80
+    if left == 2:
+        return 60
+    if left == 3:
+        return 50
+    return 40
+
+
+@wp.func
+def move_power(b: Batch, i: int, u: int, t: int) -> int:
+    """``basePowerCallback``, or the move's own power"""
+    row = mv(b, i, C.row)
+    power = mv(b, i, C.power)
+    if row == M.beatup:
+        return wp.where(mv(b, i, C.allies) == 0, NULL, 10)
+    if row == M.crushgrip or row == M.wringout:
+        return hp(b, i, t) * 120 // max_hp(b, i, t) + 1
+    if row == M.flail or row == M.reversal:
+        return flail_power(wp.max(hp(b, i, u) * 64 // max_hp(b, i, u), 1))
+    if row == M.furycutter:
+        if not has(b, i, u, V.furycutter) or mv(b, i, C.hit) == 1:
+            add_volatile(b, i, u, V.furycutter, u, FX.move + M.furycutter)
+        return wp.clamp(power * data(b, i, u, V.furycutter), 1, 160)
+    if row == M.payback:
+        return wp.where(will_move(b, i, t) >= 0, 50, 100)
+    if row == M.pursuit:
+        return wp.where(b[0].called_back[t, i] != 0 or b[0].switch_flag[t, i] != 0, 2 * power, power)
+    if row == M.assurance:
+        return wp.where(b[0].hurt_this_turn[t, i] != 0, 2 * power, power)
+    if row == M.gyroball:
+        theirs = speed_stat(b, i, t)
+        own = speed_stat(b, i, u)
+        return wp.min(25 * theirs // wp.max(own, 1) + 1, 150)
+    if row == M.smellingsalts:
+        return wp.where(status(b, i, t) == PAR, 2 * power, power)
+    if row == M.wakeupslap:
+        return wp.where(status(b, i, t) == SLP, 2 * power, power)
+    if row == M.frustration:
+        return wp.max((255 - b[0].happiness[u, active(b, i, u), i]) * 10 // 25, 1)
+    if row == M.return_:
+        return wp.max(b[0].happiness[u, active(b, i, u), i] * 10 // 25, 1)
+    if row == M.grassknot or row == M.lowkick:
+        return weight_power(b, i, t)
+    if row == M.iceball:
+        return rolling_power(b, i, u, V.iceball, power)
+    if row == M.rollout:
+        return rolling_power(b, i, u, V.rollout, power)
+    if row == M.punishment:
+        ups = int(0)
+        for stat in range(7):
+            ups += wp.max(b[0].boosts[t, stat, i], 0)
+        return wp.min(60 + 20 * ups, 200)
+    if row == M.trumpcard:
+        return trump_power(b, i, u)
+    if row == M.revenge or row == M.avalanche:
+        return wp.where(b[0].damaged_this_turn[u, active(b, i, t), i] == 2, 2 * power, power)
+    if row == M.eruption or row == M.waterspout:
+        return wp.max(power * hp(b, i, u) // max_hp(b, i, u), 1)
+    if row == M.spitup:
+        if not has(b, i, u, V.stockpile):
+            return FALSE
+        return 100 * data(b, i, u, V.stockpile)
+    if row == M.triplekick:
+        return 10 * mv(b, i, C.hit)
+    if row == M.hiddenpower:
+        return wp.where(b[0].hidden_power_now[u, i] == 0, 70, b[0].hidden_power_now[u, i])
+    return power
+
+
+@wp.func
+def last_damager(b: Batch, i: int, s: int) -> int:
+    """``getLastDamagedBy``: the slot of the opponent that last did damage, or -1"""
+    slot = int(-1)
+    latest = int(0)
+    for k in range(TEAM):
+        if b[0].damage_time[s, k, i] > latest:
+            latest = b[0].damage_time[s, k, i]
+            slot = k
+    return slot
+
+
+@wp.func
+def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
+    """``damageCallback``, UNDEF without one. ``cents`` takes the hundredths that only a Substitute notices."""
+    row = mv(b, i, C.row)
+    if row == M.endeavor:
+        return hp(b, i, t) - hp(b, i, u)
+    if row == M.superfang:
+        return wp.max(hp(b, i, t) // 2, 1)
+    if row == M.counter or row == M.mirrorcoat:
+        volatile = wp.where(row == M.counter, V.counter, V.mirrorcoat)
+        if not has(b, i, u, volatile):
+            return 0
+        return wp.max(data(b, i, u, volatile), 1)
+    if row == M.metalburst:
+        slot = last_damager(b, i, u)
+        if slot < 0:
+            return 0
+        taken = b[0].damage_taken[u, slot, i]
+        if taken == 0:
+            return 1
+        set_mv(b, i, C.cents, 50 * (taken % 2))
+        return taken * 3 // 2
+    if row == M.psywave:
+        amount = (50 + roll(b, i, 101)) * b[0].level[u, active(b, i, u), i]
+        set_mv(b, i, C.cents, amount % 100)
+        return amount // 100
+    return UNDEF
+
+
+# Damage
+
+
+@wp.func
+def crit(b: Batch, i: int, u: int, t: int) -> bool:
+    """The ``ModifyCritRatio`` event, the draw and the ``CriticalHit`` event"""
+    ratio = mv(b, i, C.crit_ratio) + 0
+    if has(b, i, u, V.focusenergy):
+        ratio += 2
+    if has_ability(b, i, u, A.superluck):
+        ratio += 1
+    item = held(b, i, u)
+    if not ignores_item(b, i, u):
+        number = b[0].species_table[b[0].forme[u, i], 0]
+        if item == I.scopelens or item == I.razorclaw:
+            ratio += 1
+        elif (item == I.luckypunch and number == 113) or (item == I.stick and number == 83):
+            ratio += 2
+    odds = 16
+    if ratio == 2:
+        odds = 8
+    elif ratio == 3:
+        odds = 4
+    elif ratio == 4:
+        odds = 3
+    elif ratio >= 5:
+        odds = 2
+    if roll(b, i, odds) != 0:
+        return False
+    if has(b, i, t, V.luckychant):
+        return False
+    ability = b[0].ability[t, i]
+    if ability == A.battlearmor or ability == A.shellarmor:
+        return skipped(b, i, ability, t)
+    return True
+
+
+@wp.func
+def second_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
+    """The ``ModifyDamagePhase2`` event: Life Orb, Metronome and Me First multiply in doubles, floored at the end."""
+    h = collect(b, i, EV.ModifyDamagePhase2, u, t)
+    if h.n == 0:
+        return value
+    if h.n > 1:
+        h = sort(b, i, h)
+    total = wp.float64(value)
+    for k in range(h.n):
+        effect = h.effect[k]
+        if skipped(b, i, effect, h.holder[k]):
+            continue
+        if effect == I.lifeorb:
+            if mv(b, i, C.futuremove) == 0:
+                total = tenths(total, 13)
+        elif effect == V.mefirst:
+            total = tenths(total, 15)
+        elif effect == V.metronome:
+            total = total * (wp.float64(1.0) + wp.float64(data(b, i, u, V.metronome)) / wp.float64(10.0))
+    return int(wp.floor(total))
+
+
+@wp.func
+def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
+    """The ``ModifyDamage`` event"""
+    h = collect(b, i, EV.ModifyDamage, u, t)
+    if h.n == 0:
+        return value
+    if h.n > 1:
+        h = sort(b, i, h)
+    modifier = int(4096)
+    row = mv(b, i, C.row)
+    strong = mv(b, i, C.type_mod)
+    for k in range(h.n):
+        effect = h.effect[k]
+        s = h.holder[k]
+        if skipped(b, i, effect, s):
+            continue
+        factor = int(0)
+        if effect == A.filter or effect == A.solidrock:
+            factor = wp.where(strong > 0, 3072, 0)
+        elif effect == A.sniper:
+            factor = wp.where(mv(b, i, C.crit) != 0, 6144, 0)
+        elif effect == A.tintedlens:
+            factor = wp.where(strong < 0, 8192, 0)
+        elif effect == I.expertbelt:
+            factor = wp.where(strong > 0, 4915, 0)
+        elif effect == V.dig:
+            factor = wp.where(row == M.earthquake or row == M.magnitude, 8192, 0)
+        elif effect == V.dive:
+            factor = wp.where(row == M.surf or row == M.whirlpool, 8192, 0)
+        elif effect == V.minimize:
+            factor = wp.where(mv(b, i, C.minimize) != 0, 8192, 0)
+        elif effect == V.fly:
+            factor = wp.where(row == M.gust or row == M.twister, 8192, 0)
+        elif effect < CB:  # a Berry that weakens one type
+            kind = b[0].item_table[effect, IC.resists]
+            if kind == mv(b, i, C.type) and kind != b[0].no_type and (strong > 0 or effect == I.chilanberry) and (not has(b, i, t, V.substitute)
+                    or mv(b, i, C.bypasssub) != 0):
+                if eat_item(b, i, t):
+                    factor = 2048
+        if factor != 0:
+            modifier = chain(modifier, factor)
+    return modify(value, modifier)
+
+
+@wp.func
+def halved(value: int, times: int) -> int:
+    """Damage doubled ``times`` times, or halved and floored if negative"""
+    if times >= 0:
+        return value << times
+    return value >> (-times)
+
+
+@wp.func
+def formula(b: Batch, i: int, u: int, t: int, power: int) -> int:
+    """The end of ``getDamage`` and Gen 4's ``modifyDamage``"""
+    row = mv(b, i, C.row)
+    physical = mv(b, i, C.category) == 0
+    kind = mv(b, i, C.type)
+    critical = mv(b, i, C.crit) != 0
+    attack_stat = wp.where(physical, ATK, SPA)
+    defense_stat = wp.where(physical, DEF, SPD)
+    up = b[0].boosts[u, attack_stat, i] + 0
+    down = b[0].boosts[t, defense_stat, i] + 0
+    if critical:
+        up = wp.max(up, 0)
+        down = wp.min(down, 0)
+    attack = staged(b[0].stat[u, attack_stat, i], boost_event(b, i, u, attack_stat, up))
+    # Showdown asks for the user's boosts first, then for the target's
+    defense = staged(b[0].stat[t, defense_stat, i], boost_event(b, i, t, defense_stat, down))
+    attack = power_event(b, i, wp.where(physical, EV.ModifyAtk, EV.ModifySpA), u, t, attack)
+    defense = power_event(b, i, wp.where(physical, EV.ModifyDef, EV.ModifySpD), t, u, defense)
+    if physical and (row == M.explosion or row == M.selfdestruct):
+        defense = wp.max(defense // 2, 1)
+    level = b[0].level[u, active(b, i, u), i]
+    value = int(wp.int64(2 * level // 5 + 2) * wp.int64(power) * wp.int64(attack) // wp.int64(wp.max(defense, 1)) // wp.int64(50))
+    if status(b, i, u) == BRN and value != 0 and physical and not has_ability(b, i, u, A.guts):
+        value = modify(value, 2048)
+    value = power_event(b, i, EV.ModifyDamagePhase1, u, t, value)
+    value = power_event(b, i, EV.WeatherModifyDamage, u, t, value) + 2
+    if critical:
+        value *= 2
+    value = second_phase(b, i, u, t, value)
+    value = value * (100 - roll(b, i, 16)) // 100
+    if kind != b[0].no_type:
+        stab = 4096
+        if has_type(b, i, u, kind):
+            stab = wp.where(has_ability(b, i, u, A.adaptability), 8192, 6144)
+        value = modify(value, stab)
+    strong = effectiveness(b, i, t, kind)
+    set_mv(b, i, C.type_mod, strong)
+    value = final_phase(b, i, u, t, halved(value, strong))
+    return wp.max(value, 1)
+
+
+@wp.func(inline=False)
+def get_damage(b: Batch, i: int, u: int, t: int, may_crit: bool) -> int:
+    """``getDamage``: an amount, UNDEF for a move that does none, or FALSE or NULL if it cannot"""
+    set_mv(b, i, C.cents, 0)
+    if move_immune(b, i, t, mv(b, i, C.type), mv(b, i, C.ignores_immunity)):
+        return FALSE
+    if mv(b, i, C.ohko) != 0:
+        return max_hp(b, i, t)
+    fixed = mv(b, i, C.fixed_damage)
+    if fixed == 0:
+        amount = callback_damage(b, i, u, t)
+        if amount != UNDEF:
+            return amount
+    elif fixed < 0:
+        return b[0].level[u, active(b, i, u), i]
+    else:
+        return fixed
+    power = move_power(b, i, u, t)
+    if power == 0:
+        return UNDEF
+    if power < 0:
+        return power
+    set_mv(b, i, C.crit, 0)
+    if may_crit:
+        set_mv(b, i, C.crit, int(crit(b, i, u, t)))
+    power = power_event(b, i, EV.BasePower, u, t, power)
+    if power == 0:
+        return 0
+    return formula(b, i, u, t, power)

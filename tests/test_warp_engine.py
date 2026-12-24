@@ -462,6 +462,9 @@ POOLS = {
                         move="copycat metronome petaldance outrage uproar rollout throatchop healbell aromatherapy toxic willowisp fly"),
     "newer foresight": dict(ability="vesselofruin beadsofruin tabletsofruin solidrock waterbubble sheerforce battery powerspot perishbody",
                             item="enigmaberry leftovers lifeorb wiseglasses", move="futuresight doomdesire uturn voltswitch splash calmmind"),
+    "newer ties": dict(ties=True, item="lifeorb expertbelt widelens occaberry chilanberry colburberry babiriberry leftovers",
+                               ability="tintedlens sniper filter solidrock multiscale compoundeyes analytic technician adaptability hustle",
+                               move="futuresight doomdesire uturn voltswitch splash"),
     "newer moves": dict(newer=True),
     "newer power": dict(item="lifeorb leftovers ironball oranberry",
                         move="acrobatics boltbeak dragonenergy echoedvoice electroball fishiousrend hardpress heatcrash heavyslam hex lastrespects powertrip "

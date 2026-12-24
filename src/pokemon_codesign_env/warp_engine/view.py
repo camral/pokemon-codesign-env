@@ -749,6 +749,17 @@ def read_switch(v: Views, b: Batch, i: int, who: int, species: int, tera: int, h
     read_hp(v, i, s, k, hp, most, ill)
 
 
+@wp.func
+def read_kit(v: Views, b: Batch, i: int, k: int):
+    """The item and ability of an own Pokemon, as a request tells them"""
+    me = v[0].me
+    v[0].item[me, k, i] = wp.where(b[0].item[me, k, i] == 0, EMPTY, b[0].item[me, k, i])
+    if v[0].forme_ability[me, k, i] != 0:
+        v[0].forme_ability[me, k, i] = b[0].base_ability[me, k, i]
+    else:
+        v[0].ability[me, k, i] = b[0].base_ability[me, k, i]
+
+
 @wp.func(inline=False)
 def was_illusioned(v: Views, b: Batch, i: int, k: int):
     """The own Pokemon ``k`` was not there after all: poke-env reads its last request again and learns its moves, even those of a Transform."""
@@ -759,6 +770,7 @@ def was_illusioned(v: Views, b: Batch, i: int, k: int):
         return
     read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].max_hp[me, k, i], b[0].status[me, k, i])
     read_details(v, i, me, k, b[0].species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
+    read_kit(v, b, i, k)
     for slot in range(MOVES):
         if v[0].asked[k, slot, i] >= 0:
             learn(v, i, me, k, v[0].asked[k, slot, i] + 0)
@@ -1250,13 +1262,8 @@ def request(v: Views, b: Batch, i: int):
         if b[0].hp[me, k, i] != 0:
             v[0].own_hp[k, i] = b[0].max_hp[me, k, i]
         read_details(v, i, me, k, b[0].species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
-        item = b[0].item[me, k, i]
-        v[0].item[me, k, i] = wp.where(item == 0, EMPTY, item)
+        read_kit(v, b, i, k)
         ability = b[0].base_ability[me, k, i] + 0
-        if v[0].forme_ability[me, k, i] != 0:
-            v[0].forme_ability[me, k, i] = ability
-        else:
-            v[0].ability[me, k, i] = ability
         if b[0].gen > 6:
             v[0].extra_ability[me, k, i] = 0
             if k == now and b[0].in_play[me, i] != 0 and b[0].ability[me, i] != ability:

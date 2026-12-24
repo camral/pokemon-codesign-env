@@ -68,6 +68,7 @@ STATE = dict(
     # 1 + the slot of the Pokemon that is Terastallized, whether the side has done it, and the types that a Stellar one has boosted (bits)
     # ``tera_shown``: Illusion has shown the type of that Pokemon on the bench
     tera=(2,), tera_used=(2,), stellar_used=(2,), tera_shown=(2,),
+    left_speed=(2, TEAM),  # the speed that a Pokemon left the field with
     marks=(2, TEAM),  # REGRESSES, BONDED and HERO_TOLD
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform

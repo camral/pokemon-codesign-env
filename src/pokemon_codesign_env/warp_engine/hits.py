@@ -2048,7 +2048,7 @@ def hit_field_code(b: Batch, i: int, u: int) -> int:
         for s in range(2):
             if fainted(b, i, s):
                 continue
-            if not grounded(b, i, s, False):
+            if not grounded(b, i, s, has_item(b, i, s, I.ringtarget)):
                 say(b, i, T.immune, s)
                 airborne = True
             elif has_type(b, i, s, b[0].grass):

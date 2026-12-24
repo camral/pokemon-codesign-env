@@ -166,13 +166,13 @@ def accuracy_factor(b: Batch, i: int, u: int, t: int, effect: int, holder: int) 
 def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure: bool) -> wp.float64:
     """The ``ModifyAccuracy`` event. With ``sure`` the accuracy is ``true``, which no handler changes."""
     h = collect(b, i, EV.ModifyAccuracy, t, u)
-    if b[0].absent[i] != 0:
+    if b[0].absent[i] != 0 and b[0].gen == 4:
         slot = b[0].absent[i] - 1
         ability = b[0].base_ability[u, slot, i]
         item = b[0].item[u, slot, i]
         callback = EV.ModifyAccuracy * PREFIXES + SOURCE
         h = add_handler(b, i, h, callback, ability, 2, 0)
-        if ability != A.klutz or b[0].gen > 4 or b[0].item_table[item, IC.ignores_klutz] != 0:
+        if ability != A.klutz or b[0].item_table[item, IC.ignores_klutz] != 0:
             h = add_handler(b, i, h, callback, item, 2, 0)
     if h.n == 0:
         return accuracy
@@ -185,8 +185,6 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
         if holder < 2:
             if skipped(b, i, effect, holder):
                 continue
-        elif b[0].gen > 4:  # abilities and items do nothing off the field
-            continue
         if effect == V.micleberry:
             say(b, i, T.used, u, what=I.micleberry)
             remove(b, i, u, V.micleberry)

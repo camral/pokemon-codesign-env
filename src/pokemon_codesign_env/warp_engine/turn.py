@@ -365,6 +365,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         if b[0].order[s, position, i] == slot:
             b[0].order[s, position, i] = old
     b[0].order[s, 0, i] = slot
+    b[0].left_speed[s, old, i] = b[0].speed[s, i]
     b[0].in_play[s, i] = 1
     if b[0].gen > 4:  # what a Pokemon used up stays with it
         b[0].kept_item[s, old, i] = b[0].last_item[s, i]

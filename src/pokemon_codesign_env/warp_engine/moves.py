@@ -1045,6 +1045,7 @@ def hit_steps(b: Batch, i: int, u: int, t: int) -> int:
 @wp.func
 def try_hit(b: Batch, i: int, u: int, t: int) -> int:
     """``trySpreadMoveHit`` or ``tryMoveHit``"""
+    SPE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     ready = attempt(b, i, u, t)
     if ready == TRUE:
         ready = prepare(b, i, u)
@@ -1057,9 +1058,11 @@ def try_hit(b: Batch, i: int, u: int, t: int) -> int:
         return answer
     if mv(b, i, C.target) == 4 and b[0].gen > 4 and mv(b, i, C.reflectable) != 0 and mv(b, i, C.bounced) == 0 and hp(b, i, t) > 0:
         if b[0].gen == 5 or not semi_invulnerable(b, i, t):  # the ``TryHitSide`` event
-            if has(b, i, t, V.magiccoat):
+            bounces = has_ability(b, i, t, A.magicbounce) and not suppressed(b, i, t, A.magicbounce)
+            # Magic Bounce is sorted by the plain Speed, Magic Coat by the one with stages and the rest
+            if has(b, i, t, V.magiccoat) and not (bounces and b[0].stat[t, SPE, i] > b[0].speed[t, i]):
                 return call_move(b, i, mv(b, i, C.row), t, BY_MAGIC_COAT, FROM_FAILURE)
-            if has_ability(b, i, t, A.magicbounce) and not suppressed(b, i, t, A.magicbounce):
+            if bounces:
                 return call_move(b, i, mv(b, i, C.row), t, BY_MAGIC_BOUNCE, FROM_FAILURE)
     if mv(b, i, C.target) >= 2:
         result = spread_hit(b, i, u, t)

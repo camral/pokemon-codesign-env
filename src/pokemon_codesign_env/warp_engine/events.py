@@ -122,6 +122,22 @@ def add_pokemon(b: Batch, i: int, h: Handlers, callback: int, s: int) -> Handler
     return h
 
 
+@wp.func
+def add_benched(b: Batch, i: int, h: Handlers, callback: int, s: int) -> Handlers:
+    """The ability and item of a user that has left the field do nothing from Gen 5, but Showdown still sorts them with the rest: effect 0"""
+    if (b[0].kinds[callback] & (ABILITY | ITEM)) == 0:
+        return h
+    slot = b[0].absent[i] - 1
+    speed = b[0].left_speed[s, slot, i] + 0
+    if slot == active(b, i, s):  # it has just fainted
+        speed = b[0].speed[s, i] + 0
+    for k in range(2):
+        row = b[0].hook[callback, wp.where(k == 0, b[0].base_ability[s, slot, i], b[0].item[s, slot, i])]
+        if row != 0:
+            h = add_row(b, i, h, row, callback % PREFIXES, 0, s, speed)
+    return h
+
+
 @wp.func(inline=False)
 def add_field(b: Batch, i: int, h: Handlers, callback: int) -> Handlers:
     if (b[0].kinds[callback] & FIELDED) == 0:
@@ -137,6 +153,7 @@ def add_field(b: Batch, i: int, h: Handlers, callback: int) -> Handlers:
 @wp.func(inline=False)
 def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
     """``findEventHandlers`` for an event on side ``target``'s active Pokemon. ``source`` is a side, or -1."""
+    SOURCE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     h = Handlers()
     base = event * PREFIXES
     foe = 1 - target
@@ -147,6 +164,8 @@ def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
         return add_field(b, i, h, base + ON)
     if b[0].absent[i] == 0 or b[0].user[i] != target or b[0].gen == 4:  # a user that has left the field has nothing that acts
         h = add_pokemon(b, i, h, base + ON, target)
+    else:
+        h = add_benched(b, i, h, base + ON, target)
     if hp(b, i, target) > 0:
         h = add_pokemon(b, i, h, base + ALLY, target)
         h = add_pokemon(b, i, h, base + ANY, target)
@@ -155,6 +174,8 @@ def collect(b: Batch, i: int, event: int, target: int, source: int) -> Handlers:
         h = add_pokemon(b, i, h, base + ANY, foe)
     if source >= 0 and (b[0].absent[i] == 0 or b[0].user[i] != source):
         h = add_pokemon(b, i, h, base + SOURCE, source)
+    elif source >= 0 and b[0].gen > 4:
+        h = add_benched(b, i, h, base + SOURCE, source)
     if ((b[0].kinds[base + ON] | b[0].kinds[base + ANY]) & SIDED) != 0:
         for s in range(2):
             if s == target:

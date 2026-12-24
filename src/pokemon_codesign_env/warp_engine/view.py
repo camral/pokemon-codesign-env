@@ -19,14 +19,15 @@ from poke_env.battle import Effect, Field, Move, PokemonGender, PokemonType, Sid
 from poke_env.battle.abstract_battle import AbstractBattle
 from poke_env.battle.effect import _ENDS_ON_TURN_EFFECTS
 from poke_env.battle.side_condition import STACKABLE_CONDITIONS
+from poke_env.battle.z_crystal import Z_CRYSTAL
 from poke_env.data import GenData, to_id_str
 from poke_env.environment import SinglesEnv
 
-from .messages import BY_CATEGORY, BY_TYPE, ENDS, FULL_POWER, MISSED, NO_TARGET, STARTS, STILL, TEXT, T
+from .messages import BY_CATEGORY, BY_TYPE, BY_Z, ENDS, FULL_POWER, MISSED, NO_TARGET, STARTS, STILL, TEXT, T
 from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, spread_stat
 from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, TERRAINS, WEATHERS,
                      A, I, M, Tables, V, rows)
-from .turn import MOVE, SWITCH, WAIT, special_way
+from .turn import MOVE, SWITCH, WAIT, Z_WAY, special_way
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -66,7 +67,7 @@ N_FIELDS, N_SIDES, N_MON = len(FIELDS), len(SIDE_CONDITIONS), len(MON)
 _RULES = dict(  # number of dimensions
     begin=2, finish=2, named=1, layers=1, perish=1, effect_id=1, ends_with_turn=1, moves=2, move_values=2, item_id=1, keeps_item=1, ability_id=1,
     species_id=1, species_types=2, one_ability=1, base_species=1, type_id=1, gender_id=1, status_id=1, weather_id=1, field_id=1, side_id=1, most=1,
-    battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, mega=1, fallen=1, boosted=2, variants=2)
+    battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, mega=1, z_crystal=2, fallen=1, boosted=2, variants=2)
 _NUMBERS = ("me", "typed", "recharge", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
             "attract", "protect", "substitute", "magnitude", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
             "pulse", "poltergeist", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots", "max_effects", "max_fields", "max_sides",
@@ -233,6 +234,15 @@ def append_move(v: Views, i: int, s: int, at: int, key: int, code: int, pp: int)
     v[0].used[s, at, n, i] = 0
     v[0].moves_known[s, at, i] = n + 1
     return 32 * at + n
+
+
+@wp.func
+def fits_crystal(v: Views, i: int, code: int) -> bool:
+    """Whether a move of the active Pokemon is among poke-env's ``available_z_moves``"""
+    item = wp.max(v[0].item[v[0].me, v[0].active[v[0].me, i], i], 0)
+    if v[0].r_z_crystal[item, 1] != 0:
+        return key_of(v, code) + 1 == v[0].r_z_crystal[item, 1]
+    return v[0].r_z_crystal[item, 0] != 0 and v[0].r_moves[code, 7] == v[0].r_z_crystal[item, 0]
 
 
 @wp.func(inline=False)
@@ -695,6 +705,8 @@ def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int
         left //= 8
     while left % 8 == STILL:
         left //= 8
+    if left % 8 == BY_Z:
+        left //= 8
     use = v[0].dancing[s, k, i] == 0
     reveal = use
     v[0].dancing[s, k, i] = 0
@@ -955,7 +967,7 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
                 v[0].item[s, k, i] = what
             elif other < 0 and v[0].item[s, k, i] != 0 and v[0].r_keeps_item[what] != 0:
                 v[0].item[s, k, i] = what
-    elif kind == T.struggled or kind == T.wished or kind == T.wish or kind == T.split_silent or kind == T.split or kind == T.revived:
+    elif kind == T.struggled or kind == T.wished or kind == T.replaced or kind == T.wish or kind == T.split_silent or kind == T.split or kind == T.revived:
         read_hp(v, i, s, k, hp, most, ill)
     elif kind == T.boost:
         v[0].boosts[s, k, what, i] = wp.min(v[0].boosts[s, k, what, i] + value, 6)
@@ -971,7 +983,7 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
         read_ability(v, i, s, k, what, 0)
     elif kind == T.new_ability:
         read_ability(v, i, s, k, what, cause)
-    elif kind == T.restored:
+    elif kind == T.restored or kind == T.restored_z:
         for stat in range(7):
             v[0].boosts[s, k, stat, i] = wp.max(v[0].boosts[s, k, stat, i], 0)
     elif kind == T.taken:
@@ -1141,9 +1153,10 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
         into = v[0].r_mega[v[0].look[s, k, i]]
         if into >= 0:
             take_shape(v, i, s, k, into)
-    elif kind == T.forme or kind == T.forme_ability or kind == T.forme_msg or kind == T.forme_by or kind == T.forme_silent or kind == T.details \
-            or kind == T.details_silent:
+    elif kind == T.forme or kind == T.forme_ability or kind == T.forme_msg or kind == T.forme_by or kind == T.forme_silent:
         take_shape(v, i, s, k, value)
+    elif kind == T.details or kind == T.details_silent:
+        take_shape(v, i, s, k, v[0].r_named_as[value])
     return True
 
 
@@ -1190,7 +1203,9 @@ def read(v: Views, b: Batch, i: int):
         if not reading or not fine:
             reading = False
             continue
-        if kind == T.move:
+        if kind == T.z_move:  # under a name that poke-env does not know
+            fine = read_move(v, i, s, k, M.breakneckblitz, other, hp, cause)
+        elif kind == T.move:
             fine = read_move(v, i, s, k, what - MOVE_EFFECT, other, hp, cause)
         elif kind == T.switch or kind == T.drag:
             read_switch(v, b, i, ref, value, what, hp, most, ill)
@@ -1598,7 +1613,13 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
     if usable == 0 and choices == 1:
         mask[i, TEAM] = wp.int8(1)
         usable = 1
-    if v[0].way[i] != 0:
+    if v[0].way[i] == Z_WAY:
+        for n in range(MOVES):
+            ref = shown(v, i, me, v[0].active[me, i] + 0, n)
+            if ref >= 0:
+                if fits_crystal(v, i, code_of(v, i, me, ref)):
+                    mask[i, TEAM + MOVES * Z_WAY + n] = mask[i, TEAM + n]
+    elif v[0].way[i] != 0:
         for n in range(MOVES):
             mask[i, TEAM + MOVES * v[0].way[i] + n] = mask[i, TEAM + n]
     if any + usable == 0:
@@ -1728,6 +1749,8 @@ class Observer:
             perish=[bit[f"perish{n}"] for n in range(4)], effect_id=[enum(effect, encoder.effect_ids) for effect in members],
             ends_with_turn=words(ends_with_turn), moves=moves, move_values=values,
             item_id=np.array([0] * ITEM_BASE + ids(ITEM_IDS, encoder.item_ids)),
+            z_crystal=[[0, 0]] * ITEM_BASE + [[enum(kind, encoder.type_ids) if kind else 0, 1 + MOVE_IDS[move] if move else 0]
+                                              for kind, move in (Z_CRYSTAL.get(name, (None, None)) for name in ITEM_IDS)],
             keeps_item=np.array([0] * ITEM_BASE + ["berry" not in name and "herb" not in name for name in ITEM_IDS], np.int32),
             ability_id=[0, *ids(ABILITY_IDS, encoder.ability_ids), 0], species_id=each({name: encoder.species_ids.get(name, 0) for name in species})[:, 0],
             species_types=each({name: [*(enum(PokemonType.from_name(kind), encoder.type_ids) for kind in mon["types"]), 0, 0][:3]

@@ -55,8 +55,15 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
         name = rng.choice(pools["species"])
         if tables.species[name]["num"] in pools.get("stones", ()) and rng.random() < 0.8:
             item = rng.choice(pools["stones"][tables.species[name]["num"]])
+        moves = rng.sample(pools["move"], rng.randint(1, 4))
+        if pools.get("crystals") and rng.random() < 0.9:
+            by_type, own = pools["crystals"]
+            if name in own and rng.random() < 0.7:
+                item, moves[0] = own[name][0], own[name][1] if own[name][1] not in moves else moves[0]
+            else:
+                item = by_type.get(list(tables.type_id)[tables.moves[MOVE_IDS[rng.choice(moves)], COLUMN["type"]]], item)
         return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
-                    moves=rng.sample(pools["move"], rng.randint(1, 4)),
+                    moves=moves,
                     ability=rng.choice(pools["ability"] if not pools.get("own") or rng.random() < 0.1 else tables.species[name]["abilities"]),
                     item=item, happiness=rng.choice([255, 255, 0, 100]), shiny=rng.random() < 0.1,
                     gender=tables.species[name]["gender"] or rng.choice(["M", "F", ""]),
@@ -425,6 +432,11 @@ POOLS = {
                  move="dragonascent pursuit uturn batonpass tackle quickattack suckerpunch swordsdance transform skillswap trick knockoff earthquake surf fakeout "
                       "protect focuspunch counter mirrorcoat trickroom explosion roar thunderwave gastroacid embargo entrainment skydrop outrage iceball encore"),
     "mega and all": dict(stones=True, own=True),
+    "z moves": dict(crystals=True, own=True),
+    "z status": dict(crystals=True, own=True, ability="contrary simple prankster illusion magicbounce dancer protean galvanize sheerforce pressure moldbreaker infiltrator",
+                     move="memento partingshot curse sleeptalk assist copycat metronome naturepower mefirst mirrormove splash bellydrum geomancy weatherball hiddenpower "
+                          "taunt disable encore torment spite grudge imprison healblock gravity throatchop snatch magiccoat protect kingsshield spikyshield banefulbunker "
+                          "quickguard wideguard matblock substitute recover sunnyday raindance swordsdance teeterdance quickattack judgment electrify focusenergy destinybond"),
     "previewed": {},
     "previewed ties": dict(ties=True),
     "random": {},
@@ -708,6 +720,11 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
             for base, _ in item.get("megaStone", ()):
                 stones.setdefault(tables.species[base]["num"], []).append(name)
         pools["species"] = [name for name in every["species"] if tables.species[name]["num"] in stones] + ["rayquaza", "ditto", "zoroark", "pinsir"] * 6 if stones else []
+    if chosen.get("crystals"):
+        crystals = {name: item for name, item in tables.items.items() if "zMove" in item}
+        own = {user: (name, item["zMoveFrom"]) for name, item in crystals.items() for user in item["users"] if user in tables.species}
+        pools["crystals"] = {item["zMoveType"]: name for name, item in crystals.items() if item["zMoveType"]}, own
+        pools["species"] = [name for name in every["species"] if name in own] * 9 + pools["species"] if crystals else []
     return pools | dict(own=chosen.get("own"), tera=(chosen.get("tera") or "").split())
 
 
@@ -740,7 +757,7 @@ def test_battles_match_showdown(gen, pool):
     rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(gen), gen in SEEN
     encoder = encoder_of(gen) if seen else None
     pools = pools_of(tables, POOLS[pool])
-    if not all(names for kind, names in pools.items() if kind not in ("own", "tera")) or (gen == 4 and ("newer" in pool or pool.startswith("previewed"))):
+    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals")) or (gen == 4 and ("newer" in pool or pool.startswith("previewed"))):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]

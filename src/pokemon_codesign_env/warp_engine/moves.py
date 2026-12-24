@@ -88,6 +88,9 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
     if h.n > 1:
         h = sort(b, i, h)
     row = mv(b, i, C.row)
+    is_z = (mv(b, i, C.powered) & IS_Z) != 0
+    is_max = (mv(b, i, C.powered) & IS_MAX) != 0
+    strong = (mv(b, i, C.powered) & STRONG) != 0
     slot = active(b, i, u)
     for k in range(h.n):
         effect = effect_of(h, k)
@@ -110,7 +113,7 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
             if row == M.chillyreception:
                 say(b, i, T.prepare_early, u, what=FX.move + row)
         elif effect == V.throatchop:
-            if mv(b, i, C.sound) != 0:
+            if mv(b, i, C.sound) != 0 and not strong:
                 say(b, i, T.cant, u, what=effect)
                 return FALSE
         elif effect == V.rage or effect == V.grudge:
@@ -150,7 +153,7 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
                 add_volatile(b, i, u, V.truant, u, effect)
         elif effect == A.gorillatactics:
             locked = b[0].ability_data[u, i] - 1
-            if locked >= 0 and row != locked and row != M.struggle:
+            if locked >= 0 and row != locked and row != M.struggle and not strong:
                 write_move(b, i, T.move, u, row, -1, 0)
                 fail(b, i, u)
                 return FALSE
@@ -166,24 +169,24 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
             flinched(b, i, u)
             return FALSE
         elif effect == V.disable:
-            if row == data(b, i, u, V.disable):
+            if row == data(b, i, u, V.disable) and not (is_z and strong):
                 say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.gravity:
             touch(b, i, effect)
-            if mv(b, i, C.gravity) != 0:
+            if mv(b, i, C.gravity) != 0 and not is_z:
                 say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.healblock:
-            if mv(b, i, C.heal) != 0:
+            if mv(b, i, C.heal) != 0 and not is_z and not is_max:
                 say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.taunt:
-            if mv(b, i, C.category) == 2 and (row != M.mefirst or b[0].gen == 4):
+            if mv(b, i, C.category) == 2 and (row != M.mefirst or b[0].gen == 4) and not (is_z and strong):
                 say(b, i, T.cant, u, what=effect, value=row)
                 return FALSE
         elif effect == V.imprison:
-            if row != M.struggle and row >= 0:
+            if row != M.struggle and row >= 0 and not strong:
                 if known(b, i, s, row):
                     say(b, i, T.cant, u, what=effect, value=row)
                     return FALSE
@@ -323,7 +326,7 @@ def pick_category(b: Batch, i: int, u: int, t: int):
     """Photon Geyser and Shell Side Arm are physical when that does more."""
     attack = plain_stat(b, i, u, ATK)
     special = plain_stat(b, i, u, SPA)
-    if mv(b, i, C.row) == M.photongeyser:
+    if mv(b, i, C.row) != M.shellsidearm:
         if attack > special:
             set_mv(b, i, C.category, 0)
         return
@@ -421,7 +424,7 @@ def modify_code(b: Batch, i: int, u: int, t: int):
     elif row == M.bleakwindstorm or row == M.sandsearstorm or row == M.wildboltstorm:
         if sky_for(b, i, t) == V.raindance:
             set_mv(b, i, C.accuracy, 0)
-    elif row == M.photongeyser or row == M.shellsidearm:
+    elif row == M.photongeyser or row == M.shellsidearm or row == M.lightthatburnsthesky:
         pick_category(b, i, u, t)
     elif row == M.terablast:
         if tera_of(b, i, u) != 0 and plain_stat(b, i, u, ATK) > plain_stat(b, i, u, SPA):
@@ -481,7 +484,7 @@ def change_move_type(b: Batch, i: int, ability: int):
         if mv(b, i, C.sound) != 0:
             set_mv(b, i, C.type, b[0].water)
         return
-    if row == M.struggle:
+    if row == M.struggle or ((mv(b, i, C.powered) & IS_Z) != 0 and mv(b, i, C.category) != 2):
         return
     kept = (row == M.hiddenpower or row == M.judgment or row == M.multiattack or row == M.naturalgift or row == M.revelationdance
             or row == M.technoblast or row == M.terrainpulse or row == M.weatherball or (row == M.terablast and tera_of(b, i, b[0].user[i]) != 0))
@@ -502,6 +505,9 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
     """The ``ModifyMove`` event: False if the Pokemon cannot use the move after all"""
     ability = b[0].ability[u, i] + 0
     works = not ignores_ability(b, i, u)
+    is_z = (mv(b, i, C.powered) & IS_Z) != 0
+    is_max = (mv(b, i, C.powered) & IS_MAX) != 0
+    strong = (mv(b, i, C.powered) & STRONG) != 0
     if works and ability == A.stancechange and b[0].gen > 6:
         change_stance(b, i, u)
     if works and ability == A.battlebond and mv(b, i, C.row) == M.watershuriken and b[0].forme[u, i] == S.greninjaash and b[0].transformed[u, i] == 0:
@@ -512,6 +518,8 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
         change_move_type(b, i, ability)
     elif ability == A.normalize and works and mv(b, i, C.row) != M.struggle:
         set_mv(b, i, C.type, b[0].normal)
+    if has(b, i, u, V.healblock) and has(b, i, u, V.throatchop):  # equals in the order of handlers
+        roll(b, i, 2)
     if has(b, i, 0, V.iondeluge):
         touch(b, i, V.iondeluge)
     if has(b, i, 0, V.wonderroom):  # it has a handler too, which comes before or after that of Gravity
@@ -527,18 +535,18 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
     if status(b, i, u) == FRZ and mv(b, i, C.defrost) != 0:
         say(b, i, T.cured_move, u, cause=FX.move + mv(b, i, C.row))
         b[0].status[u, active(b, i, u), i] = 0
-    if has(b, i, u, V.healblock) and mv(b, i, C.heal) != 0:
+    if has(b, i, u, V.healblock) and mv(b, i, C.heal) != 0 and not is_z and not is_max:
         say(b, i, T.cant, u, what=V.healblock, value=mv(b, i, C.row))
         return False
-    if has(b, i, 0, V.gravity) and mv(b, i, C.gravity) != 0:
+    if has(b, i, 0, V.gravity) and mv(b, i, C.gravity) != 0 and not is_z:
         say(b, i, T.cant, u, what=V.gravity, value=mv(b, i, C.row))
         return False
-    if has(b, i, u, V.throatchop) and mv(b, i, C.sound) != 0:
+    if has(b, i, u, V.throatchop) and mv(b, i, C.sound) != 0 and not strong:
         say(b, i, T.cant, u, what=V.throatchop)
         return False
     if b[0].gen > 4 and b[0].item_table[held(b, i, u), IC.choice] != 0 and not ignores_item(b, i, u):
         add_volatile(b, i, u, V.choicelock, u, held(b, i, u))
-    if works and ability == A.gorillatactics and b[0].ability_data[u, i] == 0 and mv(b, i, C.row) != M.struggle:
+    if works and ability == A.gorillatactics and b[0].ability_data[u, i] == 0 and mv(b, i, C.row) != M.struggle and not strong:
         b[0].ability_data[u, i] = 1 + mv(b, i, C.row)
     if works and (ability == A.moldbreaker or ability == A.teravolt or ability == A.turboblaze
                   or (ability == A.myceliummight and mv(b, i, C.category) == 2)):
@@ -582,7 +590,7 @@ def modify_event(b: Batch, i: int, u: int) -> bool:
 
 
 @wp.func
-def pressure(b: Batch, i: int, u: int, foe: int, caller: int):
+def pressure(b: Batch, i: int, u: int, foe: int, caller: int, row: int):
     """The ``DeductPP`` event: Pressure takes one more PP."""
     if caller < -1 or not has_ability(b, i, foe, A.pressure):
         return
@@ -596,7 +604,7 @@ def pressure(b: Batch, i: int, u: int, foe: int, caller: int):
     elif target == 2:
         reached = True
     if reached:
-        deduct_pp(b, i, u, wp.where(caller >= 0, caller, mv(b, i, C.row)), 1)
+        deduct_pp(b, i, u, wp.where(caller >= 0, caller, row), 1)
 
 
 @wp.func
@@ -1118,12 +1126,76 @@ def no_target(b: Batch, i: int, u: int):
     say(b, i, wp.where(b[0].gen > 4, T.fail, T.notarget), u)
 
 
+@wp.func(inline=False)
+def add_z_power(b: Batch, i: int, s: int, row: int):
+    """``runZPower`` of a status move"""
+    ATK  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    slot = active(b, i, s)
+    change = Stages()
+    for stat in range(7):
+        change[stat] = b[0].z_moves[row, 2 + stat]
+    extra = b[0].z_moves[row, 1]
+    if extra == 6 and not has_type(b, i, s, b[0].ghost):
+        change[ATK] = 1
+        extra = 0
+    if extra == 0:
+        if any_stage(change):
+            boost(b, i, s, change, s, FX.z_power, False)
+    elif extra == 1 or extra == 6:
+        heal(b, i, s, max_hp(b, i, s), s, FX.z_power)
+    elif extra == 2:
+        if add_slot(b, i, s, V.healreplacement, s) == TRUE:
+            b[0].data[s, V.healreplacement - CB, i] = row
+            say(b, i, T.active, s, what=V.healreplacement)
+    elif extra == 3:
+        lift_stages(b, i, s)
+        say(b, i, T.restored_z, s)
+    else:
+        add_volatile(b, i, s, wp.where(extra == 4, V.followme, V.focusenergy), s, FX.z_power)
+
+
 @wp.func
-def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
+def make_z(b: Batch, i: int, u: int, called: bool):
+    """``getActiveZMove`` of the move in use"""
+    IS_Z; STRONG  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    row = mv(b, i, C.row)
+    item = held(b, i, u)
+    category = mv(b, i, C.category)
+    at_user = mv(b, i, C.target) == 1 and not called
+    if row + 1 == b[0].item_table[item, IC.z_from]:
+        load_move(b, i, b[0].item_table[item, IC.z_move] - 1)
+        set_mv(b, i, C.powered, IS_Z | STRONG)
+    elif category == 2:
+        set_mv(b, i, C.powered, IS_Z | STRONG)
+    else:
+        priority = mv(b, i, C.priority)
+        load_move(b, i, b[0].z_by_type[mv(b, i, C.type)])
+        set_mv(b, i, C.power, b[0].z_moves[row, 0])
+        set_mv(b, i, C.category, category)
+        set_mv(b, i, C.priority, priority)
+        set_mv(b, i, C.powered, IS_Z | STRONG)
+        if at_user:  # Bide: the attack keeps aiming at the user, whom it cannot hit
+            set_mv(b, i, C.target, -1)
+
+
+@wp.func
+def use_one(b: Batch, i: int, chosen: int, u: int, cause: int) -> int:
     """``useMoveInner``: TRUE, FALSE or NULL, or CALL if the move uses another one (then ``finish_call`` ends it)"""
     foe = 1 - u
+    caller = int(cause)
+    way = b[0].way_now[i] + 0
+    b[0].way_now[i] = 0
     kicker = b[0].moving[i] != 0 and mv(b, i, C.ignore_ability) != 0 and caller >= 0
-    load_move(b, i, row)
+    by_z = b[0].moving[i] != 0 and (mv(b, i, C.powered) & IS_Z) != 0 and caller >= 0
+    load_move(b, i, chosen)
+    if chosen == M.weatherball and way == Z_WAY:
+        modify_type(b, i, u)
+        if mv(b, i, C.type) != b[0].normal:
+            caller = chosen
+    kind = mv(b, i, C.type) + 0
+    if way == Z_WAY or (by_z and mv(b, i, C.category) != 2):
+        make_z(b, i, u, way != Z_WAY)
+    row = mv(b, i, C.row) + 0
     set_mv(b, i, C.priority, b[0].priority_now[i])
     set_mv(b, i, C.caller, caller)
     set_mv(b, i, C.bounced, int(caller == BY_MAGIC_COAT or caller == BY_MAGIC_BOUNCE))
@@ -1137,21 +1209,31 @@ def use_one(b: Batch, i: int, row: int, u: int, caller: int) -> int:
     b[0].at_self[i] = 0
     set_active_move(b, i, u, t)
     modify_type(b, i, u)
-    b[0].last_used[u, i] = row
+    b[0].last_used[u, i] = chosen
     modify_code(b, i, u, foe)
     if mv(b, i, C.target) == 1:
         t = u
     allowed = modify_event(b, i, u)
-    b[0].last_used_type[u, i] = mv(b, i, C.type)
+    b[0].last_used_type[u, i] = wp.where(row == chosen, mv(b, i, C.type), kind)
     if not allowed or fainted(b, i, u):
         return FALSE
+    is_z = way == Z_WAY and b[0].move[row, C.powered] == 0  # a status move that keeps its name
     if target < 0:  # Helping Hand has nobody to help
-        write_move(b, i, T.move, u, row, -1, caller_effect(caller))
+        write_move(b, i, wp.where(is_z, T.z_move, T.move), u, row, -1, caller_effect(caller))
+        if is_z:
+            add_z_power(b, i, u, row)
+        elif way == Z_WAY:
+            note(b, i, BY_Z)
         no_target(b, i, u)
         return FALSE
     # Mirror Move names the foe as the target, even of a move for the whole field
-    write_move(b, i, T.move, u, row, ref(b, i, wp.where(caller == M.mirrormove and target == 2 and b[0].gen > 4, foe, t)), caller_effect(caller))
-    pressure(b, i, u, foe, caller)
+    write_move(b, i, wp.where(is_z, T.z_move, T.move), u, row, ref(b, i, wp.where(caller == M.mirrormove and target == 2 and b[0].gen > 4, foe, t)), caller_effect(caller))
+    if way == Z_WAY:
+        if mv(b, i, C.category) != 2:
+            note(b, i, BY_Z)
+        elif is_z:
+            add_z_power(b, i, u, row)
+    pressure(b, i, u, foe, caller, chosen)
     tried = try_move(b, i, u, t)
     if tried != TRUE:
         return tried
@@ -1305,10 +1387,18 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
     """``runMove`` but for its end. 0 if the Pokemon could not move, 1 if it did, 2 if it danced. A move is ``external`` if Dancer copies it."""
     t = 1 - u
     row = int(chosen)
+    way = int(0)
+    if not external:
+        way = b[0].way[u, i]
+        b[0].way[u, i] = 0
     b[0].move_actions[u, i] = b[0].move_actions[u, i] + 1
-    if has(b, i, u, V.encore) and row != M.struggle and row >= 0 and not external:
+    if has(b, i, u, V.encore) and row != M.struggle and row >= 0 and not external and way == 0:
         row = data(b, i, u, V.encore) + 0
+    base = row + 0
     load_move(b, i, row)
+    if way == Z_WAY:
+        make_z(b, i, u, False)
+        row = mv(b, i, C.row)
     aimed = mv(b, i, C.target)
     if aimed != 0 and aimed != 4:  # at the user, its side or the whole field
         t = u
@@ -1341,7 +1431,7 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
     if external:
         source = BY_DANCER
     elif locked_move(b, i, u) == -1:
-        if deduct_pp(b, i, u, row, 1) == 0 and row != M.struggle:
+        if deduct_pp(b, i, u, base, 1) == 0 and row != M.struggle:
             say(b, i, T.cant, u, value=row)
             clear_active_move(b, i, True)
             b[0].result[u, i] = FALSE
@@ -1350,10 +1440,16 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
         source = BY_LOCK
     if not external:
         b[0].last_move[u, i] = row
+        b[0].last_powered[u, i] = mv(b, i, C.powered)
         if not locked:
             b[0].last_at_self[u, i] = int(t == u)
     b[0].at_self[i] = int(at_self)
-    result = use_move(b, i, row, u, source)
+    if way == Z_WAY:
+        drop_disguise(b, i, u)
+        say(b, i, T.zpower, u)
+        b[0].z_used[u, i] = 1
+    b[0].way_now[i] = way
+    result = use_move(b, i, base, u, source)
     b[0].last_success[i] = wp.where(result == TRUE, mv(b, i, C.row), -1)
     breaks = mv(b, i, C.ignore_ability) + 0
     after_move(b, i, u, t)
@@ -1585,6 +1681,7 @@ def pursue(b: Batch, i: int, u: int) -> bool:
         return False
     deduct_pp(b, i, u, M.pursuit, 1)
     b[0].last_move[u, i] = M.pursuit
+    b[0].last_powered[u, i] = 0
     result = use_move(b, i, M.pursuit, u, BY_PURSUIT)
     if result == TRUE and b[0].item_table[held(b, i, u), IC.choice] != 0:
         add_volatile(b, i, u, V.choicelock, u, FX.move + M.pursuit)

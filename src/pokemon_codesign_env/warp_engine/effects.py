@@ -12,6 +12,7 @@ from .tables import EV, FALSE_SWIPE_ROW
 
 # Showdown's action orders, which also name the action
 INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, MEGA_EVOLVE, TERASTALLIZE, CHARGE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 104, 106, 107, 201, 300  # see also events
+MEGA_WAY, Z_WAY, DYNAMAX_WAY, TERA_WAY = 1, 2, 3, 4  # how a move can be used, besides plainly: actions from MOVES + TEAM on, four for each
 SMASHED = wp.vec4i(DEF, SPD, ATK, SPA)
 Action = wp.types.vector(length=6, dtype=int)  # kind, priority in tenths, speed, side, slot, argument
 
@@ -741,6 +742,8 @@ def try_heal(b: Batch, i: int, s: int, source: int, effect: int, amount: int) ->
                 say(b, i, T.active, s, what=handler)
             if is_berry(b, effect):
                 modifier = chain(modifier, 8192)
+        elif handler == V.healblock and (effect == FX.z_power or (effect >= FX.move and b[0].moving[i] != 0 and (mv(b, i, C.powered) & IS_Z) != 0)):
+            continue
         elif handler == V.healblock and (drains or effect == V.wish or b[0].gen > 4):
             return FALSE
         elif handler == A.liquidooze and drains and not (b[0].gen == 4 and b[0].moving[i] != 0 and mv(b, i, C.row) == M.dreameater):
@@ -758,7 +761,7 @@ def gain_hp(b: Batch, i: int, s: int, amount: int, source: int, effect: int) -> 
         return FALSE
     gained = wp.min(amount, b[0].max_hp[s, slot, i] - b[0].hp[s, slot, i])
     b[0].hp[s, slot, i] = b[0].hp[s, slot, i] + gained
-    if effect != V.wish and effect != V.healingwish and effect != V.lunardance:
+    if effect != V.wish and effect != V.healingwish and effect != V.lunardance and effect != V.healreplacement:
         other = int(-1)
         if source >= 0 and source != s:
             other = ref(b, i, source)
@@ -1106,9 +1109,9 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
     if b[0].gen > 4:
         if b[0].in_play[s, i] == 0 or (b[0].gen > 5 and b[0].left[1 - s, i] == 0):
             return FALSE
-        if has_ability(b, i, s, A.simple) and not suppressed(b, i, s, A.simple):
+        if has_ability(b, i, s, A.simple) and not suppressed(b, i, s, A.simple) and effect != FX.z_power:
             change = change + change
-        elif has_ability(b, i, s, A.contrary) and not suppressed(b, i, s, A.contrary):
+        elif has_ability(b, i, s, A.contrary) and not suppressed(b, i, s, A.contrary) and effect != FX.z_power:
             change = -change
         elif has_ability(b, i, s, A.ripen) and is_berry(b, effect):
             change = change + change
@@ -1155,7 +1158,7 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
         if by_ability and not named:
             say(b, i, T.ability_boost, s, what=effect)
             named = True
-        say(b, i, kind, s, what=stat, value=wp.abs(by), cause=wp.where(by_ability or effect >= CB, 0, effect))
+        say(b, i, kind, s, what=stat, value=wp.abs(by), cause=wp.where(by_ability or (effect >= CB and effect != FX.z_power), 0, effect))
         if by < 0 and (has_ability(b, i, s, A.defiant) or has_ability(b, i, s, A.competitive)):
             webbed = effect == FX.move + M.stickyweb and b[0].gen < 9
             if source >= 0 and source != s and not (webbed and b[0].by[s, V.stickyweb - CB, i] // 16 == s):
@@ -1701,7 +1704,7 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
             turns += 1
         row = b[0].last_move[s, i]
         k = find_move(b, i, s, row)
-        if row < 0 or k < 0:
+        if row < 0 or k < 0 or (b[0].last_powered[s, i] & (IS_Z | IS_MAX)) != 0:
             return FALSE
         if b[0].slot_pp[s, k, i] <= 0 or b[0].move[row, C.failencore] != 0:
             return FALSE

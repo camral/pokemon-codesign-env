@@ -46,6 +46,7 @@ def clear_active_move(b: Batch, i: int, failed: bool):
     if b[0].moving[i] != 0:
         if not failed:
             b[0].battle_last_move[i] = b[0].mv[C.row, i]
+            b[0].battle_last_powered[i] = b[0].mv[C.powered, i]
         b[0].moving[i] = 0
         b[0].user[i] = -1
         b[0].aim[i] = -1
@@ -615,6 +616,12 @@ def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
         left = hp(b, i, u)
         faint(b, i, u, -1, 0)
         return left
+    if row == M.guardianofalola:
+        most = hp(b, i, t) * 3 // 4
+        if has(b, i, t, V.protect) or has(b, i, t, V.banefulbunker) or has(b, i, t, V.kingsshield) or has(b, i, t, V.spikyshield) or has(b, i, t, V.matblock):
+            say(b, i, T.zbroken, t)
+            return wp.max((most + 1) // 4, 1)
+        return wp.max(most, 1)
     if row == M.naturesmadness or row == M.ruination:
         return wp.max(hp(b, i, t) // 2, 1)
     if row == M.metalburst or row == M.comeuppance:
@@ -938,7 +945,11 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
         value = modify(value, 2048)
     if b[0].gen == 5:
         return final_phase(b, i, u, t, wp.max(value, 1))
-    return wp.max(final_phase(b, i, u, t, value), 1)
+    value = final_phase(b, i, u, t, value)
+    if mv(b, i, C.pierced) != 0:
+        value = modify(value, 1024)
+        say(b, i, T.zbroken, t)
+    return wp.max(value, 1)
 
 
 @wp.func(inline=False)

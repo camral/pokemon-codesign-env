@@ -14,10 +14,10 @@ references to the arrays, so kernels assign one variable per line. A variable ch
 
 import warp as wp
 
-from .messages import BY_CATEGORY, BY_TYPE, FULL_POWER, HINT, LOG, MISSED, NO_TARGET, STILL, T  # noqa: F401
+from .messages import BY_CATEGORY, BY_TYPE, BY_Z, FULL_POWER, HINT, LOG, MISSED, NO_TARGET, STILL, T  # noqa: F401
 from .rng import Seed, below, draw, next_seed
-from .tables import (BOOSTS, COLUMN, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, FIELD_CONDITIONS, ITEM_BASE, ITEM_COLUMNS, MOVE_EFFECT,  # noqa: F401
-                     RECOIL, SIDE_CONDITIONS, STATUS, VOLATILES, A, I, M, S, V)
+from .tables import (BOOSTS, COLUMN, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, FIELD_CONDITIONS, ITEM_BASE, ITEM_COLUMNS, MOVE_EFFECT, Z_POWER, Z_USERS,  # noqa: F401
+                     RECOIL, SIDE_CONDITIONS, SLOT_CONDITIONS, STATUS, VOLATILES, A, I, M, S, V)
 
 TEAM, MOVES, QUEUE = 6, 4, 16
 CB, FIRST_VOLATILE, VOLATILE_COUNT = CONDITION_BASE, CONDITION_IDS[VOLATILES[0]] - CONDITION_BASE, len(VOLATILES)
@@ -28,16 +28,18 @@ IC = type("IC", (), {name: k for k, name in enumerate(ITEM_COLUMNS)})  # columns
 AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain", "notransform",
                                                        "suppresses_weather", "answers"))})
 FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
-FIELD_COUNT = len(FIELD_CONDITIONS)
-FX = type("FX", (), dict(confused=CONFUSED, recoil=RECOIL, drain=DRAIN, move=MOVE_EFFECT))
+FIELD_COUNT, SLOT_COUNT = len(FIELD_CONDITIONS), len(SLOT_CONDITIONS)
+FX = type("FX", (), dict(confused=CONFUSED, recoil=RECOIL, drain=DRAIN, z_power=Z_POWER, move=MOVE_EFFECT))
 REGRESSES, BONDED, HERO_TOLD = 1, 2, 4  # marks: the set's species comes back when it faints; Battle Bond has worked; Zero to Hero was told
 LOCKS = wp.types.vector(length=7, dtype=int)(V.lockedmove, V.twoturnmove, V.mustrecharge, V.bide, V.uproar, V.rollout, V.iceball)
+
+IS_Z, STRONG, IS_MAX = 1, 2, 4  # bits of ``powered``: ``isZ``, ``isZOrMaxPowered``, ``isMax``
 
 # What a Showdown handler can return. Numbers from 0 are amounts of damage.
 UNDEF, NOT_FAIL, NULL, FALSE, TRUE = -5, -4, -3, -2, -1
 
 RULES = dict(move=2, effect=2, immune=2, condition_immune=2, hook=2, spec=2, listed=2, kinds=1, duration=1, no_copy=1, ability_table=2, item_table=2,
-             species_table=2, base_species=1, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
+             species_table=2, base_species=1, z_moves=2, z_by_type=1, z_users=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
 NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "grass", "normal", "fighting", "dark", "psychic", "water", "ice",
            "electric", "dragon", "bug", "fairy", "stellar", "no_type")
 TEAMS = dict(size=(2,), level=(2, TEAM), hp_spread=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
@@ -69,6 +71,8 @@ STATE = dict(
     # 1 + the slot of the Pokemon that is Terastallized, whether the side has done it, and the types that a Stellar one has boosted (bits)
     # ``tera_shown``: Illusion has shown the type of that Pokemon on the bench
     can_mega=(2, TEAM), deferred=(2,),  # the species that a Pokemon can Mega Evolve into; in Gen 7, 10 + the head start of the move that waits for it
+    # How the queued move is used (Z_WAY or 0), the same for the move about to be used, and how strong the last moves were
+    z_used=(2,), way=(2,), way_now=(), last_powered=(2,), battle_last_powered=(),
     tera=(2,), tera_used=(2,), stellar_used=(2,), tera_shown=(2,),
     left_speed=(2, TEAM),  # the speed that a Pokemon left the field with
     marks=(2, TEAM),  # REGRESSES, BONDED and HERO_TOLD

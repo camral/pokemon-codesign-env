@@ -77,6 +77,7 @@ for (const move of dex.moves.all().filter(entry => offered(entry) && !entry.plac
 	const lists = { ...(gen === 4 && flinches.has(move.id) && { kingsrock: 1 }), ...(gen === 4 && unmirrored.has(move.id) && { nomirror: 1 }) };
 	const flags = { ...move.flags, ...lists };
 	if (!real(move)) delete flags.metronome; // it does not call these
+	if (gen === 7) Object.assign(facts, move.isZ && { isZ: true }, move.zMove && { zMove: move.zMove });
 	moves[move.id] = { num: move.num, name: move.name, ...facts, flags, handlers: handlers(move), hooks: hooks(move) };
 }
 const species = {};
@@ -149,7 +150,8 @@ for (const item of dex.items.all().filter(real)) {
 	items[item.id] = { name: item.name, isBerry: item.isBerry, isChoice: !!item.isChoice, ignoreKlutz: !!item.ignoreKlutz, plate: item.onPlate || '',
                    naturalGift: item.naturalGift,
 		fling: item.fling && { ...item.fling, effect: item.fling.effect ? String(item.fling.effect)
-                        : undefined }, ...(item.boosts && { boosts: item.boosts }), ...(item.megaStone && { megaStone: Object.entries(item.megaStone).map(names => names.map(dex.toID)) }), ...(item.zMove && { zMove: dex.toID(item.zMove === true ? '' : item.zMove) }), residual: residual(item), hooks: hooks(item) };
+                        : undefined }, ...(item.boosts && { boosts: item.boosts }), ...(item.megaStone && { megaStone: Object.entries(item.megaStone).map(names => names.map(dex.toID)) }), ...(item.zMove && { zMove: dex.toID(item.zMove === true ? '' : item.zMove), zMoveFrom: dex.toID(item.zMoveFrom),
+			zMoveType: item.zMoveType || '', users: (item.itemUser || []).map(dex.toID) }), residual: residual(item), hooks: hooks(item) };
 }
 /** The number of the species that an item cannot be taken from, -1 if nobody loses it */
 const keeper = item => (item.onTakeItem === false ? -1 : gen > 4 ? Number((String(item.onTakeItem || '').match(/num === (\d+)/) || [])[1] || 0) : 0);

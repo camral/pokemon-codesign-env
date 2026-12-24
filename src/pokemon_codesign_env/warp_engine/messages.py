@@ -7,7 +7,7 @@ A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the fiel
 
 import re
 
-from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
+from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, Z_POWER, A, I, M, Tables, V)
 
 FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause", "most")
 LOG = 128  # the most messages between two choices
@@ -17,6 +17,8 @@ TEXT = dict(
     none="",  # a line that was taken back
     phase="|",
     move="|move|{who}|{what}|{target}{from_}{notes}", anim="|-anim|{who}|{what}|{target}{notes}",
+    z_move="|move|{who}|Z-{what}|{target}|[anim]{what}{from_}{notes}", zpower="|-zpower|{who}", zbroken="|-zbroken|{who}",
+    replaced="|-heal|{who}|{hp}|[from] move: {move}|[zeffect]", restored_z="|-clearnegativeboost|{who}|[zeffect]",
     switch="|switch|{who}|{details}|{hp}{by_}", drag="|drag|{who}|{details}|{hp}", turn="|turn|{value}", upkeep="|upkeep", win="|win|{winner}",
     tie="|tie",
     limit="|message|It is turn 1000. You have hit the turn limit!",
@@ -80,9 +82,9 @@ MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move:
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
 KINDS = list(TEXT)
-STILL, MISSED, NO_TARGET, FULL_POWER, BY_TYPE, BY_CATEGORY = range(1, 7)  # what can be added to the line of a move, three bits each
+STILL, MISSED, NO_TARGET, FULL_POWER, BY_TYPE, BY_CATEGORY, BY_Z = range(1, 8)  # what can be added to the line of a move, three bits each
 NOTES = {STILL: "[still]", MISSED: "[miss]", NO_TARGET: "[notarget]", FULL_POWER: "[anim] Fickle Beam All Out", BY_TYPE: "[anim] {what} {type}",
-         BY_CATEGORY: "[anim] {what} {category}"}
+         BY_CATEGORY: "[anim] {what} {category}", BY_Z: "[zeffect]"}
 
 HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.", "Fake Out only works on your first turn out.",
          "In Gen 4, Fire Fang is always able to hit through Wonder Guard.",
@@ -125,7 +127,7 @@ STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="mov
                                                                      shelltrap="move: Shell Trap", protect="Protect",
                                                                      banefulbunker="move: Protect", burningbulwark="move: Protect", spikyshield="move: Protect",
                                                                      kingsshield="Protect", obstruct="Protect", silktrap="Protect",
-                                                                     electrify="move: Electrify", powder="Powder",
+                                                                     electrify="move: Electrify", powder="Powder", followme="move: Follow Me|[zeffect]",
                                                                      craftyshield="Crafty Shield", matblock="Mat Block", quickguard="Quick Guard", wideguard="Wide Guard",
                                                                      magiccoat="move: Magic Coat", roost="move: Roost", snatch="Snatch").items()}
 STARTS |= {name: "|-singlemove|{who}|" + text for name, text in dict(destinybond="Destiny Bond", glaiverush="Glaive Rush|[silent]", grudge="Grudge", rage="Rage").items()}
@@ -272,6 +274,8 @@ class _Fields(dict):
         return str(self.number_) if self.number_ else "undefined"
 
     def get_from(self):
+        if self.reason_ == Z_POWER:
+            return "|[zeffect]"
         return f"|[from] {self._full(self.reason_)}" if self.reason_ else ""
 
     def get_because(self):
@@ -306,6 +310,8 @@ class _Fields(dict):
         return self.get_what() if self.effect == MOVE_EFFECT + M.doomdesire else self.get_full()
 
     def get_hushed(self):
+        if self.reason_ == Z_POWER:
+            return "|[zeffect]"
         return "|[silent]" if self.reason_ in (MOVE_EFFECT + M.psychup, MOVE_EFFECT + M.transform) else ""
 
     def get_harm(self):
@@ -326,6 +332,8 @@ class _Fields(dict):
     def get_help(self):
         if self.effect == V.leechseed or self.effect == MOVE_EFFECT + M.rest:
             return "|[silent]"
+        if self.effect == Z_POWER:
+            return "|[zeffect]"
         if self.effect >= MOVE_EFFECT:
             return ""
         return f"|[from] {'drain' if self.effect == DRAIN else self._full(self.effect)}{self.get_of()}"

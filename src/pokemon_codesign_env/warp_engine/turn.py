@@ -11,7 +11,6 @@ from .tables import EV, PREFIXES
 
 WAIT, MOVE, SWITCH = 0, 1, 2  # what a side is asked for
 TERA = 22  # the first of the four choices that Terastallize and move, numbered as poke-env does
-MEGA_WAY, Z_WAY, DYNAMAX_WAY, TERA_WAY = 1, 2, 3, 4  # how a move can be used, besides plainly: actions from MOVES + TEAM on, four for each
 MAX_TURNS = 1000
 NO_ACTION = -1
 LATE = 64
@@ -123,6 +122,10 @@ def heal_wishes(b: Batch, i: int, s: int):
     if has(b, i, s, V.lunardance) and b[0].on[s, V.lunardance - CB, i] < b[0].on[s, V.healingwish - CB, i]:
         first = V.lunardance
         second = V.healingwish
+    if has(b, i, s, V.healreplacement) and hp(b, i, s) > 0:  # by a Z-Move; it heals the same, and the others after it only cure
+        heal_plain(b, i, s, max_hp(b, i, s), V.healreplacement)
+        say(b, i, T.replaced, s, value=b[0].data[s, V.healreplacement - CB, i])
+        drop(b, i, s, V.healreplacement)
     for turn in range(2):
         wish = wp.where(turn == 0, first, second)
         if has(b, i, s, wish):
@@ -813,7 +816,7 @@ def residual(b: Batch, i: int):
             add_late(b, i, b[0].ability[s, i], s, speed, 0)
         if b[0].residual[held(b, i, s), 3] != 0:
             add_late(b, i, held(b, i, s), s, speed, b[0].item_order[s, i])
-        add_late_conditions(b, i, s, V.futuremove - CB, 5, speed)
+        add_late_conditions(b, i, s, V.futuremove - CB, SLOT_COUNT, speed)
         if terrain == V.grassyterrain:
             add_late(b, i, terrain, s, speed, -b[0].on[0, terrain - CB, i])
     sort_late(b, i)
@@ -1319,13 +1322,51 @@ def usable(b: Batch, i: int, s: int, k: int) -> bool:
     return b[0].slot_move[s, k, i] >= 0 and b[0].slot_pp[s, k, i] > 0 and b[0].slot_disabled[s, k, i] == 0
 
 
+@wp.func
+def z_move(b: Batch, i: int, s: int, row: int) -> int:
+    """``getZMove``: the Z-Move that a move becomes with the item held, itself for most status moves, or -1"""
+    item = held(b, i, s)
+    if b[0].item_table[item, IC.z_from] != 0:
+        return wp.where(row + 1 == b[0].item_table[item, IC.z_from], b[0].item_table[item, IC.z_move] - 1, -1)
+    kind = b[0].move[row, C.type]
+    if b[0].item_table[item, IC.z_type] != 1 + kind:
+        return -1
+    return wp.where(b[0].move[row, C.category] == 2, row, b[0].z_by_type[kind])
+
+
+@wp.func
+def z_ready(b: Batch, i: int, s: int) -> int:
+    """``canZMove``: bits of the moves that can be used as Z-Moves"""
+    item = held(b, i, s)
+    forme = b[0].forme[s, i]
+    if b[0].z_used[s, i] != 0 or b[0].item_table[item, IC.crystal] == 0 or (b[0].transformed[s, i] != 0 and b[0].species_table[forme, 12] != 0):
+        return 0
+    if b[0].z_users[item, 0] >= 0:
+        fits = bool(False)
+        for k in range(Z_USERS):
+            fits = fits or b[0].z_users[item, k] == forme
+        if not fits:
+            return 0
+    ready = int(0)
+    for k in range(MOVES):
+        row = b[0].slot_move[s, k, i] + 0
+        if row >= 0 and b[0].slot_pp[s, k, i] > 0:
+            if z_move(b, i, s, row) >= 0:
+                ready += 1 << k
+    return ready
+
+
 @wp.func(inline=False)
 def special_way(b: Batch, i: int, s: int) -> int:
     """The one way, or 0, that the active Pokemon can use a move besides plainly"""
     if b[0].gen < 6 or locked_move(b, i, s) != -1:
         return 0
+    if not (usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3)):
+        return 0
     if b[0].can_mega[s, active(b, i, s), i] != 0:
         return MEGA_WAY
+    if b[0].gen == 7:
+        return wp.where(z_ready(b, i, s) != 0, Z_WAY, 0)
     if b[0].gen == 9 and b[0].tera_used[s, i] == 0:
         number = b[0].species_table[b[0].forme[s, i], 0]
         if b[0].transformed[s, i] == 0 or (number != 1017 and number != 1024):
@@ -1361,6 +1402,8 @@ def legal(b: Batch, i: int, s: int, option: int) -> bool:
         if (option - MOVES - TEAM) // MOVES + 1 != special_way(b, i, s):
             return False
         action = (option - MOVES - TEAM) % MOVES
+        if (option - MOVES - TEAM) // MOVES + 1 == Z_WAY:  # of a move that is disabled, too
+            return request == MOVE and ((z_ready(b, i, s) >> action) & 1) != 0
     if action < MOVES:
         if request != MOVE:
             return False
@@ -1414,6 +1457,12 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
         add_action(b, i, Action(wp.where(request == SWITCH, INSTASWITCH, SWITCH_OUT), 0, speed, s, slot, target))
         return
     row = chosen_move(b, i, s, choice)
+    b[0].way[s, i] = 0
+    ordered = row + 0  # the move whose priority counts
+    if way == Z_WAY:
+        b[0].way[s, i] = way
+        row = b[0].slot_move[s, choice, i] + 0
+        ordered = z_move(b, i, s, row)
     before = (row == M.focuspunch and b[0].gen == 4) or row == M.pursuit or row == M.counter or row == M.mirrorcoat
     if row == M.struggle:
         way = 0
@@ -1421,6 +1470,9 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
     if way == MEGA_WAY and sky_dropped(b, i, s):
         way = 0
     charge = b[0].gen > 4 and (row == M.focuspunch or row == M.beakblast or row == M.shelltrap or row == M.chillyreception)
+    if way == Z_WAY:
+        before = False
+        charge = False
     speeds = wp.vec3i(0, 0, 0)  # worked out in this order, as each can draw, but queued in the opposite one
     if before:
         speeds[0] = action_speed(b, i, s)
@@ -1439,7 +1491,7 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
             b[0].deferred[s, i] = 10 + early
             add_action(b, i, Action(USE_MOVE, 0, 0, s, slot, row))
             return
-        add_action(b, i, Action(USE_MOVE, move_priority(b, i, s, row) + early, action_speed(b, i, s), s, slot, row))
+        add_action(b, i, Action(USE_MOVE, move_priority(b, i, s, ordered) + early, action_speed(b, i, s), s, slot, row))
         return
     late = int(0)
     if (held(b, i, s) == I.laggingtail or held(b, i, s) == I.fullincense) and not ignores_item(b, i, s):
@@ -1553,6 +1605,9 @@ def start_battle(b: Batch, i: int):
             if slot < b[0].size[s, i]:
                 b[0].can_mega[s, slot, i] = mega_forme(b, i, s, slot)
         b[0].deferred[s, i] = 0
+        b[0].z_used[s, i] = 0
+        b[0].way[s, i] = 0
+        b[0].way_now[i] = 0
         b[0].tera[s, i] = 0
         b[0].tera_used[s, i] = 0
         b[0].stellar_used[s, i] = 0

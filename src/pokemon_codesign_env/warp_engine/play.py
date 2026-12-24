@@ -16,8 +16,8 @@ from .league import _copy_team, _deal, _next_battle, blank
 from .random_teams import RandomTeams
 from .state import MOVES, TEAM, Batch, locked_move
 from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATS, Tables, rows
-from .turn import NO_ACTION, WAIT, legal, usable
-from .view import FAINTED, N_SIDES, Observer, Views, code_of, key_of, request, shown, type_id_of
+from .turn import NO_ACTION, WAIT, Z_WAY, legal, usable
+from .view import FAINTED, N_SIDES, Observer, Views, code_of, fits_crystal, key_of, request, shown, type_id_of
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -97,6 +97,8 @@ def order_of(v: Views, i: int, action: int) -> int:
     code = listed(v, i, (action - TEAM) % MOVES)
     if code < 0:
         return NONE
+    if way == Z_WAY and not fits_crystal(v, i, code):
+        return NONE
     for n in range(MOVES):
         if v[0].available[n, i] >= 0 and order_code(v, i, MOVE_ORDER + n) == code:
             return MOVE_ORDER + MOVES * way + n
@@ -126,7 +128,11 @@ def count_moves(v: Views, i: int) -> int:
     if v[0].force_switch[i] == 0:
         for n in range(MOVES):
             count += int(v[0].available[n, i] >= 0)
-        if v[0].way[i] != 0:
+        if v[0].way[i] == Z_WAY:
+            plain = count + 0
+            for n in range(plain):
+                count += int(fits_crystal(v, i, order_code(v, i, MOVE_ORDER + n)))
+        elif v[0].way[i] != 0:
             count *= 2
     return count
 
@@ -134,6 +140,18 @@ def count_moves(v: Views, i: int) -> int:
 @wp.func
 def nth_move(v: Views, i: int, n: int, count: int) -> int:
     """The ``n``-th of the ``count`` orders to move"""
+    if v[0].way[i] == Z_WAY:
+        plain = int(0)
+        for k in range(MOVES):
+            plain += int(v[0].available[k, i] >= 0)
+        left = n - plain
+        if left >= 0:
+            for k in range(plain):
+                if fits_crystal(v, i, order_code(v, i, MOVE_ORDER + k)):
+                    if left == 0:
+                        return MOVE_ORDER + MOVES * Z_WAY + k
+                    left -= 1
+        return MOVE_ORDER + n
     if v[0].way[i] != 0 and n >= count // 2:
         return MOVE_ORDER + MOVES * v[0].way[i] + n - count // 2
     return MOVE_ORDER + n

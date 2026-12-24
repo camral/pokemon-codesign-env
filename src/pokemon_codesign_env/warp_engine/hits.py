@@ -297,7 +297,7 @@ def prepare_ability(b: Batch, i: int, u: int):
             b[0].ability_data[u, i] = 1
             say(b, i, T.typechange, u, value=kind, cause=ability)
     elif ability == A.parentalbond:
-        if mv(b, i, C.category) != 2 and mv(b, i, C.max_hits) == 1 and mv(b, i, C.row) != M.beatup and mv(b, i, C.noparentalbond) == 0 and mv(b, i, C.charge) == 0:
+        if mv(b, i, C.category) != 2 and mv(b, i, C.max_hits) == 1 and mv(b, i, C.row) != M.beatup and mv(b, i, C.noparentalbond) == 0 and (mv(b, i, C.powered) & (IS_Z | IS_MAX)) == 0 and mv(b, i, C.charge) == 0:
             set_mv(b, i, C.min_hits, 2)
             set_mv(b, i, C.max_hits, 2)
             set_mv(b, i, C.bond, 1)
@@ -314,7 +314,7 @@ def snatched(b: Batch, i: int, u: int, t: int) -> int:
     if h.n == 0:
         return TRUE
     h = sort(b, i, h)
-    if mv(b, i, C.snatch) == 0:
+    if mv(b, i, C.snatch) == 0 or (mv(b, i, C.powered) & (IS_Z | IS_MAX)) != 0:
         return TRUE
     s = int(holder_of(h, 0))
     for k in range(h.n):
@@ -468,7 +468,7 @@ def attempt(b: Batch, i: int, u: int, t: int) -> int:
     if row == M.round:
         k = will_move(b, i, 1 - u)
         if k >= 0:
-            if b[0].queue[5, k, i] == M.round:
+            if b[0].queue[5, k, i] == M.round and b[0].way[1 - u, i] == 0:
                 b[0].called_up[1 - u, i] = 1 + M.round
         return TRUE
     if row == M.upperhand:
@@ -557,7 +557,7 @@ def works_on(b: Batch, i: int, u: int, t: int) -> bool:
 @wp.func
 def me_first(b: Batch, i: int, u: int, t: int) -> int:
     k = will_move(b, i, t)
-    if k < 0 or has(b, i, t, V.mustrecharge):
+    if k < 0 or has(b, i, t, V.mustrecharge) or b[0].way[t, i] != 0:
         return FALSE
     row = b[0].queue[5, k, i]
     if row < 0:
@@ -607,7 +607,7 @@ def try_hit_code(b: Batch, i: int, u: int, t: int) -> int:
         if row == M.naturepower:
             return call_move(b, i, nature_move(b, i), u, M.naturepower, FROM_FAILURE)
         last = b[0].last_move[t, i] + 0
-        if last < 0:
+        if last < 0 or (b[0].last_powered[t, i] & (IS_Z | IS_MAX)) != 0:
             return FALSE
         if b[0].move[last, C.nomirror] != 0:
             return FALSE
@@ -650,7 +650,7 @@ def try_hit_code(b: Batch, i: int, u: int, t: int) -> int:
         if b[0].boosts[u, SPE, i] == wp.where(has_ability(b, i, u, A.contrary), -6, 6):
             return FALSE
     elif row == M.disable:
-        if b[0].last_move[t, i] < 0 or b[0].last_move[t, i] == M.struggle:
+        if b[0].last_move[t, i] < 0 or b[0].last_move[t, i] == M.struggle or b[0].last_powered[t, i] != 0:
             return FALSE
     elif row == M.embargo and b[0].gen == 4:
         if b[0].ability[t, i] == A.multitype or held(b, i, t) == I.griseousorb:
@@ -764,6 +764,13 @@ def strike_back(b: Batch, i: int, u: int, t: int, shield: int):
 
 
 @wp.func
+def pierce(b: Batch, i: int):
+    """A Z-Move or Max Move goes through a guard, with a quarter of its damage"""
+    if (mv(b, i, C.powered) & STRONG) != 0:
+        set_mv(b, i, C.pierced, 1)
+
+
+@wp.func
 def guarded(b: Batch, i: int, u: int, t: int, guard: int) -> int:
     """Quick Guard, Wide Guard, Mat Block and Crafty Shield: TRUE if they let the move through"""
     NULL  # Warp must meet constants before an `if`: tests/test_warp_constants.py
@@ -775,6 +782,8 @@ def guarded(b: Batch, i: int, u: int, t: int, guard: int) -> int:
         say(b, i, T.active, t, what=FX.move + M.craftyshield)
         return NOT_FAIL
     if mv(b, i, C.protect) == 0:
+        if guard == V.matblock or (guard == V.quickguard and mv(b, i, C.priority) > 0) or (guard == V.wideguard and mv(b, i, C.wide) != 0):
+            pierce(b, i)
         return TRUE
     answer = NOT_FAIL
     if guard == V.quickguard:
@@ -843,6 +852,7 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
                     if b[0].extra[u, V.lockedmove - CB, i] >= 2:
                         b[0].turns[u, V.lockedmove - CB, i] = 2
                 return NULL
+            pierce(b, i)
         elif effect == V.magiccoat:
             if t != u and mv(b, i, C.bounced) == 0 and mv(b, i, C.reflectable) != 0 and not (b[0].gen > 4 and semi_invulnerable(b, i, t)):
                 if b[0].gen == 4:
@@ -1184,7 +1194,7 @@ def learn(b: Batch, i: int, u: int, t: int, own: int, blocked: int) -> int:
     """Mimic and Sketch: ``own`` is the move's row, ``blocked`` the column of moves it cannot copy"""
     UNDEF  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     row = b[0].last_move[t, i]
-    if b[0].transformed[u, i] != 0 or row < 0 or (has(b, i, t, V.substitute) and b[0].gen == 4):
+    if b[0].transformed[u, i] != 0 or row < 0 or (b[0].last_powered[t, i] & (IS_Z | IS_MAX)) != 0 or (has(b, i, t, V.substitute) and b[0].gen == 4):
         return FALSE
     k = find_move(b, i, u, own)
     if b[0].move[row, blocked] != 0 or known(b, i, u, row) or k < 0:
@@ -1599,7 +1609,7 @@ def average_stats(b: Batch, i: int, u: int, t: int, first: int, second: int):
 def instruct(b: Batch, i: int, u: int, t: int) -> int:
     """Instruct: the target uses its last move again at once"""
     row = b[0].last_move[t, i] + 0
-    if row < 0:
+    if row < 0 or (b[0].last_powered[t, i] & (IS_Z | IS_MAX)) != 0:
         return FALSE
     if b[0].move[row, C.failinstruct] + b[0].move[row, C.charge] + b[0].move[row, C.recharge] != 0:
         return FALSE
@@ -1806,7 +1816,7 @@ def status_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
             return FALSE
         cure_status(b, i, u)
     elif row == M.spite:
-        if b[0].last_move[t, i] < 0:
+        if b[0].last_move[t, i] < 0 or (b[0].last_powered[t, i] & IS_Z) != 0:
             return FALSE
         taken = deduct_pp(b, i, t, b[0].last_move[t, i], 4)
         if taken == 0:
@@ -1878,7 +1888,7 @@ def call_code(b: Batch, i: int, u: int, row: int) -> int:
         last = b[0].battle_last_move[i]
         if last == -1:
             return wp.where(b[0].gen == 5, FALSE, UNDEF)
-        if last < 0:
+        if last < 0 or (b[0].battle_last_powered[i] & (IS_Z | IS_MAX)) != 0:
             return FALSE
         if b[0].move[last, C.failcopycat] != 0 or not usable_here(b, i, u, last):
             return FALSE
@@ -1928,7 +1938,7 @@ def hit_code(b: Batch, i: int, u: int, t: int) -> int:
                     b[0].boosts[s, stat, i] = 0
     elif row == M.shellsidearm:
         hint(b, i, wp.where(mv(b, i, C.category) == 0, HINT.physical, HINT.special), 0)
-    elif row == M.steelroller:
+    elif row == M.steelroller or row == M.splinteredstormshards:
         clear_terrain(b, i)
     elif row == M.coreenforcer:
         suppress(b, i, u, t)
@@ -2140,6 +2150,10 @@ def hit_event(b: Batch, i: int, u: int, t: int):
             if mv(b, i, C.type_mod) > 0:
                 if eat_item(b, i, t):
                     heal_from(b, i, t, max_hp(b, i, t) // 4, u, I.enigmaberry)
+        elif shield_volatile(effect):
+            if (mv(b, i, C.powered) & STRONG) != 0 and b[0].absent[i] == 0:
+                if makes_contact(b, i, u, t, 0):
+                    strike_back(b, i, u, t, effect)
         elif effect == V.focuspunch:
             if harmful:
                 set_data(b, i, t, V.focuspunch, 1)
@@ -2496,7 +2510,7 @@ def hit_substitute_modern(b: Batch, i: int, u: int, t: int) -> int:
     elif (row == M.ceaselessedge or row == M.stoneaxe or row == M.icespinner) and hp(b, i, u) > 0:
         if not sheer:
             leave_behind(b, i, u, row)
-    elif row == M.steelroller:
+    elif row == M.steelroller or row == M.splinteredstormshards:
         clear_terrain(b, i)
     elif row == M.coreenforcer:
         suppress(b, i, u, t)
@@ -2616,11 +2630,13 @@ def secondary_code(b: Batch, i: int, u: int, t: int):
     elif row == M.anchorshot or row == M.spiritshackle:
         if b[0].in_play[u, i] != 0:
             trap(b, i, u, t)
+    elif row == M.genesissupernova:
+        set_terrain(b, i, V.psychicterrain, u, 0)
     elif row == M.throatchop:
         add_volatile(b, i, t, V.throatchop, u, move_effect(b, i))
     elif row == M.eeriespell and hp(b, i, t) > 0:
         last = b[0].last_move[t, i] + 0
-        if last >= 0:
+        if last >= 0 and (b[0].last_powered[t, i] & IS_Z) == 0:
             taken = deduct_pp(b, i, t, last, 3)
             if taken != 0:
                 write(b, i, T.spite, ref(b, i, t), FX.move + row, taken, last, 0)

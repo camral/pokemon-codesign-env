@@ -35,6 +35,7 @@ function options(request) {
 	const moves = active.moves.map((move, i) => [move, i + 1])
 		.filter(([move]) => !move.disabled).map(([, slot]) => `move ${slot}`);
 	if (active.canMegaEvo) moves.push(...moves.map(move => `${move} mega`));
+	else if (active.canZMove) moves.push(...active.canZMove.flatMap((z, i) => z ? [`move ${i + 1} zmove`] : []));
 	else if (active.canTerastallize) moves.push(...moves.map(move => `${move} terastallize`));
 	return active.trapped ? moves : moves.concat(bench);
 }
@@ -66,7 +67,7 @@ function conditions(states) {
 	return Object.fromEntries(Object.entries(states).map(([id, state]) => [id, [state.duration || 0, VALUES[id] ? VALUES[id](state) : 0]]));
 }
 
-/** The options the simulator accepts, hidden ones refused: move slots 0-3, party positions 4-9, moves with Mega Evolution 10-13 or Terastallization 22-25. A locked or Struggling Pokemon has option 0. */
+/** The options the simulator accepts, hidden ones refused: move slots 0-3, party positions 4-9, moves with Mega Evolution 10-13, as Z-Moves 14-17 or Terastallization 22-25. A locked or Struggling Pokemon has option 0. */
 function legal(side) {
 	const request = side.activeRequest, active = side.active[0];
 	if (!request || request.wait) return [];
@@ -75,8 +76,9 @@ function legal(side) {
 	if (request.forceSwitch) return bench;
 	const moves = active.getLockedMove() ? [] : active.getMoves().map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i);
 	const usable = moves.length ? moves : [0];
-	const way = active.getLockedMove() ? 0 : active.canMegaEvo ? 10 : active.canTerastallize ? 22 : 0;
-	return [...usable, ...way ? usable.map(i => i + way) : [], ...active.trapped ? [] : bench];
+	const way = active.getLockedMove() || !moves.length ? 0 : active.canMegaEvo ? 10 : active.canTerastallize ? 22 : 0;
+	const crystals = way || active.getLockedMove() || !moves.length ? null : side.battle.actions.canZMove(active);
+	return [...usable, ...way ? usable.map(i => i + way) : [], ...(crystals || []).flatMap((z, i) => z ? [i + 14] : []), ...active.trapped ? [] : bench];
 }
 
 function snapshot(battle, rosters) {

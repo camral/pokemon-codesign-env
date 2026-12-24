@@ -8,6 +8,7 @@ Dynamax or 16 for Terastallization), or NONE.
 import numpy as np
 import warp as wp
 from poke_env.battle import Move, MoveCategory, PokemonType, SideCondition
+from poke_env.battle.move import DynamaxMove
 from poke_env.data import GenData
 from poke_env.player import SimpleHeuristicsPlayer
 
@@ -16,8 +17,8 @@ from .league import _copy_team, _deal, _next_battle, blank
 from .random_teams import RandomTeams
 from .state import MOVES, TEAM, Batch, locked_move
 from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATS, Tables, rows
-from .turn import NO_ACTION, WAIT, Z_WAY, legal, usable
-from .view import FAINTED, N_SIDES, Observer, Views, code_of, fits_crystal, key_of, request, shown, type_id_of
+from .turn import DYNAMAX_WAY, NO_ACTION, WAIT, Z_WAY, legal, usable
+from .view import FAINTED, N_SIDES, Observer, Views, as_max, code_of, fits_crystal, key_of, request, shown, type_id_of
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -36,6 +37,7 @@ class Rules:
     """poke-env's data that only the heuristics need, by move code, species or type id"""
     physical: int
     power: wp.array(dtype=wp.float64)
+    max_power: wp.array(dtype=wp.float64)  # as a Max Move
     accuracy: wp.array(dtype=wp.float64)
     hits: wp.array(dtype=wp.float64)
     hazard: wp.array(dtype=int)  # 1 + the side condition it sets
@@ -320,6 +322,27 @@ def should_switch(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> bool:
     return matchup(v, b, r, i, k, n) < wp.float64(SWITCH_THRESHOLD)
 
 
+@wp.func
+def unhurt(v: Views, i: int, s: int, k: int) -> bool:
+    return v[0].hp[s, k, i] > 0 and v[0].hp[s, k, i] == v[0].full_hp[s, k, i]
+
+
+@wp.func
+def should_dynamax(v: Views, b: Batch, r: Rules, i: int, k: int, n: int, standing: int) -> bool:
+    """``_should_dynamax``"""
+    me = v[0].me
+    if standing == 1:
+        return True
+    if not unhurt(v, i, me, k):
+        return False
+    whole = int(0)
+    for m in range(TEAM):
+        whole += int(v[0].known[me, m, i] != 0 and unhurt(v, i, me, m))
+    if whole == 1:
+        return True
+    return unhurt(v, i, 1 - me, n) and matchup(v, b, r, i, k, n) > wp.float64(0.0)
+
+
 @wp.func(inline=False)
 def heuristic_move(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> int:
     """The move that ``choose_singles_move`` takes when it stays in"""
@@ -343,7 +366,8 @@ def heuristic_move(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> int:
                 return MOVE_ORDER + m
         if conditions != 0 and r.clears[code] != 0 and standing >= 2:
             return MOVE_ORDER + m
-    if v[0].hp[me, k, i] == v[0].full_hp[me, k, i] and matchup(v, b, r, i, k, n) > wp.float64(0.0):
+    big = v[0].max_moves[i] != 0  # its moves are Max Moves, whose boosts poke-env reads another way
+    if not big and v[0].hp[me, k, i] == v[0].full_hp[me, k, i] and matchup(v, b, r, i, k, n) > wp.float64(0.0):
         for m in range(MOVES):
             if v[0].available[m, i] < 0:
                 break
@@ -365,13 +389,20 @@ def heuristic_move(v: Views, b: Batch, r: Rules, i: int, k: int, n: int) -> int:
         code = order_code(v, i, MOVE_ORDER + m)
         kind = v[0].r_moves[code, 7]
         score = r.power[code]
+        if as_max(v, i, m):
+            score = r.max_power[code]
         if kind == type_id_of(v, i, me, k, 0) or kind == type_id_of(v, i, me, k, 1) or kind == type_id_of(v, i, me, k, 2):
             score = times(score, wp.float64(1.5))
         score = times(score, wp.where(v[0].r_moves[code, 6] == r.physical, physical, special))
-        score = times(times(times(score, r.accuracy[code]), r.hits[code]), multiplier(v, r, i, kind, foe, n))
+        if not as_max(v, i, m):
+            score = times(times(score, r.accuracy[code]), r.hits[code])
+        score = times(score, multiplier(v, r, i, kind, foe, n))
         if best < 0 or score > top:
             best = m
             top = score
+    if v[0].way[i] == DYNAMAX_WAY:
+        if should_dynamax(v, b, r, i, k, n, standing):
+            return MOVE_ORDER + MOVES * DYNAMAX_WAY + best
     return MOVE_ORDER + best
 
 
@@ -411,6 +442,8 @@ def strongest_order(v: Views, b: Batch, r: Rules, i: int, draw: float) -> int:
         if v[0].available[m, i] < 0:
             break
         power = r.power[order_code(v, i, MOVE_ORDER + m)]
+        if as_max(v, i, m):
+            power = r.max_power[order_code(v, i, MOVE_ORDER + m)]
         if best == NONE or power > top:
             best = MOVE_ORDER + m
             top = power
@@ -567,6 +600,7 @@ def rules_of(t: Tables, encoder, device) -> Rules:
     r.physical = encoder.move_category_ids[MoveCategory.PHYSICAL.name.lower()]
     number = lambda values, dtype: wp.array(np.array(values), dtype=dtype, device=device)  # noqa: E731
     r.power = number([move.base_power if move else 0 for move in moves], wp.float64)
+    r.max_power = number([DynamaxMove(move).base_power if move else 0 for move in moves], wp.float64)
     r.accuracy = number([move.accuracy if move else 0 for move in moves], wp.float64)
     r.hits = number([move.expected_hits if move else 1 for move in moves], wp.float64)
     r.hazard = number([hazards.get(name, -1) + 1 for name in codes], int)

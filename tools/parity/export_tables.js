@@ -36,7 +36,7 @@ function hooks(effect) {
 /** Where an effect stands at the end of a turn: [order, priority, subOrder,
                                                   whether it does something]. A condition that only counts down has an order without a callback. */
 function residual(effect) {
-	for (const event of ['onResidual', 'onSideResidual', 'onFieldResidual']) {
+	for (const event of ['onSideResidual', 'onResidual', 'onFieldResidual']) {
 		if (effect[event] || effect[event + 'Order']) return [effect[event + 'Order'] || 0, effect[event + 'Priority'] || 0, effect[event + 'SubOrder']
                                                         || 0, effect[event] ? 1 : 0];
 	}
@@ -78,6 +78,7 @@ for (const move of dex.moves.all().filter(entry => offered(entry) && !entry.plac
 	const flags = { ...move.flags, ...lists };
 	if (!real(move)) delete flags.metronome; // it does not call these
 	if (gen === 7) Object.assign(facts, move.isZ && { isZ: true }, move.zMove && { zMove: move.zMove });
+	if (gen === 8) Object.assign(facts, move.isMax && { isMax: true }, move.maxMove && { maxMove: move.maxMove });
 	moves[move.id] = { num: move.num, name: move.name, ...facts, flags, handlers: handlers(move), hooks: hooks(move) };
 }
 const species = {};
@@ -85,7 +86,8 @@ const every = dex.species.all().filter(offered);
 for (const mon of [...every, ...every.flatMap(entry => (entry.cosmeticFormes || []).map(name => dex.species.get(name)).filter(offered))]) {
 	species[mon.id] = { name: mon.name, num: mon.num, types: mon.types, baseStats: mon.baseStats, gender: mon.gender, forme: mon.forme,
                     baseSpecies: mon.baseSpecies,
-		weight: mon.weighthg, ...(mon.nfe && { nfe: 1 }), ...(mon.tags.includes('Paradox') && { paradox: 1 }), abilities: Object.values(mon.abilities).map(name => dex.abilities.get(name).id).filter(Boolean), ...(mon.maxHP && { maxHP: mon.maxHP }) };
+		weight: mon.weighthg, ...(mon.nfe && { nfe: 1 }), ...(mon.tags.includes('Paradox') && { paradox: 1 }), abilities: Object.values(mon.abilities).map(name => dex.abilities.get(name).id).filter(Boolean), ...(mon.maxHP && { maxHP: mon.maxHP }),
+		...(gen === 8 && mon.cannotDynamax && { cannotDynamax: 1 }), ...(gen === 8 && mon.canGigantamax && { gMax: dex.toID(mon.canGigantamax) }) };
 }
 /** The data of the random team generator. What its MoveCounter counts for each move is asked of the generator itself. */
 function randomTeams() {

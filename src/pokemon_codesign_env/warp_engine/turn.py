@@ -80,6 +80,7 @@ def before_switch_out(b: Batch, i: int, s: int):
     foe = 1 - s
     if hp(b, i, foe) > 0 and has(b, i, foe, V.pursuit):
         pursue(b, i, foe)
+    end_dynamax(b, i, s)
 
 
 @wp.func
@@ -89,8 +90,8 @@ def entry_hazard(b: Batch, i: int, s: int, hazard: int):
     booted = has_item(b, i, s, I.heavydutyboots)
     if booted and hazard != V.toxicspikes:
         return
-    if hazard == V.stealthrock:
-        times = effectiveness(b, i, s, b[0].rock)
+    if hazard == V.stealthrock or hazard == V.gmaxsteelsurge:
+        times = effectiveness(b, i, s, wp.where(hazard == V.stealthrock, b[0].rock, b[0].steel))
         damage(b, i, s, wp.where(times >= 0, (full << wp.max(times, 0)) // 8, full // (8 << wp.max(-times, 0))), -1, hazard, False)
         return
     if not grounded(b, i, s, False):
@@ -165,11 +166,11 @@ def sort_entry(b: Batch, i: int, s: int):
 def lay_hazards(b: Batch, i: int, s: int):
     """Hazards in the order they were laid"""
     done = int(0)
-    for turn in range(4):
+    for turn in range(5):
         hazard = int(0)
         oldest = int(1 << 30)
-        for k in range(4):
-            c = wp.where(k == 0, V.spikes, wp.where(k == 1, V.stealthrock, wp.where(k == 2, V.toxicspikes, V.stickyweb)))
+        for k in range(5):
+            c = wp.where(k == 0, V.spikes, wp.where(k == 1, V.stealthrock, wp.where(k == 2, V.toxicspikes, wp.where(k == 3, V.stickyweb, V.gmaxsteelsurge))))
             since = b[0].on[s, c - CB, i]
             if since > done and since < oldest:
                 oldest = since
@@ -240,7 +241,7 @@ def run_switch_modern(b: Batch, i: int, side: int):
                     b[0].status_time[s, active(b, i, s), i] = b[0].sleep_time[s, active(b, i, s), i]
                 # A Pokemon dragged in after the battle has ended still does the first thing on its list
                 last = status(b, i, s) == TOX or (status(b, i, s) == SLP and b[0].gen == 5) or has(b, i, s, V.healingwish) or has(b, i, s, V.lunardance)
-                last = last or has(b, i, s, V.spikes) or has(b, i, s, V.toxicspikes) or has(b, i, s, V.stealthrock) or has(b, i, s, V.stickyweb)
+                last = last or has(b, i, s, V.spikes) or has(b, i, s, V.toxicspikes) or has(b, i, s, V.stealthrock) or has(b, i, s, V.stickyweb) or has(b, i, s, V.gmaxsteelsurge)
                 heal_wishes(b, i, s)
                 lay_hazards(b, i, s)
                 if b[0].ended[i] != 0 and last:
@@ -517,7 +518,7 @@ def weather_event(b: Batch, i: int, s: int):
     h = collect(b, i, EV.Weather, s, -1)
     if h.n > 1:
         h = sort(b, i, h)
-    full = max_hp(b, i, s)
+    full = base_max_hp(b, i, s)
     sky = sky_for(b, i, s)
     for k in range(h.n):
         effect = effect_of(h, k)
@@ -597,7 +598,7 @@ def expire(b: Batch, i: int, s: int, effect: int):
 def residual_condition(b: Batch, i: int, s: int, effect: int):
     """``onResidual`` of statuses, volatiles and weather"""
     CB  # Warp must meet constants before an `if`: tests/test_warp_constants.py
-    full = max_hp(b, i, s)
+    full = base_max_hp(b, i, s)
     slot = active(b, i, s)
     foe = 1 - s
     if effect == V.brn and b[0].gen > 6:
@@ -631,7 +632,8 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
             if done > 0:
                 heal(b, i, foe, done, s, effect)
     elif effect == V.partiallytrapped:
-        if active(b, i, foe) != b[0].by[s, effect - CB, i] or b[0].in_play[foe, i] == 0 or hp(b, i, foe) == 0 or b[0].active_turns[foe, i] == 0:
+        gone = active(b, i, foe) != b[0].by[s, effect - CB, i] or b[0].in_play[foe, i] == 0 or hp(b, i, foe) == 0 or b[0].active_turns[foe, i] == 0
+        if gone and data(b, i, s, effect) != M.gmaxcentiferno and data(b, i, s, effect) != M.gmaxsandblast:
             drop(b, i, s, effect)
             say(b, i, T.trap_end, s, value=data(b, i, s, effect))
         else:
@@ -643,6 +645,8 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
             gone = b[0].slot_pp[s, k, i] <= 0
         if gone:
             remove(b, i, s, effect)
+    elif effect == V.dynamax:
+        b[0].extra[s, effect - CB, i] = b[0].extra[s, effect - CB, i] + 1
     elif effect == V.perishsong:
         say(b, i, T.perish, s, value=b[0].turns[s, effect - CB, i])
     elif effect == V.uproar and has(b, i, s, V.throatchop):
@@ -689,10 +693,10 @@ def moody(b: Batch, i: int, s: int):
 @wp.func
 def residual_holder(b: Batch, i: int, s: int, effect: int):
     """``onResidual`` of abilities and items"""
-    full = max_hp(b, i, s)
+    full = base_max_hp(b, i, s)
     if effect == A.baddreams:
         if hp(b, i, s) > 0 and hp(b, i, 1 - s) > 0 and (status(b, i, 1 - s) == SLP or has_ability(b, i, 1 - s, A.comatose)):
-            damage(b, i, 1 - s, max_hp(b, i, 1 - s) // 8, s, effect, False)
+            damage(b, i, 1 - s, base_max_hp(b, i, 1 - s) // 8, s, effect, False)
     elif effect == A.hydration:
         if sky_for(b, i, s) == V.raindance and status(b, i, s) != 0:
             say(b, i, T.active, s, what=effect)
@@ -741,13 +745,13 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
             change_forme(b, i, s, wp.where(b[0].forme[s, i] == S.morpeko, S.morpekohangry, S.morpeko), T.forme_by, effect)
     elif effect == A.powerconstruct:
         if base_number(b, i, s) == 718 and b[0].transformed[s, i] == 0 and hp(b, i, s) > 0:
-            if b[0].forme[s, i] != S.zygardecomplete and 2 * hp(b, i, s) <= full:
+            if b[0].forme[s, i] != S.zygardecomplete and 2 * hp(b, i, s) <= max_hp(b, i, s):
                 say(b, i, T.active, s, what=effect)
                 settle_forme(b, i, s, S.zygardecomplete, REGRESSES)
                 first_ability(b, i, s)
     elif effect == A.zenmode:
         if base_number(b, i, s) == 555 and b[0].transformed[s, i] == 0:
-            calm = 2 * hp(b, i, s) <= full
+            calm = 2 * hp(b, i, s) <= max_hp(b, i, s)
             if calm and not is_zen(b, i, s):
                 galar = b[0].forme[s, i] == S.darmanitangalar
                 if truthy(add_volatile(b, i, s, V.zenmode, s, effect)):
@@ -817,6 +821,23 @@ def residual(b: Batch, i: int):
         if b[0].residual[held(b, i, s), 3] != 0:
             add_late(b, i, held(b, i, s), s, speed, b[0].item_order[s, i])
         add_late_conditions(b, i, s, V.futuremove - CB, SLOT_COUNT, speed)
+        done = int(0)
+        while True:  # the four G-Max Moves that hurt all but one type, oldest first
+            oldest = int(1 << 30)
+            burns = int(0)
+            for k in range(4):
+                c = wp.where(k == 0, V.gmaxcannonade, wp.where(k == 1, V.gmaxvinelash, wp.where(k == 2, V.gmaxvolcalith, V.gmaxwildfire)))
+                since = b[0].on[s, c - CB, i]
+                if since > done and since < oldest:
+                    oldest = since
+                    burns = c
+            if burns == 0:
+                break
+            n = b[0].late_length[i] + 0
+            add_late(b, i, burns, s, speed, -oldest)
+            b[0].late[1, n, i] = 5
+            b[0].late[4, n, i] = 1
+            done = oldest
         if terrain == V.grassyterrain:
             add_late(b, i, terrain, s, speed, -b[0].on[0, terrain - CB, i])
     sort_late(b, i)
@@ -825,11 +846,17 @@ def residual(b: Batch, i: int):
         s = b[0].late[5, k, i]
         since = b[0].late[6, k, i]
         c = effect - CB
-        if since < 0:
+        if since < 0 and not is_terrain(effect):
+            if b[0].on[s, c, i] != -since or fainted(b, i, s):
+                continue
+            safe = wp.where(effect == V.gmaxcannonade, b[0].water, wp.where(effect == V.gmaxvinelash, b[0].grass, wp.where(effect == V.gmaxvolcalith, b[0].rock, b[0].fire)))
+            if not has_type(b, i, s, safe):
+                damage(b, i, s, base_max_hp(b, i, s) // 6, -1, effect, False)
+        elif since < 0:
             if b[0].on[0, c, i] != -since or fainted(b, i, s):
                 continue
             if on_terrain(b, i, s):
-                heal_plain(b, i, s, max_hp(b, i, s) // 16, effect)
+                heal_plain(b, i, s, base_max_hp(b, i, s) // 16, effect)
         elif effect >= CB:
             volatile = c >= FIRST_VOLATILE and c < FIRST_VOLATILE + VOLATILE_COUNT
             if (volatile or c < FIRST_VOLATILE) and fainted(b, i, s):
@@ -875,10 +902,32 @@ def residual(b: Batch, i: int):
 
 
 @wp.func
-def disable_others(b: Batch, i: int, s: int, row: int):
+def disable_slot(b: Batch, i: int, s: int, k: int, effect: int):
+    """``disableMove``. The first effect that does it counts: a Dynamaxed Pokemon ignores some, marked 3 until ``end_turn`` has looked."""
+    if b[0].slot_disabled[s, k, i] == 1 or b[0].slot_disabled[s, k, i] == 3:
+        return
+    if effect == V.imprison:
+        b[0].slot_disabled[s, k, i] = 2  # the player is not told that Imprison does it
+    elif effect == V.encore or effect == V.disable or effect == V.taunt or effect == I.assaultvest or not has(b, i, s, V.dynamax):
+        b[0].slot_disabled[s, k, i] = 1
+    else:
+        b[0].slot_disabled[s, k, i] = 3
+
+
+@wp.func
+def disable_others(b: Batch, i: int, s: int, row: int, effect: int):
     for k in range(MOVES):
         if b[0].slot_move[s, k, i] != row:
-            b[0].slot_disabled[s, k, i] = 1
+            disable_slot(b, i, s, k, effect)
+
+
+@wp.func
+def max_disabled(b: Batch, i: int, s: int, k: int) -> bool:
+    """``maxMoveDisabled``"""
+    row = b[0].slot_move[s, k, i] + 0
+    if row < 0 or b[0].slot_pp[s, k, i] <= 0:
+        return True
+    return b[0].move[row, C.category] == 2 and (has(b, i, s, V.taunt) or has_item(b, i, s, I.assaultvest))
 
 
 @wp.func
@@ -897,14 +946,14 @@ def disable_moves(b: Batch, i: int, s: int):
             if b[0].item_table[held(b, i, s), IC.choice] == 0 or not known(b, i, s, row):
                 if hp(b, i, s) > 0:
                     drop(b, i, s, V.choicelock)
-            elif not ignores_item(b, i, s):
-                disable_others(b, i, s, row)
+            elif not ignores_item(b, i, s) and not has(b, i, s, V.dynamax):
+                disable_others(b, i, s, row, effect)
         elif effect == A.gorillatactics:
-            if b[0].ability_data[s, i] != 0 and not ignores_ability(b, i, s):
-                disable_others(b, i, s, b[0].ability_data[s, i] - 1)
+            if b[0].ability_data[s, i] != 0 and not ignores_ability(b, i, s) and not has(b, i, s, V.dynamax):
+                disable_others(b, i, s, b[0].ability_data[s, i] - 1, effect)
         elif effect == V.encore:
             if known(b, i, s, data(b, i, s, V.encore)):
-                disable_others(b, i, s, data(b, i, s, V.encore))
+                disable_others(b, i, s, data(b, i, s, V.encore), effect)
         else:
             for k in range(MOVES):
                 row = b[0].slot_move[s, k, i]
@@ -924,11 +973,11 @@ def disable_moves(b: Batch, i: int, s: int):
                 elif effect == V.taunt:
                     off = b[0].move[row, C.category] == 2 and (row != M.mefirst or b[0].gen == 4)
                 elif effect == V.torment:
-                    off = row == b[0].last_move[s, i] and row != M.struggle
+                    off = row == b[0].last_move[s, i] and row != M.struggle and (b[0].last_powered[s, i] & IS_MAX) == 0
                 elif effect == V.imprison:
                     off = known(b, i, holder_of(h, j), row) and row != M.struggle
-                if off and (effect != V.imprison or b[0].slot_disabled[s, k, i] == 0):
-                    b[0].slot_disabled[s, k, i] = wp.where(effect == V.imprison, 2, 1)  # the player is not told that Imprison does it
+                if off:
+                    disable_slot(b, i, s, k, effect)
 
 
 @wp.func
@@ -962,7 +1011,8 @@ def trap_check(b: Batch, i: int, s: int):
                 if b[0].by[holder_of(h, k), V.skydrop - CB, i] == active(b, i, s) and holder_of(h, k) != s:
                     caught = 1
             elif effect == V.partiallytrapped or effect == V.octolock:
-                if active(b, i, foe) == b[0].by[s, effect - CB, i] and b[0].in_play[foe, i] != 0:
+                lasts = effect == V.partiallytrapped and (data(b, i, s, effect) == M.gmaxcentiferno or data(b, i, s, effect) == M.gmaxsandblast)
+                if (active(b, i, foe) == b[0].by[s, effect - CB, i] and b[0].in_play[foe, i] != 0) or lasts:
                     by = 1
             else:  # Ingrain, Mean Look
                 by = 1
@@ -983,6 +1033,20 @@ def trap_check(b: Batch, i: int, s: int):
 def end_turn(b: Batch, i: int):
     """``endTurn``"""
     b[0].turn[i] = b[0].turn[i] + 1
+    ending = wp.vec2i(0, 0)
+    for s in range(2):
+        if has(b, i, s, V.dynamax) and b[0].extra[s, V.dynamax - CB, i] == 3:
+            ending[s] = 1
+    lead = 0
+    if ending[0] + ending[1] == 2:
+        update_speed(b, i)
+        lead = int(b[0].speed[1, i] > b[0].speed[0, i])
+        if b[0].speed[0, i] == b[0].speed[1, i]:
+            lead = roll(b, i, 2)
+    for turn in range(2):
+        s = wp.where(turn == 0, lead, 1 - lead)
+        if ending[s] != 0:
+            end_dynamax(b, i, s)
     for s in range(2):
         b[0].newly_switched[s, i] = 0
         b[0].last_result[s, i] = b[0].result[s, i]
@@ -996,10 +1060,13 @@ def end_turn(b: Batch, i: int):
         for k in range(MOVES):
             row = b[0].slot_move[s, k, i]
             if (row == M.belch and b[0].ate_berry[s, active(b, i, s), i] == 0) or (row == M.stuffcheeks and b[0].item_table[held(b, i, s), IC.berry] == 0):
-                b[0].slot_disabled[s, k, i] = 1
+                if b[0].slot_disabled[s, k, i] != 3:
+                    b[0].slot_disabled[s, k, i] = 1
             if row >= 0 and row == b[0].last_move[s, i]:
                 if b[0].move[row, C.cantusetwice] != 0:
                     b[0].slot_disabled[s, k, i] = 1
+            if has(b, i, s, V.dynamax):
+                b[0].slot_disabled[s, k, i] = int(b[0].slot_disabled[s, k, i] == 1 or max_disabled(b, i, s, k))
         if b[0].gen > 6 and not fainted(b, i, s) and b[0].disguise[s, active(b, i, s), i] == 0 and tera_of(b, i, s) == 0:  # from Gen 7 both players see the types of every Pokemon
             one = type_of(b, i, s, 0)
             two = type_of(b, i, s, 1)
@@ -1077,6 +1144,14 @@ def sort_queue(b: Batch, i: int, first: int):
 
 
 @wp.func
+def ordered_row(b: Batch, i: int, s: int, row: int) -> int:
+    """The move whose priority counts"""
+    if b[0].way[s, i] == DYNAMAX_WAY and row >= 0:
+        return max_move(b, i, s, row, b[0].move[row, C.type])
+    return row
+
+
+@wp.func
 def requeue(b: Batch, i: int):
     """From Gen 8 what is left of the turn is put in order again after every action"""
     update_speed(b, i)
@@ -1085,7 +1160,7 @@ def requeue(b: Batch, i: int):
         if a[3] < 0:
             continue
         if a[0] == USE_MOVE or a[0] == FIRST_MOVE:
-            a[1] = move_priority(b, i, a[3], a[5]) + (a[1] + 101) % 10 - 1
+            a[1] = move_priority(b, i, a[3], ordered_row(b, i, a[3], a[5])) + (a[1] + 101) % 10 - 1
         a[2] = action_speed(b, i, a[3])
         place_action(b, i, k, a)
     sort_queue(b, i, 0)
@@ -1134,7 +1209,10 @@ def finish_action(b: Batch, i: int, kind: int, side: int):
     if b[0].gen > 4:
         each_update(b, i)
         for s in range(2):
-            emergency_exit(b, i, s, b[0].exit_hp[s, i])
+            if not grown(b, i, s):
+                emergency_exit(b, i, s, b[0].exit_hp[s, i])
+            elif 2 * plain_hp(b, i, s, hp(b, i, s)) <= base_max_hp(b, i, s) and 2 * plain_hp(b, i, s, b[0].exit_hp[s, i]) > base_max_hp(b, i, s):
+                emergency_exit(b, i, s, max_hp(b, i, s))
             b[0].exit_hp[s, i] = 0
     asked = int(0)
     for s in range(2):
@@ -1156,7 +1234,7 @@ def finish_action(b: Batch, i: int, kind: int, side: int):
     if asked == 0 and b[0].gen == 4:
         each_update(b, i)
     if asked == 0 and b[0].gen > 7 and b[0].queue_length[i] > 0:
-        if b[0].queue[0, 0, i] == USE_MOVE or b[0].queue[0, 0, i] == FIRST_MOVE:
+        if b[0].queue[0, 0, i] == USE_MOVE or b[0].queue[0, 0, i] == FIRST_MOVE or b[0].queue[0, 0, i] == DYNAMAX:
             requeue(b, i)
 
 
@@ -1258,6 +1336,8 @@ def run_action(b: Batch, i: int, a: Action):
         else:
             row = a[5]
             add_volatile(b, i, s, readiness(row), s, FX.move + row)
+    elif kind == DYNAMAX:
+        begin_dynamax(b, i, s)
     elif kind == TERASTALLIZE:
         terastallize(b, i, s)
     elif kind == MEGA_EVOLVE:
@@ -1359,14 +1439,29 @@ def z_ready(b: Batch, i: int, s: int) -> int:
 @wp.func(inline=False)
 def special_way(b: Batch, i: int, s: int) -> int:
     """The one way, or 0, that the active Pokemon can use a move besides plainly"""
+    if usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3):
+        return way_on_offer(b, i, s)
+    return 0
+
+
+@wp.func(inline=False)
+def way_on_offer(b: Batch, i: int, s: int) -> int:
+    """The same as the player is told, who may not know that all moves are disabled"""
     if b[0].gen < 6 or locked_move(b, i, s) != -1:
-        return 0
-    if not (usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3)):
         return 0
     if b[0].can_mega[s, active(b, i, s), i] != 0:
         return MEGA_WAY
     if b[0].gen == 7:
         return wp.where(z_ready(b, i, s) != 0, Z_WAY, 0)
+    if b[0].gen == 8 and b[0].dynamax_used[s, i] == 0:
+        looks = seen_species(b, i, s, b[0].forme[s, i])
+        barred = b[0].species_table[b[0].forme[s, i], 12] + b[0].species_table[b[0].forme[s, i], 13] + b[0].species_table[looks, 13]
+        if barred != 0 or b[0].item_table[held(b, i, s), IC.crystal] != 0:
+            return 0
+        for k in range(MOVES):
+            if not max_disabled(b, i, s, k):
+                return DYNAMAX_WAY
+        return 0
     if b[0].gen == 9 and b[0].tera_used[s, i] == 0:
         number = b[0].species_table[b[0].forme[s, i], 0]
         if b[0].transformed[s, i] == 0 or (number != 1017 and number != 1024):
@@ -1402,6 +1497,8 @@ def legal(b: Batch, i: int, s: int, option: int) -> bool:
         if (option - MOVES - TEAM) // MOVES + 1 != special_way(b, i, s):
             return False
         action = (option - MOVES - TEAM) % MOVES
+        if (option - MOVES - TEAM) // MOVES + 1 == DYNAMAX_WAY:
+            return request == MOVE and not max_disabled(b, i, s, action)
         if (option - MOVES - TEAM) // MOVES + 1 == Z_WAY:  # of a move that is disabled, too
             return request == MOVE and ((z_ready(b, i, s) >> action) & 1) != 0
     if action < MOVES:
@@ -1457,32 +1554,43 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
         add_action(b, i, Action(wp.where(request == SWITCH, INSTASWITCH, SWITCH_OUT), 0, speed, s, slot, target))
         return
     row = chosen_move(b, i, s, choice)
+    if row == M.struggle and not (usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3)):
+        way = 0
     b[0].way[s, i] = 0
     ordered = row + 0  # the move whose priority counts
     if way == Z_WAY:
         b[0].way[s, i] = way
         row = b[0].slot_move[s, choice, i] + 0
         ordered = z_move(b, i, s, row)
+    if way == DYNAMAX_WAY:
+        row = b[0].slot_move[s, choice, i] + 0
     before = (row == M.focuspunch and b[0].gen == 4) or row == M.pursuit or row == M.counter or row == M.mirrorcoat
     if row == M.struggle:
         way = 0
+    grows = way == DYNAMAX_WAY
+    if grows or (has(b, i, s, V.dynamax) and row >= 0 and row != M.struggle and locked_move(b, i, s) == -1):
+        way = DYNAMAX_WAY
+        b[0].way[s, i] = way
+        ordered = ordered_row(b, i, s, row)
     waits = way == MEGA_WAY and b[0].gen == 7  # the move gets its place in the order after the Mega Evolution
     if way == MEGA_WAY and sky_dropped(b, i, s):
         way = 0
     charge = b[0].gen > 4 and (row == M.focuspunch or row == M.beakblast or row == M.shelltrap or row == M.chillyreception)
-    if way == Z_WAY:
+    if way == Z_WAY or way == DYNAMAX_WAY:
         before = False
         charge = False
     speeds = wp.vec3i(0, 0, 0)  # worked out in this order, as each can draw, but queued in the opposite one
     if before:
         speeds[0] = action_speed(b, i, s)
-    if way == MEGA_WAY or way == TERA_WAY:
+    if way == MEGA_WAY or way == TERA_WAY or grows:
         speeds[1] = action_speed(b, i, s)
     if charge:
         speeds[2] = action_speed(b, i, s)
         add_action(b, i, Action(CHARGE_MOVE, 0, speeds[2], s, slot, row))
     if way == MEGA_WAY or way == TERA_WAY:
         add_action(b, i, Action(wp.where(way == MEGA_WAY, MEGA_EVOLVE, TERASTALLIZE), 0, speeds[1], s, slot, 0))
+    if grows:
+        add_action(b, i, Action(DYNAMAX, 0, speeds[1], s, slot, 0))
     if before:
         add_action(b, i, Action(BEFORE_MOVE, 0, speeds[0], s, slot, row))
     if b[0].gen > 4:
@@ -1606,6 +1714,7 @@ def start_battle(b: Batch, i: int):
                 b[0].can_mega[s, slot, i] = mega_forme(b, i, s, slot)
         b[0].deferred[s, i] = 0
         b[0].z_used[s, i] = 0
+        b[0].dynamax_used[s, i] = 0
         b[0].way[s, i] = 0
         b[0].way_now[i] = 0
         b[0].tera[s, i] = 0

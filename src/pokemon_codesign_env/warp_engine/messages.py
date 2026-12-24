@@ -50,7 +50,7 @@ TEXT = dict(
     parched="|-fail|{who}|{what}{by_}", delta="|-fieldactivate|Delta Stream", pulse="|-activate|{who}|Orichalcum Pulse|[source]",
     paradox="|-start|{who}|{paradox}{best}", paradox_end="|-end|{who}|{by_name}", paradox_silent="|-end|{who}|{by_name}|[silent]",
     mimicry="|-start|{who}|typechange|{types}|[from] ability: Mimicry", mimicry_end="|-end|{who}|typechange|[silent]",
-    fail="|-fail|{who}", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
+    fail="|-fail|{who}", fail_dynamax="|-fail|{who}|Dynamax", fail_grown="|-fail|{who}|{full}|[from] Dynamax", torment_silent="|-end|{who}|Torment|[silent]", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
     fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]",
     fail_move="|-fail|{who}|{full}", fail_move_weak="|-fail|{who}|{full}|[weak]", fail_forme="|-fail|{who}|{full}|[forme]", fail_heal_block="|-fail|{who}|move: Heal Block",
     fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
@@ -107,12 +107,12 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "In Gen 8, Court Change Sticky Web counts as lowering your own Speed, and {what} only affects stats lowered by foes.",
          "Transform Mimicry changes you to your original un-transformed types.",
          "If Ogerpon Terastallizes into a type other than Fire, Grass, Rock, or Water, the game crashes.",
-         "If a Terastallized Pokemon uses Roost, it remains Flying-type.")
+         "If a Terastallized Pokemon uses Roost, it remains Flying-type.", "Dynamaxed Pok\u00e9mon are immune to Destiny Bond.")
 HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid",
-                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry", "ogerpon", "roost"))})
+                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry", "ogerpon", "roost", "bond"))})
 
 # How conditions begin and end, for those that say so
-_BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", embargo="Embargo", encore="Encore",
+_BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", dynamax="Dynamax|{gigantamax}", embargo="Embargo", encore="Encore", gmaxchistrike="move: G-Max Chi Strike",
                flashfire="ability: Flash Fire", focusenergy="move: Focus Energy{hushed}", foresight="Foresight", healblock="move: Heal Block",
                imprison="move: Imprison", ingrain="move: Ingrain", leechseed="move: Leech Seed", magnetrise="Magnet Rise", miracleeye="Miracle Eye",
                mudsport="Mud Sport", nightmare="Nightmare", powertrick="Power Trick", stockpile="stockpile{value}", substitute="Substitute{shed}",
@@ -121,12 +121,13 @@ _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable
                octolock="move: Octolock|[of] {other}", saltcure="Salt Cure", smackdown="Smack Down", syrupbomb="Syrup Bomb", tarshot="Tar Shot",
                telekinesis="Telekinesis", throatchop="Throat Chop|[silent]", curse="Curse|[of] {other}", yawn="move: Yawn|[of] {other}")
 _SIDES = dict(auroraveil="move: Aurora Veil", lightscreen="move: Light Screen", luckychant="move: Lucky Chant", mist="Mist", reflect="Reflect", safeguard="Safeguard",
-              tailwind="move: Tailwind")
+              tailwind="move: Tailwind", gmaxcannonade="G-Max Cannonade", gmaxvinelash="G-Max Vine Lash", gmaxvolcalith="G-Max Volcalith",
+              gmaxwildfire="G-Max Wildfire")
 STARTS = {name: "|-start|{who}|" + text for name, text in _BEGINS.items()} | {name: "|-sidestart|{side}|" + text for name, text in _SIDES.items()}
 STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="move: Endure", focuspunch="move: Focus Punch", beakblast="move: Beak Blast",
                                                                      shelltrap="move: Shell Trap", protect="Protect",
                                                                      banefulbunker="move: Protect", burningbulwark="move: Protect", spikyshield="move: Protect",
-                                                                     kingsshield="Protect", obstruct="Protect", silktrap="Protect",
+                                                                     kingsshield="Protect", maxguard="Max Guard", obstruct="Protect", silktrap="Protect",
                                                                      electrify="move: Electrify", powder="Powder", followme="move: Follow Me|[zeffect]",
                                                                      craftyshield="Crafty Shield", matblock="Mat Block", quickguard="Quick Guard", wideguard="Wide Guard",
                                                                      magiccoat="move: Magic Coat", roost="move: Roost", snatch="Snatch").items()}
@@ -136,11 +137,11 @@ STARTS |= dict(gastroacid="|-endability|{who}", mustrecharge="|-mustrecharge|{wh
                stickyweb="|-sidestart|{side}|move: Sticky Web", iondeluge="|-fieldactivate|move: Ion Deluge", fairylock="|-fieldactivate|move: Fairy Lock",
                magicroom="|-fieldstart|move: Magic Room|[of] {other}", wonderroom="|-fieldstart|move: Wonder Room|[of] {other}",
                **{f"{name.lower()}terrain": f"|-fieldstart|move: {name} Terrain{{from_}}{{of_}}" for name in ("Electric", "Grassy", "Misty", "Psychic")},
-               stealthrock="|-sidestart|{side}|move: Stealth Rock", toxicspikes="|-sidestart|{side}|move: Toxic Spikes",
+               stealthrock="|-sidestart|{side}|move: Stealth Rock", gmaxsteelsurge="|-sidestart|{side}|move: G-Max Steelsurge", toxicspikes="|-sidestart|{side}|move: Toxic Spikes",
                gravity="|-fieldstart|move: Gravity", mudsportfield="|-fieldstart|move: Mud Sport|[of] {other}",
                watersportfield="|-fieldstart|move: Water Sport|[of] {other}", trickroom="|-fieldstart|move: Trick Room|[of] {other}")
 ENDS = {name: "|-end|{who}|" + text for name, text in dict(
-    attract="Attract|[silent]", bide="move: Bide|[silent]", charge="Charge|[silent]", confusion="confusion", disable="Disable", embargo="Embargo",
+    attract="Attract|[silent]", bide="move: Bide|[silent]", charge="Charge|[silent]", confusion="confusion", disable="Disable", dynamax="Dynamax", embargo="Embargo",
     encore="Encore", flashfire="ability: Flash Fire|[silent]", healblock="move: Heal Block", magnetrise="Magnet Rise",
     partiallytrapped="{move}|[partiallytrapped]", powertrick="Power Trick", stockpile="Stockpile", substitute="Substitute", taunt="move: Taunt",
     laserfocus="move: Laser Focus|[silent]", saltcure="Salt Cure", syrupbomb="Syrup Bomb|[silent]", telekinesis="Telekinesis",
@@ -313,6 +314,9 @@ class _Fields(dict):
         if self.reason_ == Z_POWER:
             return "|[zeffect]"
         return "|[silent]" if self.reason_ in (MOVE_EFFECT + M.psychup, MOVE_EFFECT + M.transform) else ""
+
+    def get_gigantamax(self):
+        return "Gmax" if self.number_ else ""
 
     def get_harm(self):
         if self.tables.gen > 4 and self.b < 0 and self.effect in CRASHES:

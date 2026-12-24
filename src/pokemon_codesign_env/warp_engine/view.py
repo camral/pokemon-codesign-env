@@ -16,6 +16,7 @@ import logging
 import numpy as np
 import warp as wp
 from poke_env.battle import Effect, Field, Move, PokemonGender, PokemonType, SideCondition, Status, Weather
+from poke_env.battle.move import DynamaxMove
 from poke_env.battle.abstract_battle import AbstractBattle
 from poke_env.battle.effect import _ENDS_ON_TURN_EFFECTS
 from poke_env.battle.side_condition import STACKABLE_CONDITIONS
@@ -27,7 +28,7 @@ from .messages import BY_CATEGORY, BY_TYPE, BY_Z, ENDS, FULL_POWER, MISSED, NO_T
 from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, spread_stat
 from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, TERRAINS, WEATHERS,
                      A, I, M, Tables, V, rows)
-from .turn import MOVE, SWITCH, WAIT, Z_WAY, special_way
+from .turn import MOVE, SWITCH, WAIT, Z_WAY, way_on_offer
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -70,16 +71,17 @@ _RULES = dict(  # number of dimensions
     battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, mega=1, z_crystal=2, fallen=1, boosted=2, variants=2)
 _NUMBERS = ("me", "typed", "recharge", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
             "attract", "protect", "substitute", "magnitude", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
-            "pulse", "poltergeist", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots", "max_effects", "max_fields", "max_sides",
+            "pulse", "poltergeist", "dynamax", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots", "max_effects", "max_fields", "max_sides",
             "team_size",
             "pp_step", "move_step", "category_step", "actions")
 _STATE = dict(
     turn=(), weather=(), field=(len(FIELDS),), sport=(2, 2), side=(2, len(SIDE_CONDITIONS)), active=(2,), seen=(2,), order=(2, TEAM), called=(2, 4),
     lost=(), problem=(),
     # The request, and what a refused choice told since: that the Pokemon is trapped, and bits of moves that Imprison disables
-    wait=(), force_switch=(), trapped=(), way=(), available=(MOVES,), switches=(), told_trapped=(), told_disabled=(),
+    wait=(), force_switch=(), trapped=(), way=(), max_moves=(), available=(MOVES,), switches=(), told_trapped=(), told_disabled=(),
     # Pokemon
     asked=(TEAM, MOVES),  # the moves in the last request, -1 for none
+    asked_status=(TEAM,),
     level=(2, TEAM), full_hp=(2, TEAM), own_hp=(TEAM,), forme_ability=(2, TEAM), only_ability=(2, TEAM), added_type=(2, TEAM), tera_type=(2, TEAM),
     detail_tera=(2, TEAM), terastallized=(2, TEAM), dancing=(2, TEAM),
     known=(2, TEAM), detail=(2, TEAM), look=(2, TEAM), shape=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), counter=(2, TEAM), item=(2, TEAM),
@@ -96,6 +98,12 @@ Views = wp.array(dtype=View)  # one element, as ``Batch``
 
 
 # Known moves
+
+
+@wp.func
+def as_max(v: Views, i: int, n: int) -> bool:
+    """Whether poke-env offers the move as a Max Move"""
+    return v[0].max_moves[i] != 0 and v[0].available[n, i] < OTHER
 
 
 @wp.func
@@ -788,6 +796,8 @@ def was_illusioned(v: Views, b: Batch, i: int, k: int):
     read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].max_hp[me, k, i], b[0].status[me, k, i])
     read_details(v, i, me, k, b[0].species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
     read_kit(v, b, i, k)
+    if v[0].asked_status[k, i] == TOX:  # Natural Cure may have worked since
+        v[0].counter[me, k, i] = 0
     for slot in range(MOVES):
         if v[0].asked[k, slot, i] >= 0:
             learn(v, i, me, k, v[0].asked[k, slot, i] + 0)
@@ -1232,7 +1242,7 @@ def read(v: Views, b: Batch, i: int):
                     v[0].status[s, n, i] = 0
         elif kind == T.start:
             fine = condition_starts(v, i, s, k, what, value)
-        elif kind == T.end:
+        elif kind == T.end or kind == T.torment_silent:
             fine = condition_ends(v, i, s, k, what, value)
         elif kind == T.swap_sides:
             for side in range(N_SIDES):
@@ -1284,6 +1294,7 @@ def request(v: Views, b: Batch, i: int):
     for k in range(b[0].size[me, i]):
         meet(v, i, me, k)
         read_hp(v, i, me, k, b[0].hp[me, k, i], b[0].max_hp[me, k, i], b[0].status[me, k, i])
+        v[0].asked_status[k, i] = b[0].status[me, k, i]
         if b[0].hp[me, k, i] != 0:
             v[0].own_hp[k, i] = b[0].max_hp[me, k, i]
         read_details(v, i, me, k, b[0].species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
@@ -1314,6 +1325,7 @@ def request(v: Views, b: Batch, i: int):
     v[0].force_switch[i] = int(asked == SWITCH)
     v[0].trapped[i] = 0
     v[0].way[i] = 0
+    v[0].max_moves[i] = int(has_effect(v, i, me, now, v[0].dynamax))
     for slot in range(MOVES):
         v[0].available[slot, i] = -1
     if asked == MOVE:
@@ -1333,8 +1345,8 @@ def request(v: Views, b: Batch, i: int):
                     count += 1
             if count == 0:
                 v[0].available[0, i] = OTHER + M.struggle
-            else:
-                v[0].way[i] = special_way(b, i, me)
+            if count > 0 or v[0].told_disabled[i] != 0:
+                v[0].way[i] = way_on_offer(b, i, me)
         if locked != -1 or ((b[0].trapped[me, i] == 1 or v[0].told_trapped[i] != 0) and bench_left(b, i, me) > 0):
             v[0].trapped[i] = 1
     bench = int(0)
@@ -1580,13 +1592,14 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
             break
         code = code_of(v, i, me, ref)
         offered[n] = code
+        big = 3 * int(as_max(v, i, n))
         choices += 1
         if n < v[0].move_slots:
             put(categorical, i, after(v[0].r_battle_at[B.move], n * v[0].category_step), v[0].r_moves[code, 0])
             put(categorical, i, after(v[0].r_battle_at[B.category], n * v[0].category_step), v[0].r_moves[code, 6])
             put(categorical, i, after(v[0].r_battle_at[B.type], n * v[0].category_step), v[0].r_moves[code, 7])
-            put(continuous, i, after(v[0].r_battle_at[B.power], n * v[0].move_step), v[0].r_move_values[code, 0])
-            put(continuous, i, after(v[0].r_battle_at[B.accuracy], n * v[0].move_step), v[0].r_move_values[code, 1])
+            put(continuous, i, after(v[0].r_battle_at[B.power], n * v[0].move_step), v[0].r_move_values[code, big])
+            put(continuous, i, after(v[0].r_battle_at[B.accuracy], n * v[0].move_step), v[0].r_move_values[code, big + 1])
             put(continuous, i, after(v[0].r_battle_at[B.priority], n * v[0].move_step), v[0].r_move_values[code, 2])
             put(continuous, i, after(v[0].r_battle_at[B.pp], n * v[0].move_step), share(pp_of(v, i, me, ref), wp.max(full_pp(v, i, me, ref), 1)))
     # ``get_action_mask``
@@ -1678,7 +1691,7 @@ class Observer:
                      substitute="Substitute", magnitude="move: Magnitude", skillswap="Skill Swap", **{f"perish{n}": f"perish{n}" for n in range(4)},
                      **{f"stockpile{n}": f"stockpile{n}" for n in range(1, 4)}, typeadd="typeadd", glaiverush="Glaive Rush",
                      protosynthesis="Protosynthesis", quarkdrive="Quark Drive", quickguard="Quick Guard", pulse="Orichalcum Pulse",
-                     poltergeist="move: Poltergeist", instruct="Instruct", skydrop="Sky Drop", octolock="Octolock", mimicry="Mimic",
+                     poltergeist="move: Poltergeist", dynamax="Dynamax", instruct="Instruct", skydrop="Sky Drop", octolock="Octolock", mimicry="Mimic",
                      **{f"fallen{n}": f"fallen{n or 'undefined'}" for n in range(6)},
                      **{ability + stat: ability + stat for ability in ("protosynthesis", "quarkdrive") for stat in BOOSTS[:5]})
         was, logger.disabled = logger.disabled, True  # it reports every name it does not know
@@ -1710,7 +1723,7 @@ class Observer:
         # Moves: the rows, a Hidden Power of each type, and the turn of recharging
         names = [*MOVE_IDS, *(f"hiddenpower{name.lower()}" for name in types), "recharge"]
         pressed_targets = {"all", "allAdjacent", "allAdjacentFoes", "any", "normal", "randomNormal", "scripted"}
-        moves, values = np.zeros((len(names), 8), np.int32), np.zeros((len(names), 3), np.float32)
+        moves, values = np.zeros((len(names), 8), np.int32), np.zeros((len(names), 5), np.float32)
         for code, name in enumerate(names):
             if name != "recharge" and name not in dex.moves:  # Hidden Power is never Normal
                 continue
@@ -1720,7 +1733,8 @@ class Observer:
                            target in pressed_targets or "mustpressure" in entry.get("flags", ()),
                            move.base_power > 0 and move.type is PokemonType.ELECTRIC, target == "all", enum(move.category, encoder.move_category_ids),
                            enum(move.type, encoder.type_ids))
-            values[code] = encoder._normalized(move.base_power, 300.0), move.accuracy, encoder._normalized(entry.get("priority", 0), 7.0)
+            values[code] = (encoder._normalized(move.base_power, 300.0), move.accuracy, encoder._normalized(entry.get("priority", 0), 7.0),
+                            encoder._normalized(DynamaxMove(move).base_power, 300.0), 1)
 
         # Lines that change nothing in poke-env. The adapter of Gen 4 makes Beat Up's one of them, and acts at an upkeep.
         tags = {name: text.split("|")[1] if "|" in text else text for name, text in TEXT.items()}

@@ -22,7 +22,7 @@ from .tables import Tables
 
 # What each opponent's environment plays by default: ``PokEnv.default_battle_format``
 FORMATS = {"random": "gen4customgame", "max_base_power": "gen6customgame", "simple_heuristics": "gen9customgame"}
-SUPPORTED = (4, 5, 6, 7, 9)
+SUPPORTED = (4, 5, 6, 7, 8, 9)
 
 
 def on_torch_stream(method):

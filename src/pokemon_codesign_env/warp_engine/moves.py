@@ -160,7 +160,7 @@ def before_move(b: Batch, i: int, u: int, t: int) -> int:
         elif effect == V.choicelock:
             if b[0].item_table[held(b, i, u), IC.choice] == 0:
                 drop(b, i, u, V.choicelock)
-            elif not ignores_item(b, i, u) and row != data(b, i, u, V.choicelock) and row != M.struggle:
+            elif not ignores_item(b, i, u) and row != data(b, i, u, V.choicelock) and row != M.struggle and not has(b, i, u, V.dynamax):
                 write_move(b, i, T.move, u, row, -1, 0)
                 fail(b, i, u)
                 return FALSE
@@ -481,12 +481,12 @@ def change_move_type(b: Batch, i: int, ability: int):
     ``ModifyMove`` handler, which does not."""
     row = mv(b, i, C.row)
     if ability == A.liquidvoice:
-        if mv(b, i, C.sound) != 0:
+        if mv(b, i, C.sound) != 0 and not has(b, i, b[0].user[i], V.dynamax):
             set_mv(b, i, C.type, b[0].water)
         return
     if row == M.struggle or ((mv(b, i, C.powered) & IS_Z) != 0 and mv(b, i, C.category) != 2):
         return
-    kept = (row == M.hiddenpower or row == M.judgment or row == M.multiattack or row == M.naturalgift or row == M.revelationdance
+    kept = (mv(b, i, C.powered) & IS_MAX) == 0 and (row == M.hiddenpower or row == M.judgment or row == M.multiattack or row == M.naturalgift or row == M.revelationdance
             or row == M.technoblast or row == M.terrainpulse or row == M.weatherball or (row == M.terablast and tera_of(b, i, b[0].user[i]) != 0))
     if ability != A.normalize:
         if not kept and mv(b, i, C.type) == b[0].normal:
@@ -839,7 +839,8 @@ def after_self(b: Batch, i: int, u: int, total: int):
         change_forme(b, i, u, wp.where(b[0].forme[u, i] == S.meloettapirouette, S.meloetta, S.meloettapirouette), T.forme_msg, 0)
     before = hp(b, i, u)
     stolen = False
-    if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and not has(b, i, u, V.gem) and b[0].switch_flag[u, i] != 1 and mv(b, i, C.row) != M.fling and mv(b, i, C.category) != 2:
+    if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and not has(b, i, u, V.gem) and b[0].switch_flag[u, i] != 1 and mv(b, i, C.row) != M.fling and mv(b, i, C.category) != 2 \
+            and mv(b, i, C.target) != 1:
         t = 1 - u
         item = take_item(b, i, t, u)
         if item > 0:
@@ -851,9 +852,9 @@ def after_self(b: Batch, i: int, u: int, total: int):
     if b[0].gen > 4:
         orb = not stolen and has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and (b[0].gen < 7 or b[0].force_switch[u, i] == 0)
         if orb and not (b[0].gen < 7 and mv(b, i, C.ohko) != 0):
-            damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
+            damage(b, i, u, base_max_hp(b, i, u) // 10, u, I.lifeorb, False)
     if has(b, i, u, V.lifeorb):
-        damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
+        damage(b, i, u, base_max_hp(b, i, u) // 10, u, I.lifeorb, False)
         if hp(b, i, u) > 0:
             drop(b, i, u, V.lifeorb)
     if has_item(b, i, u, I.shellbell) and total > 0 and b[0].force_switch[u, i] == 0 and not stolen:
@@ -1084,7 +1085,7 @@ def try_hit(b: Batch, i: int, u: int, t: int) -> int:
 def crash(b: Batch, i: int, u: int, t: int):
     """Jump Kick and High Jump Kick hurt their user when they miss."""
     if b[0].gen > 4:
-        damage(b, i, u, wp.max(max_hp(b, i, u) // 2, 1), u, move_effect(b, i), False)
+        damage(b, i, u, wp.max(base_max_hp(b, i, u) // 2, 1), u, move_effect(b, i), False)
         return
     set_mv(b, i, C.crashing, 1)
     amount = get_damage(b, i, u, t, True)
@@ -1124,6 +1125,37 @@ def caller_effect(caller: int) -> int:
 def no_target(b: Batch, i: int, u: int):
     note(b, i, NO_TARGET)
     say(b, i, wp.where(b[0].gen > 4, T.fail, T.notarget), u)
+
+
+@wp.func
+def type_event(b: Batch, i: int, u: int):
+    """The ``ModifyType`` event from Gen 6"""
+    ability = b[0].ability[u, i] + 0
+    if ability == A.normalize or ability == A.aerilate or ability == A.pixilate or ability == A.refrigerate or ability == A.galvanize or ability == A.liquidvoice:
+        if not ignores_ability(b, i, u):
+            change_move_type(b, i, ability)
+    if has(b, i, 0, V.iondeluge):
+        touch(b, i, V.iondeluge)
+    if (has(b, i, 0, V.iondeluge) and mv(b, i, C.type) == b[0].normal) or (has(b, i, u, V.electrify) and mv(b, i, C.row) != M.struggle):
+        set_mv(b, i, C.type, b[0].electric)
+
+
+@wp.func
+def make_max(b: Batch, i: int, u: int):
+    """``getActiveMaxMove`` of the move in use"""
+    STRONG; IS_MAX  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    base = mv(b, i, C.row)
+    category = mv(b, i, C.category)
+    priority = mv(b, i, C.priority)
+    row = max_move(b, i, u, base, mv(b, i, C.type))
+    load_move(b, i, row)
+    if category != 2:
+        set_mv(b, i, C.category, category)
+        if row != M.gmaxdrumsolo and row != M.gmaxfireball and row != M.gmaxhydrosnipe:
+            set_mv(b, i, C.power, b[0].z_moves[base, 0])
+    set_mv(b, i, C.priority, priority)
+    set_mv(b, i, C.powered, STRONG | IS_MAX)
+    set_mv(b, i, C.max_of, 1 + base)
 
 
 @wp.func(inline=False)
@@ -1192,7 +1224,13 @@ def use_one(b: Batch, i: int, chosen: int, u: int, cause: int) -> int:
         modify_type(b, i, u)
         if mv(b, i, C.type) != b[0].normal:
             caller = chosen
+    if way == DYNAMAX_WAY and mv(b, i, C.category) != 2:
+        set_mv(b, i, C.powered, IS_MAX)
+        modify_type(b, i, u)
+        type_event(b, i, u)
     kind = mv(b, i, C.type) + 0
+    if way == DYNAMAX_WAY:
+        make_max(b, i, u)
     if way == Z_WAY or (by_z and mv(b, i, C.category) != 2):
         make_z(b, i, u, way != Z_WAY)
     row = mv(b, i, C.row) + 0
@@ -1399,6 +1437,9 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
     if way == Z_WAY:
         make_z(b, i, u, False)
         row = mv(b, i, C.row)
+    elif way == DYNAMAX_WAY:
+        make_max(b, i, u)
+        row = mv(b, i, C.row)
     aimed = mv(b, i, C.target)
     if aimed != 0 and aimed != 4:  # at the user, its side or the whole field
         t = u
@@ -1406,6 +1447,8 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
     # Metronome, aimed at its user, called Petal Dance: with Stalwart it goes on at that target
     at_self = not external and locked and b[0].last_at_self[u, i] != 0 and row != M.rollout and row != M.iceball and not has(b, i, u, V.twoturnmove) and (
         has_ability(b, i, u, A.stalwart) or has_ability(b, i, u, A.propellertail))
+    if way == DYNAMAX_WAY and b[0].move[base, C.target] == 1 and (has_ability(b, i, u, A.stalwart) or has_ability(b, i, u, A.propellertail)):
+        at_self = True  # as a Max Move, too, Bide goes on at its user
     if at_self:
         t = u
     set_active_move(b, i, u, t)
@@ -1439,7 +1482,7 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
     else:
         source = BY_LOCK
     if not external:
-        b[0].last_move[u, i] = row
+        b[0].last_move[u, i] = wp.where(way == DYNAMAX_WAY, base, row)
         b[0].last_powered[u, i] = mv(b, i, C.powered)
         if not locked:
             b[0].last_at_self[u, i] = int(t == u)
@@ -1505,7 +1548,7 @@ def land_modern(b: Batch, i: int, u: int, t: int, row: int, slot: int):
     if snatched(b, i, u, t) == TRUE:
         hit_steps_modern(b, i, u, t)
     if here and has_item(b, i, u, I.lifeorb):
-        damage(b, i, u, max_hp(b, i, u) // 10, u, I.lifeorb, False)
+        damage(b, i, u, base_max_hp(b, i, u) // 10, u, I.lifeorb, False)
     b[0].absent[i] = 0
     b[0].moving[i] = 0
     check_win(b, i)

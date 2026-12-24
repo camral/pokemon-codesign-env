@@ -225,7 +225,7 @@ def test_tensors_are_kept_and_moved_safely():
 
 
 def test_what_the_engine_does_not_play():
-    for kind in (dict(opponent="league", generation=3), dict(opponent="league", generation=8), dict(opponent="league", random_league=True)):
+    for kind in (dict(opponent="league", generation=3), dict(opponent="league", random_league=True)):
         with pytest.raises(NotImplementedError, match="backend='showdown'"):
             WarpVecEnv(2, **kind)
     with pytest.raises(ValueError, match="at most 6"):
@@ -233,7 +233,7 @@ def test_what_the_engine_does_not_play():
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen, difficulty", [(4, None), (4, 1), (5, 1), (6, None), (6, 1), (7, 1), (9, None), (9, 1)])
+@pytest.mark.parametrize("gen, difficulty", [(4, None), (4, 1), (5, 1), (6, None), (6, 1), (7, 1), (8, 1), (9, None), (9, 1)])
 def test_replays_are_showdowns_logs(gen, difficulty):
     kind = dict(opponent={4: "random", 6: "max_base_power", 9: "simple_heuristics"}[gen]) if difficulty is None else dict(opponent="league", generation=gen, difficulty=difficulty)
     env, battles = WarpVecEnv(24, render_mode="html", **kind), []
@@ -273,7 +273,7 @@ def sheet_of(at: dict, tables: Tables, names: dict) -> dict:
                nature=next(name for name, pair in tables.natures.items() if (tuple(pair) == (raised, lowered) if raised else pair[0] == pair[1])),
                ability=next(name for name, k in ABILITY_IDS.items() if k == at["start_ability"]),
                moves=[names["move"][x] for x in at["start_moves"] if x >= 0], **(dict(teraType=list(tables.type_id)[at["tera_type"]]) if tables.gen == 9 else {}), gender={0: "N", 1: "M", 2: "F", -1: ""}[int(at["start_gender"])],
-               happiness=int(at["happiness"]), shiny=bool(at["shiny"]))
+               happiness=int(at["happiness"]), shiny=bool(at["shiny"]), gigantamax=bool(at["gigantamax"]))
     for low in itertools.product(range(4), repeat=6):  # Hidden Power reads the two lowest bits
         ivs = {stat: low[k] + (28 if k and at["spread"][k - 1] >= 28 + low[k] else 0) for k, stat in enumerate(("hp", *STATS))}
         kind, power = tables.hidden_power(ivs)

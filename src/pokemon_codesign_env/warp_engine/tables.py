@@ -26,7 +26,7 @@ MAX_SECONDARIES = 3  # King's Rock and Fling can add one to a move's own two
 
 # Conditions in kernel order. The statuses come first, in the order of STATUS.
 VOLATILES = ("allyswitch", "aquaring", "followme", "attract", "autotomize", "banefulbunker", "beakblast", "beatup", "bide", "bounce", "burningbulwark",
-             "cantusetwice", "chillyreception", "dragoncheer", "electrify", "electroshot", "freezeshock", "geomancy", "glaiverush", "iceburn",
+             "cantusetwice", "chillyreception", "dragoncheer", "dynamax", "gmaxchistrike", "maxguard", "electrify", "electroshot", "freezeshock", "geomancy", "glaiverush", "iceburn",
              "kingsshield", "laserfocus", "meteorbeam", "noretreat", "obstruct", "octolock", "phantomforce", "protosynthesis", "quarkdrive", "saltcure", "shelltrap", "silktrap",
              "skydrop", "smackdown", "solarblade", "sparklingaria", "spikyshield", "syrupbomb", "tarshot", "telekinesis", "throatchop", "toxic",
              "charge", "choicelock", "confusion", "counter", "curse", "defensecurl",
@@ -40,8 +40,8 @@ VOLATILES = ("allyswitch", "aquaring", "followme", "attract", "autotomize", "ban
              "shadowforce", "skullbash", "skyattack", "snatch", "solarbeam", "stall", "stockpile", "substitute", "substitutebroken", "taunt",
              "torment", "trapped", "trapper", "truant",
              "twoturnmove", "unburden", "uproar", "watersport", "yawn", "zenmode")
-SIDE_CONDITIONS = ("auroraveil", "craftyshield", "lightscreen", "luckychant", "matblock", "mist", "quickguard", "reflect", "safeguard", "spikes",
-                   "stealthrock", "stickyweb", "tailwind", "toxicspikes", "wideguard")
+SIDE_CONDITIONS = ("auroraveil", "craftyshield", "gmaxcannonade", "gmaxsteelsurge", "gmaxvinelash", "gmaxvolcalith", "gmaxwildfire", "lightscreen", "luckychant",
+                   "matblock", "mist", "quickguard", "reflect", "safeguard", "spikes", "stealthrock", "stickyweb", "tailwind", "toxicspikes", "wideguard")
 SLOT_CONDITIONS = ("futuremove", "healingwish", "healreplacement", "lunardance", "revivalblessing", "wish")
 FIELD_CONDITIONS = ("echoedvoice", "fairylock", "gravity", "iondeluge", "magicroom", "mudsportfield", "trickroom", "watersportfield",
                     "wonderroom")
@@ -49,7 +49,7 @@ SPORTS = ("mudsport", "watersport")  # volatiles that became conditions of the f
 TERRAINS = ("electricterrain", "grassyterrain", "mistyterrain", "psychicterrain")
 WEATHERS = ("raindance", "sunnyday", "sandstorm", "hail", "snowscape", "primordialsea", "desolateland", "deltastream")
 LISTED = {*VOLATILES, *SIDE_CONDITIONS, *FIELD_CONDITIONS}
-OWN_NAMES = dict(raindance="RainDance", sunnyday="SunnyDay", confusion="confusion", desolateland="DesolateLand", primordialsea="PrimordialSea",
+OWN_NAMES = dict(dynamax="Dynamax", raindance="RainDance", sunnyday="SunnyDay", confusion="confusion", desolateland="DesolateLand", primordialsea="PrimordialSea",
                  deltastream="DeltaStream")  # the others are named as their moves
 CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, *SLOT_CONDITIONS, *FIELD_CONDITIONS, *TERRAINS, *WEATHERS)
 
@@ -87,13 +87,16 @@ MOVE_COLUMNS = ["row", "power", "accuracy", "priority", "type", "category", "bas
                 *(f"{part}_{name}" for part in ("main", *(f"sec{k}" for k in range(MAX_SECONDARIES))) for name in _EFFECT)]
 # What a move gathers while it is used
 ACTIVE_COLUMNS = ["hit", "total_damage", "crit", "type_mod", "ignore_ability", "bounced", "caller", "infiltrates", "self_dropped", "allies", "item",
-                  "cents", "skips_hit", "crashing", "whole", "typed_by", "sheer", "aura", "aura_break", "boosted", "bond", "stellar", "pierced"]
+                  "cents", "skips_hit", "crashing", "whole", "typed_by", "sheer", "aura", "aura_break", "boosted", "bond", "stellar", "pierced", "max_of"]
 COLUMN = {name: k for k, name in enumerate([*MOVE_COLUMNS, *ACTIVE_COLUMNS])}
 
 Z_MOVES = dict(Poison="aciddownpour", Fighting="alloutpummeling", Dark="blackholeeclipse", Grass="bloomdoom", Normal="breakneckblitz", Rock="continentalcrush",
                Steel="corkscrewcrash", Dragon="devastatingdrake", Electric="gigavolthavoc", Water="hydrovortex", Fire="infernooverdrive",
                Ghost="neverendingnightmare", Bug="savagespinout", Psychic="shatteredpsyche", Ice="subzeroslammer", Flying="supersonicskystrike",
                Ground="tectonicrage", Fairy="twinkletackle")
+MAX_MOVES = dict(Flying="maxairstream", Dark="maxdarkness", Fire="maxflare", Bug="maxflutterby", Water="maxgeyser", Ice="maxhailstorm", Fighting="maxknuckle",
+                 Electric="maxlightning", Psychic="maxmindstorm", Poison="maxooze", Grass="maxovergrowth", Ghost="maxphantasm", Ground="maxquake",
+                 Rock="maxrockfall", Fairy="maxstarfall", Steel="maxsteelspike", Normal="maxstrike", Dragon="maxwyrmwind")
 Z_EFFECTS = (None, "heal", "healreplacement", "clearnegativeboost", "redirect", "crit2", "curse")  # what else a status move does as a Z-Move
 Z_USERS = 7  # the most species that a Z-Crystal is made for
 
@@ -112,7 +115,7 @@ _KNOWN = {"num", "name", "handlers", "hooks", "basePower", "accuracy", "priority
           "pseudoWeather", "sideCondition", "slotCondition", "weather", "forceSwitch", "selfSwitch", "sleepUsable", "hasCrashDamage",
           "multiaccuracy", "placeholderFor", "onDamagePriority", "willCrit", "ignoreEvasion", "ignoreDefensive", "overrideDefensiveStat",
           "overrideOffensiveStat", "overrideOffensivePokemon", "terrain", "thawsTarget", "ignoreAbility", "mindBlownRecoil", "chloroblastRecoil",
-          "selfBoost", "stealsBoosts", "isZ", "zMove", "smartTarget", "tracksTarget", "tags"}  # the last three change nothing in single battles
+          "selfBoost", "stealsBoosts", "isZ", "zMove", "isMax", "maxMove", "smartTarget", "tracksTarget", "tags"}  # the last three change nothing in single battles
 
 
 def _load(gen: int) -> dict:
@@ -185,20 +188,21 @@ class Tables:
         self._hooks(data)
         self._abilities_and_items()
         # Per species: number, types, weight, base Atk and Def, whether it still evolves, whether it is a Paradox Pokemon, base HP,
-        # its HP if they are fixed, first ability, whether it is a Meteor Forme, whether it is Mega, Primal or Ultra
+        # its HP if they are fixed, first ability, whether it is a Meteor Forme, whether it is Mega, Primal or Ultra, whether it cannot Dynamax, 1 + its G-Max Move
         self.species_table = rows(SPECIES_IDS, {
             name: [mon["num"], *(self.type_id[kind] for kind in mon["types"]), *[self.no_type] * (2 - len(mon["types"])), int(mon["weight"]),
                    mon["baseStats"]["atk"], mon["baseStats"]["def"], mon.get("nfe", 0), mon.get("paradox", 0), mon["baseStats"]["hp"], mon.get("maxHP") or 0,
-                   ABILITY_IDS[mon["abilities"][0]] if mon["abilities"] else 0, mon["forme"] == "Meteor", mon["forme"].startswith("Mega") or mon["forme"] in ("Primal", "Ultra")] for name, mon in self.species.items()})
+                   ABILITY_IDS[mon["abilities"][0]] if mon["abilities"] else 0, mon["forme"] == "Meteor", mon["forme"].startswith("Mega") or mon["forme"] in ("Primal", "Ultra"),
+                   mon.get("cannotDynamax", 0), 1 + MOVE_IDS.get(mon.get("gMax"), -1)] for name, mon in self.species.items()})
         self.plate_forme = np.array([*(self.species_id.get(f"arceus{name.lower()}", self.species_id.get("arceus", 0)) for name in self.type_id),
                                      self.species_id.get("arceus", 0)], np.int32)
         self.metronome_pool = np.array(sorted((int(k) for k in np.flatnonzero(self.moves[:, COLUMN["metronome"]])),
                                               key=lambda k: self.moves[k][COLUMN["number"]]), np.int32)
-        # What a move is as a Z-Move, and which one it is if it attacks. An item's species are those whose own Z-Crystal it is, -1 fills up the row.
+        # What a move is as a Z-Move (in Gen 8 a Max Move, which has only a power), and which one it is if it attacks. An item's species are those whose own Z-Crystal it is, -1 fills up the row.
         moves = data["moves"]
-        self.z_moves = rows(MOVE_IDS, {name: [z.get("basePower", 0), Z_EFFECTS.index(z.get("effect")), *(z.get("boost", {}).get(stat, 0) for stat in BOOSTS)]
+        self.z_moves = rows(MOVE_IDS, {name: [z.get("basePower", 0) or move.get("maxMove", {}).get("basePower", 0), Z_EFFECTS.index(z.get("effect")), *(z.get("boost", {}).get(stat, 0) for stat in BOOSTS)]
                                        for name, move in moves.items() for z in [move.get("zMove", {})]})
-        self.z_by_type = np.array([*(MOVE_IDS.get(Z_MOVES.get(name), 0) for name in self.type_id), 0, 0], np.int32)
+        self.z_by_type = np.array([*(MOVE_IDS.get((MAX_MOVES if gen == 8 else Z_MOVES).get(name), 0) for name in self.type_id), 0, 0], np.int32)
         self.z_users = np.full((CONDITION_BASE, Z_USERS), -1, np.int32)
         for name, item in self.items.items():
             users = [self.species_id[user] for user in item.get("users", ()) if user in self.species_id]
@@ -323,7 +327,7 @@ class Tables:
     def _move_row(self, name: str, move: dict) -> list[int]:
         row = dict.fromkeys(MOVE_COLUMNS, 0)
         hits, flags = move.get("multihit", 1), move["flags"]
-        row |= dict(row=MOVE_IDS[name], powered=move.get("isZ", False), power=move["basePower"], accuracy=0 if move["accuracy"] is True else move["accuracy"],
+        row |= dict(row=MOVE_IDS[name], powered=int(move.get("isZ", False)) + 4 * int(move.get("isMax", False)), power=move["basePower"], accuracy=0 if move["accuracy"] is True else move["accuracy"],
                     priority=move["priority"], type=self.type_id.get(move["type"], self.no_type),
                     category=CATEGORIES[move["category"]], crit_ratio=move["critRatio"], base_pp=move["pp"],
                     pp=move["pp"] if move.get("noPPBoosts") or name == "trumpcard" else move["pp"] * 8 // 5,

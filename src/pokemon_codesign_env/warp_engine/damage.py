@@ -45,7 +45,7 @@ def clear_active_move(b: Batch, i: int, failed: bool):
     """``clearActiveMove``"""
     if b[0].moving[i] != 0:
         if not failed:
-            b[0].battle_last_move[i] = b[0].mv[C.row, i]
+            b[0].battle_last_move[i] = wp.where(b[0].mv[C.max_of, i] != 0, b[0].mv[C.max_of, i] - 1, b[0].mv[C.row, i])
             b[0].battle_last_powered[i] = b[0].mv[C.powered, i]
         b[0].moving[i] = 0
         b[0].user[i] = -1
@@ -272,7 +272,7 @@ def hits_modern(b: Batch, i: int, u: int, t: int) -> bool:
         if not hidden:
             icy = mv(b, i, C.ohko) == 2 and b[0].gen > 6
             lead = b[0].level[u, user_slot(b, i, u), i] - b[0].level[t, active(b, i, t), i]
-            if lead < 0 or (icy and has_type(b, i, t, b[0].ice)):
+            if lead < 0 or has(b, i, t, V.dynamax) or (icy and has_type(b, i, t, b[0].ice)):
                 say(b, i, T.immune_ohko, t)
                 return False
             accuracy = wp.where(icy and not has_type(b, i, u, b[0].ice), 20, 30) + lead
@@ -604,9 +604,10 @@ def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
     """``damageCallback``, UNDEF without one. ``cents`` takes the hundredths that only a Substitute notices."""
     row = mv(b, i, C.row)
     if row == M.endeavor:
-        return hp(b, i, t) - hp(b, i, u)
+        gap = plain_hp(b, i, t, hp(b, i, t)) - hp(b, i, u)
+        return wp.where(gap < 0, 1, gap)
     if row == M.superfang:
-        return wp.max(hp(b, i, t) // 2, 1)
+        return wp.max(plain_hp(b, i, t, hp(b, i, t)) // 2, 1)
     if row == M.counter or row == M.mirrorcoat:
         volatile = wp.where(row == M.counter, V.counter, V.mirrorcoat)
         if not has(b, i, u, volatile):
@@ -617,13 +618,13 @@ def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
         faint(b, i, u, -1, 0)
         return left
     if row == M.guardianofalola:
-        most = hp(b, i, t) * 3 // 4
+        most = plain_hp(b, i, t, hp(b, i, t)) * 3 // 4
         if has(b, i, t, V.protect) or has(b, i, t, V.banefulbunker) or has(b, i, t, V.kingsshield) or has(b, i, t, V.spikyshield) or has(b, i, t, V.matblock):
             say(b, i, T.zbroken, t)
             return wp.max((most + 1) // 4, 1)
         return wp.max(most, 1)
     if row == M.naturesmadness or row == M.ruination:
-        return wp.max(hp(b, i, t) // 2, 1)
+        return wp.max(plain_hp(b, i, t, hp(b, i, t)) // 2, 1)
     if row == M.metalburst or row == M.comeuppance:
         slot = last_damager(b, i, u)
         if slot < 0:
@@ -650,9 +651,13 @@ def crit(b: Batch, i: int, u: int, t: int) -> bool:
     here = b[0].absent[i] == 0
     if here and has(b, i, u, V.focusenergy):
         ratio += 2
+    if here:  # handlers of the same rank: Showdown shuffles them
+        equals = int(has(b, i, u, V.focusenergy)) + int(has(b, i, u, V.laserfocus)) + int(has(b, i, u, V.gmaxchistrike))
+        for k in range(equals - 1):
+            roll(b, i, equals - k)
+    if here and has(b, i, u, V.gmaxchistrike):
+        ratio += data(b, i, u, V.gmaxchistrike)
     if here and has(b, i, u, V.laserfocus):
-        if has(b, i, u, V.focusenergy):  # two handlers of the same rank: Showdown shuffles them
-            roll(b, i, 2)
         ratio = 5
     if here and has_ability(b, i, u, A.superluck):
         ratio += 1
@@ -756,6 +761,8 @@ def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
             factor = wp.where(row == M.earthquake or row == M.magnitude, 8192, 0)
         elif effect == V.dive:
             factor = wp.where(row == M.surf or row == M.whirlpool, 8192, 0)
+        elif effect == V.dynamax:
+            factor = wp.where(row == M.behemothbash or row == M.behemothblade or row == M.dynamaxcannon, 8192, 0)
         elif effect == V.minimize:
             factor = wp.where(mv(b, i, C.minimize) != 0, 8192, 0)
         elif effect == I.lifeorb:

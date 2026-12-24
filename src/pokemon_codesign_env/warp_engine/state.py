@@ -71,8 +71,8 @@ STATE = dict(
     # 1 + the slot of the Pokemon that is Terastallized, whether the side has done it, and the types that a Stellar one has boosted (bits)
     # ``tera_shown``: Illusion has shown the type of that Pokemon on the bench
     can_mega=(2, TEAM), deferred=(2,),  # the species that a Pokemon can Mega Evolve into; in Gen 7, 10 + the head start of the move that waits for it
-    # How the queued move is used (Z_WAY or 0), the same for the move about to be used, and how strong the last moves were
-    z_used=(2,), way=(2,), way_now=(), last_powered=(2,), battle_last_powered=(),
+    # How the queued move is used (Z_WAY, DYNAMAX_WAY or 0), the same for the move about to be used, and how strong the last moves were
+    z_used=(2,), dynamax_used=(2,), way=(2,), way_now=(), last_powered=(2,), battle_last_powered=(),
     tera=(2,), tera_used=(2,), stellar_used=(2,), tera_shown=(2,),
     left_speed=(2, TEAM),  # the speed that a Pokemon left the field with
     marks=(2, TEAM),  # REGRESSES, BONDED and HERO_TOLD
@@ -722,7 +722,9 @@ def locked_move(b: Batch, i: int, s: int) -> int:
         since = b[0].on[s, condition - CB, i]
         if since != 0 and since < first:
             first = since
-            if condition == V.lockedmove or condition == V.twoturnmove:
+            if condition == V.lockedmove and b[0].on[s, V.dynamax - CB, i] != 0:
+                row = -1
+            elif condition == V.lockedmove or condition == V.twoturnmove:
                 row = b[0].data[s, condition - CB, i]
             elif condition == V.mustrecharge:
                 row = -2

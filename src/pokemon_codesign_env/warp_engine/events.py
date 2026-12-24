@@ -585,7 +585,7 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
         if effect == V.par:
             return wp.where(has_ability(b, i, s, A.quickfeet), 0, 1024)
         if effect == I.choicescarf:
-            return 6144
+            return wp.where(has(b, i, s, V.dynamax), 0, 6144)
         if effect == V.protosynthesis or effect == V.quarkdrive:
             return wp.where(data(b, i, s, effect) == SPE and not ignores_ability(b, i, s), 6144, 0)
         if effect == A.chlorophyll:
@@ -610,7 +610,9 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
             if b[0].item_table[effect, IC.halves_speed] != 0:
                 return 2048
         return 0
-    if effect == I.choiceband or effect == I.choicespecs or effect == I.assaultvest:
+    if effect == I.choiceband or effect == I.choicespecs:
+        return wp.where(has(b, i, s, V.dynamax), 0, 6144)
+    if effect == I.assaultvest:
         return 6144
     if effect == I.eviolite:
         return wp.where(b[0].species_table[b[0].species[s, active(b, i, s), i], 6] != 0, 6144, 0)
@@ -626,7 +628,7 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
     if effect == A.defeatist:
         return wp.where(2 * hp(b, i, s) <= max_hp(b, i, s), 2048, 0)
     if effect == A.gorillatactics:
-        return 6144
+        return wp.where(has(b, i, s, V.dynamax), 0, 6144)
     if effect == A.furcoat:
         return 8192
     if effect == A.grasspelt:

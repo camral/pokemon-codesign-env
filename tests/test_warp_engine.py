@@ -68,7 +68,8 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
                     item=item, happiness=rng.choice([255, 255, 0, 100]), shiny=rng.random() < 0.1,
                     gender=tables.species[name]["gender"] or rng.choice(["M", "F", ""]),
                     ivs={stat: rng.choice([0, 31, rng.randrange(32)]) for stat in STATS}, evs={stat: rng.choice([0, 0, 85, 252]) for stat in STATS},
-                    **(dict(teraType=rng.choice(pools.get("tera") or list(tables.type_id))) if tables.gen == 9 else {}))
+                    **(dict(teraType=rng.choice(pools.get("tera") or list(tables.type_id))) if tables.gen == 9 else {}),
+                    **(dict(gigantamax=rng.random() < 0.7) if tables.species[name].get("gMax") else {}))
     return [pick() for _ in range(rng.randint(1, 6))]
 
 
@@ -90,7 +91,7 @@ def packed(team: list[dict], tables: Tables) -> str:
         spread = [",".join(str(mon[key][stat]) for stat in STATS) for key in ("evs", "ivs")]
         return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"],
                          spread[1], "S" if mon.get("shiny") else "", str(mon["level"]),
-                         f"{mon['happiness']},{mon.get('hpType') or ''},{state(mon) if 'hp' in mon else ''},,,{mon.get('teraType') or ''}"])
+                         f"{mon['happiness']},{mon.get('hpType') or ''},{state(mon) if 'hp' in mon else ''},{'G' if mon.get('gigantamax') else ''},,{mon.get('teraType') or ''}"])
 
     def state(mon):
         digits = lambda value, size: np.base_repr(value, 36).lower().zfill(size)  # noqa: E731
@@ -131,7 +132,7 @@ SHAPES = dict(hp=(2, 6), max_hp=(2, 6), status=(2, 6), status_time=(2, 6), item=
               data=(2, len(CONDITIONS)), ability=(2,), forme=(2,), types=(2, 2), extra_type=(2,), stat=(2, 5), speed=(2,), slot_move=(2,
                       4), last_move=(2,), last_item=(2,), legal=(2, 26))
 KEPT = {"confusion", "stall", "substitute", "stockpile", "furycutter", "rollout", "iceball", "metronome", "bide", "spikes", "toxicspikes", "encore",
-        "disable", "choicelock", "twoturnmove", "lockedmove"}
+        "disable", "choicelock", "twoturnmove", "lockedmove", "gmaxchistrike"}
 UNKEPT = [k for k, name in enumerate(CONDITIONS) if name not in KEPT]
 UNTIMED = [CONDITIONS.index("futuremove"), CONDITIONS.index("wish")]
 IGNORED = {"rolloutstorage", "trapper", "trapped"}  # links and leftovers of Showdown that nothing reads
@@ -437,6 +438,18 @@ POOLS = {
                      move="memento partingshot curse sleeptalk assist copycat metronome naturepower mefirst mirrormove splash bellydrum geomancy weatherball hiddenpower "
                           "taunt disable encore torment spite grudge imprison healblock gravity throatchop snatch magiccoat protect kingsshield spikyshield banefulbunker "
                           "quickguard wideguard matblock substitute recover sunnyday raindance swordsdance teeterdance quickattack judgment electrify focusenergy destinybond"),
+    "dynamax": dict(giants=True, own=True),
+    "dynamax status": dict(giants=True, own=True, ability="gorillatactics illusion imposter pixilate normalize galvanize liquidvoice prankster galewings triage dancer wanderingspirit "
+                                                    "cursedbody innardsout emergencyexit wimpout stall quickdraw mimicry protean contrary unseenfist gulpmissile powerconstruct",
+                           item="choiceband choicescarf choicespecs assaultvest redcard ejectbutton lifeorb leftovers sitrusberry aguavberry focussash rockyhelmet weaknesspolicy "
+                                "lightclay gripclaw heavydutyboots custapberry quickclaw mentalherb",
+                           move="taunt torment encore disable protect feint maxguard imprison healblock throatchop gravity roar whirlwind dragontail circlethrow grassknot lowkick "
+                                "heavyslam heatcrash superfang endeavor naturesmadness painsplit guardianofalola fissure sheercold destinybond grudge spite eeriespell instruct "
+                                "copycat mirrormove mimic transform psychup skillswap entrainment substitute minimize electrify iondeluge weatherball terrainpulse hyperspacefury "
+                                "behemothbash behemothblade dynamaxcannon wish leechseed curse bellydrum uturn batonpass courtchange defog rapidspin fakeout petaldance "
+                                "teeterdance outrage fly focuspunch pursuit counter mirrorcoat metalburst bite tackle hiddenpower"),
+    "gigantic": dict(giants=True, own=True, move="tackle surf flamethrower rockslide gigadrain thunderbolt icebeam ironhead crunch dragonclaw fly bugbite sludgebomb psychic "
+                                                 "shadowball earthquake closecombat dazzlinggleam recover toxic uturn rapidspin defog courtchange reflect stealthrock feint copycat"),
     "previewed": {},
     "previewed ties": dict(ties=True),
     "random": {},
@@ -720,6 +733,8 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
             for base, _ in item.get("megaStone", ()):
                 stones.setdefault(tables.species[base]["num"], []).append(name)
         pools["species"] = [name for name in every["species"] if tables.species[name]["num"] in stones] + ["rayquaza", "ditto", "zoroark", "pinsir"] * 6 if stones else []
+    if chosen.get("giants"):
+        pools["species"] = [name for name in every["species"] if tables.species[name].get("gMax")] * 9 + pools["species"] if tables.gen == 8 else []
     if chosen.get("crystals"):
         crystals = {name: item for name, item in tables.items.items() if "zMove" in item}
         own = {user: (name, item["zMoveFrom"]) for name, item in crystals.items() for user in item["users"] if user in tables.species}
@@ -806,7 +821,8 @@ def test_battles_match_showdown(gen, pool):
             player.update(result["told"][decision], result["requests"][decision][side])
             if decision == 0:
                 player.carry(result["requests"][0][side], teams[lane][side])
-        problems += compare_views(players, observers, results, decision) + compare_orders(players, observers, results, decision, rules)
+        problems += compare_views(players, observers, results, decision)
+        problems = problems or compare_orders(players, observers, results, decision, rules)
         if decision and seen:
             problems += compare_rewards(players, observers, results, decision, values, rewards)
         if seen and refuse(players, observers, results, decision):

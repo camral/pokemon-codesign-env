@@ -36,6 +36,7 @@ function options(request) {
 		.filter(([move]) => !move.disabled).map(([, slot]) => `move ${slot}`);
 	if (active.canMegaEvo) moves.push(...moves.map(move => `${move} mega`));
 	else if (active.canZMove) moves.push(...active.canZMove.flatMap((z, i) => z ? [`move ${i + 1} zmove`] : []));
+	else if (active.canDynamax) moves.push(...active.maxMoves.maxMoves.flatMap((move, i) => move.disabled ? [] : [`move ${i + 1} dynamax`]));
 	else if (active.canTerastallize) moves.push(...moves.map(move => `${move} terastallize`));
 	return active.trapped ? moves : moves.concat(bench);
 }
@@ -56,7 +57,7 @@ const VOLATILE_BOOSTS = ['atk', 'def', 'spa', 'spd', 'spe', 'accuracy', 'evasion
 // The number that each condition keeps besides its duration
 const VALUES = {
 	confusion: state => state.time, stall: state => state.counter, substitute: state => Math.round(state.hp * 100),
- lockedmove: state => state.trueDuration, stockpile: state => state.layers,
+ lockedmove: state => state.trueDuration, stockpile: state => state.layers, gmaxchistrike: state => state.layers,
 	furycutter: state => state.multiplier, rollout: state => state.hitCount, iceball: state => state.hitCount, metronome: state => state.numConsecutive,
  bide: state => state.totalDamage,
 	spikes: state => state.layers, toxicspikes: state => state.layers, encore: state => state.move, disable: state => state.move,
@@ -67,7 +68,7 @@ function conditions(states) {
 	return Object.fromEntries(Object.entries(states).map(([id, state]) => [id, [state.duration || 0, VALUES[id] ? VALUES[id](state) : 0]]));
 }
 
-/** The options the simulator accepts, hidden ones refused: move slots 0-3, party positions 4-9, moves with Mega Evolution 10-13, as Z-Moves 14-17 or Terastallization 22-25. A locked or Struggling Pokemon has option 0. */
+/** The options the simulator accepts, hidden ones refused: move slots 0-3, party positions 4-9, moves with Mega Evolution 10-13, as Z-Moves 14-17, with Dynamax 18-21 or Terastallization 22-25. A locked or Struggling Pokemon has option 0. */
 function legal(side) {
 	const request = side.activeRequest, active = side.active[0];
 	if (!request || request.wait) return [];
@@ -78,7 +79,8 @@ function legal(side) {
 	const usable = moves.length ? moves : [0];
 	const way = active.getLockedMove() || !moves.length ? 0 : active.canMegaEvo ? 10 : active.canTerastallize ? 22 : 0;
 	const crystals = way || active.getLockedMove() || !moves.length ? null : side.battle.actions.canZMove(active);
-	return [...usable, ...way ? usable.map(i => i + way) : [], ...(crystals || []).flatMap((z, i) => z ? [i + 14] : []), ...active.trapped ? [] : bench];
+	const grows = way || active.getLockedMove() || !moves.length ? null : active.getDynamaxRequest();
+	return [...usable, ...(grows ? grows.maxMoves : []).flatMap((move, i) => move.disabled ? [] : [i + 18]), ...way ? usable.map(i => i + way) : [], ...(crystals || []).flatMap((z, i) => z ? [i + 14] : []), ...active.trapped ? [] : bench];
 }
 
 function snapshot(battle, rosters) {
@@ -96,7 +98,7 @@ function snapshot(battle, rosters) {
 				boosts: VOLATILE_BOOSTS.map(stat => active.boosts[stat]),
 				conditions: { ...conditions(active.volatiles), ...conditions(side.sideConditions), ...conditions(side.slotConditions[0]) },
 				ability: active.ability, species: active.species.id, types: active.types, added: active.addedType || '', stats: Object.values(active.storedStats), speed: active.speed,
-				moves: active.moveSlots.map(slot => slot.id), lastMove: active.lastMove ? active.lastMove.id : '', lastItem: active.lastItem, legal: legal(side),
+				moves: active.moveSlots.map(slot => slot.id), lastMove: active.lastMove ? active.lastMove.isMax && active.lastMove.baseMove || active.lastMove.id : '', lastItem: active.lastItem, legal: legal(side),
 				mons: rosters[s].map(mon => ({
 					hp: mon.hp, maxhp: mon.maxhp, item: mon.item, status: mon.fainted ? '' : mon.status,
 					statusTime: mon.status === 'slp' ? mon.statusState.time : mon.status === 'tox' ? mon.statusState.stage : 0,

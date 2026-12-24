@@ -11,7 +11,7 @@ from .state import *  # noqa: F403
 from .tables import EV, FALSE_SWIPE_ROW
 
 # Showdown's action orders, which also name the action
-INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, MEGA_EVOLVE, TERASTALLIZE, CHARGE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 104, 106, 107, 201, 300  # see also events
+INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, MEGA_EVOLVE, DYNAMAX, TERASTALLIZE, CHARGE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 104, 105, 106, 107, 201, 300  # see also events
 MEGA_WAY, Z_WAY, DYNAMAX_WAY, TERA_WAY = 1, 2, 3, 4  # how a move can be used, besides plainly: actions from MOVES + TEAM on, four for each
 SMASHED = wp.vec4i(DEF, SPD, ATK, SPA)
 Action = wp.types.vector(length=6, dtype=int)  # kind, priority in tenths, speed, side, slot, argument
@@ -179,11 +179,55 @@ def change_forme(b: Batch, i: int, s: int, forme: int, kind: int, ability: int):
 
 
 @wp.func
+def nameless(b: Batch, i: int) -> bool:
+    """Whether Showdown does not know that the effects of the move in use come from a move: those of Max Moves"""
+    return (mv(b, i, C.powered) & IS_MAX) != 0 and mv(b, i, C.row) != M.gmaxsnooze
+
+
+@wp.func
+def infiltrates(b: Batch, i: int) -> bool:
+    """Whether Infiltrator helps the effects of the move in use"""
+    return mv(b, i, C.infiltrates) != 0 and not nameless(b, i)
+
+
+@wp.func
+def main_effect(b: Batch, i: int) -> bool:
+    """Whether the player is told what stops the effects of the move in use"""
+    return mv(b, i, C.secondaries) == 0 and not nameless(b, i)
+
+
+@wp.func
+def grown(b: Batch, i: int, s: int) -> bool:
+    """Whether Dynamax has doubled the HP of the active Pokemon"""
+    if not has(b, i, s, V.dynamax):
+        return False
+    return data(b, i, s, V.dynamax) != 0
+
+
+@wp.func
+def base_max_hp(b: Batch, i: int, s: int) -> int:
+    """``baseMaxhp``: the most HP without Dynamax"""
+    if grown(b, i, s):
+        return max_hp(b, i, s) // 2
+    return max_hp(b, i, s)
+
+
+@wp.func
+def plain_hp(b: Batch, i: int, s: int, amount: int) -> int:
+    """``getUndynamaxedHP``"""
+    if grown(b, i, s):
+        return (amount + 1) // 2
+    return amount
+
+
+@wp.func
 def renew_max_hp(b: Batch, i: int, s: int, slot: int):
     """``updateMaxHp``"""
     most = full_hp(b, i, s, slot)
+    if slot == active(b, i, s) and grown(b, i, s):
+        most *= 2
     old = b[0].max_hp[s, slot, i] + 0
-    if most == old:
+    if most == old or (hp(b, i, s) == 0 and 2 * most == old):  # it may have fainted Dynamaxed
         return
     b[0].max_hp[s, slot, i] = most
     if b[0].hp[s, slot, i] > 0:
@@ -620,7 +664,9 @@ def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
             boost_one(b, i, 1 - s, SPA, 1, 1 - s, A.soulheart)
         delayed = effect == FX.move + M.futuresight or effect == FX.move + M.doomdesire
         if source >= 0 and source != s and is_move(effect) and not delayed:
-            if has(b, i, s, V.destinybond):
+            if has(b, i, s, V.destinybond) and has(b, i, source, V.dynamax):
+                hint(b, i, HINT.bond, 0)
+            elif has(b, i, s, V.destinybond):
                 say(b, i, T.active, s, what=FX.move + M.destinybond)
                 faint(b, i, source, -1, V.destinybond)
             if has(b, i, s, V.grudge) and not fainted(b, i, source) and b[0].last_move[source, i] >= 0:
@@ -808,7 +854,7 @@ def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int
                 return FALSE
         elif handler == A.poisonheal:
             if effect == V.psn or effect == V.tox:
-                heal_plain(b, i, s, max_hp(b, i, s) // 8, A.poisonheal)
+                heal_plain(b, i, s, base_max_hp(b, i, s) // 8, A.poisonheal)
                 return FALSE
         elif handler == A.heatproof:
             if effect == V.brn:
@@ -958,7 +1004,7 @@ def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) 
             say(b, i, T.block, s, what=ability, by=s)
         elif tell and effect != FX.move + M.octolock:
             say(b, i, T.fail_drop, s, value=value, cause=ability)
-    if kept != falls and has(b, i, s, V.mist) and not (b[0].gen > 4 and b[0].moving[i] != 0 and effect == FX.move + mv(b, i, C.row) and effect != FX.move + M.stickyweb and mv(b, i, C.infiltrates) != 0):
+    if kept != falls and has(b, i, s, V.mist) and not (b[0].gen > 4 and b[0].moving[i] != 0 and effect == FX.move + mv(b, i, C.row) and effect != FX.move + M.stickyweb and infiltrates(b, i)):
         kept = falls
         if tell:
             say(b, i, T.active, s, what=FX.move + M.mist)
@@ -1125,7 +1171,7 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
         for stat in range(7):
             keeps += int(change[stat] < 0 and b[0].boosts[s, stat, i] > -6) << stat
         if keeps != 0:
-            keeps = keeps_stages(b, i, s, keeps, effect, not is_move(effect) or effect != FX.move + mv(b, i, C.row) or mv(b, i, C.secondaries) == 0)
+            keeps = keeps_stages(b, i, s, keeps, effect, not is_move(effect) or effect != FX.move + mv(b, i, C.row) or mv(b, i, C.secondaries) == 0 or nameless(b, i))
     result = int(NULL)
     by_ability = effect < ITEM_BASE
     named = bool(quiet)
@@ -1554,6 +1600,12 @@ def restart_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effec
         if b[0].result[source, i] == 0:
             b[0].result[source, i] = FALSE
         return TRUE
+    if volatile == V.gmaxchistrike:
+        if b[0].data[s, c, i] >= 3:
+            return FALSE
+        b[0].data[s, c, i] = b[0].data[s, c, i] + 1
+        say(b, i, T.start, s, what=volatile)
+        return TRUE
     if volatile == V.powertrick:
         swap_power_trick(b, i, s)
         end(b, i, s, volatile)
@@ -1597,9 +1649,9 @@ def safeguarded(b: Batch, i: int, s: int, volatile: int, source: int, effect: in
     """Safeguard against confusion and Yawn"""
     if not (volatile == V.confusion or volatile == V.yawn) or not has(b, i, s, V.safeguard) or source < 0 or source == s or effect < FX.move:
         return False
-    if b[0].gen > 4 and mv(b, i, C.infiltrates) != 0:
+    if b[0].gen > 4 and infiltrates(b, i):
         return False
-    if mv(b, i, C.secondaries) == 0:
+    if main_effect(b, i):
         say(b, i, T.active, s, what=FX.move + M.safeguard)
     return True
 
@@ -1617,7 +1669,7 @@ def veiled(b: Batch, i: int, s: int, volatile: int, effect: int) -> bool:
         stops = volatile == V.yawn and has_type(b, i, s, b[0].grass)
     if not stops or skipped(b, i, ability, s):
         return False
-    if ability != A.aromaveil or is_move(effect):
+    if ability != A.aromaveil or (is_move(effect) and not nameless(b, i)):
         say(b, i, T.block, s, what=ability, by=s)
     return True
 
@@ -1625,7 +1677,7 @@ def veiled(b: Batch, i: int, s: int, volatile: int, effect: int) -> bool:
 @wp.func
 def volatile_refused(b: Batch, i: int, s: int, volatile: int, source: int, effect: int) -> bool:
     """The ``TryAddVolatile`` event"""
-    if volatile == V.flinch and has(b, i, s, V.focuspunch):
+    if volatile == V.flinch and (has(b, i, s, V.focuspunch) or has(b, i, s, V.dynamax)):
         return True
     ability = b[0].ability[s, i]
     refuses = False
@@ -1647,7 +1699,7 @@ def volatile_refused(b: Batch, i: int, s: int, volatile: int, source: int, effec
     if terrain != 0:
         if (terrain == V.electricterrain and volatile == V.yawn) or (terrain == V.mistyterrain and volatile == V.confusion and b[0].gen > 6):
             if on_terrain(b, i, s):
-                if volatile == V.yawn or (is_move(effect) and mv(b, i, C.secondaries) == 0):
+                if volatile == V.yawn or (is_move(effect) and main_effect(b, i)):
                     say(b, i, T.active, s, what=terrain_move(b, terrain))
                 return True
     return safeguarded(b, i, s, volatile, source, effect)
@@ -1704,7 +1756,7 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
             turns += 1
         row = b[0].last_move[s, i]
         k = find_move(b, i, s, row)
-        if row < 0 or k < 0 or (b[0].last_powered[s, i] & (IS_Z | IS_MAX)) != 0:
+        if row < 0 or k < 0 or (b[0].last_powered[s, i] & IS_Z) != 0 or has(b, i, s, V.dynamax):
             return FALSE
         if b[0].slot_pp[s, k, i] <= 0 or b[0].move[row, C.failencore] != 0:
             return FALSE
@@ -1713,6 +1765,11 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
             turns = 3 + roll(b, i, 3)
         elif b[0].active_turns[s, i] != 0 and will_move(b, i, s) < 0:
             turns += 1
+    elif volatile == V.torment:
+        if has(b, i, s, V.dynamax):
+            return FALSE
+        if effect == FX.move + M.gmaxmeltdown:
+            turns = 3
     elif volatile == V.uproar:
         if b[0].gen == 4:
             turns = 3 + roll(b, i, 4)
@@ -1753,7 +1810,7 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
         b[0].extra[s, c, i] = wp.where(b[0].gen < 6, 16, 8)
         if has_item(b, i, source, I.bindingband):
             b[0].extra[s, c, i] = wp.where(b[0].gen < 6, 8, 6)
-    elif volatile == V.stockpile:
+    elif volatile == V.stockpile or volatile == V.gmaxchistrike:
         b[0].data[s, c, i] = 1
     elif volatile == V.autotomize:
         b[0].data[s, c, i] = int(b[0].species_table[b[0].forme[s, i], 3] > 1)
@@ -1884,7 +1941,7 @@ def eat_effect(b: Batch, i: int, s: int, item: int, source: int):
     if heals != 0:
         amount = -heals
         if heals > 0:
-            amount = max_hp(b, i, s) // heals
+            amount = base_max_hp(b, i, s) // heals
         heal_from(b, i, s, amount, source, item)
         dislikes = b[0].item_table[item, IC.dislikes]
         if dislikes != 0 and b[0].lowered[s, active(b, i, s), i] == dislikes:
@@ -1929,7 +1986,7 @@ def eaten(b: Batch, i: int, s: int, item: int, source: int, stolen: bool):
         return
     ability = b[0].ability[s, i]
     if ability == A.cheekpouch:
-        heal_from(b, i, s, max_hp(b, i, s) // 3, source, ability)
+        heal_from(b, i, s, base_max_hp(b, i, s) // 3, source, ability)
     elif ability == A.cudchew and is_berry(b, item) and not stolen:
         b[0].ability_data[s, i] = 4 * item + 2 - int(b[0].queue_length[i] == 0)
     elif ability == A.ripen:
@@ -2044,7 +2101,7 @@ def status_refused(b: Batch, i: int, s: int, new: int, source: int, effect: int)
             return NULL
         if handler == A.flowerveil and source >= 0 and source != s and effect != 0 and effect != V.yawn:
             if has_type(b, i, s, b[0].grass):
-                if is_move(effect) and mv(b, i, C.secondaries) == 0:
+                if is_move(effect) and main_effect(b, i):
                     say(b, i, T.block, s, what=handler, by=s)
                 return NULL
         if handler == A.leafguard and (effect != FX.move + M.rest or b[0].gen > 4) and sky_for(b, i, s) == V.sunnyday:
@@ -2053,17 +2110,17 @@ def status_refused(b: Batch, i: int, s: int, new: int, source: int, effect: int)
             return FALSE
         if handler == A.magicguard and effect == V.toxicspikes:
             return FALSE
-        if handler == V.safeguard and b[0].gen > 4 and effect >= FX.move and mv(b, i, C.infiltrates) != 0:
+        if handler == V.safeguard and b[0].gen > 4 and effect >= FX.move and infiltrates(b, i):
             continue
         if handler == V.safeguard and effect != 0 and source >= 0 and source != s and effect != V.yawn:
-            if effect == A.synchronize or (effect >= FX.move and mv(b, i, C.secondaries) == 0):
+            if effect == A.synchronize or (effect >= FX.move and main_effect(b, i)):
                 say(b, i, T.active, s, what=FX.move + M.safeguard)
             return NULL
         if (handler == V.electricterrain and new == SLP) or handler == V.mistyterrain:
             if on_terrain(b, i, s):
                 tells = effect == V.yawn or effect == A.synchronize
                 if is_move(effect) and not tells:
-                    tells = wp.where(handler == V.mistyterrain, mv(b, i, C.main_status) != 0, mv(b, i, C.secondaries) == 0)
+                    tells = wp.where(handler == V.mistyterrain, mv(b, i, C.main_status) != 0, main_effect(b, i))
                 if tells:
                     say(b, i, T.active, s, what=terrain_move(b, handler))
                 return FALSE
@@ -2108,7 +2165,7 @@ def begin_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -
     b[0].status[s, slot, i] = new
     b[0].carried[s, slot, i] = 0
     b[0].status_time[s, slot, i] = 0
-    say(b, i, T.status, s, by=source, cause=wp.where(effect == FX.move + M.direclaw, 0, effect))
+    say(b, i, T.status, s, by=source, cause=wp.where(effect == FX.move + M.direclaw or effect == FX.move + M.gmaxbefuddle, 0, effect))
     if new == SLP:
         b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen == 4, 4, 3))
         b[0].sleep_time[s, slot, i] = b[0].status_time[s, slot, i]
@@ -2588,7 +2645,7 @@ def update(b: Batch, i: int, s: int):
                 bust = wp.where(b[0].forme[s, i] == S.mimikyu, S.mimikyubusted, S.mimikyubustedtotem)
                 settle_forme(b, i, s, bust, wp.where(b[0].gen < 9, REGRESSES, 0))
                 if b[0].gen > 7:
-                    damage(b, i, s, max_hp(b, i, s) // 8, s, effect, False)
+                    damage(b, i, s, base_max_hp(b, i, s) // 8, s, effect, False)
         elif effect == A.iceface:
             if b[0].ability_data[s, i] != 0 and b[0].forme[s, i] == S.eiscue:
                 settle_forme(b, i, s, S.eiscuenoice, 0)
@@ -2701,3 +2758,58 @@ def head_start(b: Batch, i: int, s: int, row: int) -> int:
                 say(b, i, T.consumed, s, what=item)
                 value = 1
     return value
+
+
+# Dynamax
+
+
+@wp.func(inline=False)
+def begin_dynamax(b: Batch, i: int, s: int):
+    """The Pokemon Dynamaxes. ``extra`` counts its turns, ``data`` tells whether its HP doubled."""
+    b[0].dynamax_used[s, i] = 1
+    if hp(b, i, s) == 0:
+        return
+    slot = active(b, i, s)
+    put(b, i, s, V.dynamax, 0)
+    b[0].extra[s, V.dynamax - CB, i] = 0
+    b[0].data[s, V.dynamax - CB, i] = 0
+    remove(b, i, s, V.minimize)
+    remove(b, i, s, V.substitute)
+    if has(b, i, s, V.torment):
+        drop(b, i, s, V.torment)
+        say(b, i, T.torment_silent, s, what=V.torment)
+    if (b[0].forme[s, i] == S.cramorantgulping or b[0].forme[s, i] == S.cramorantgorging) and b[0].transformed[s, i] == 0:
+        change_forme(b, i, s, S.cramorant, T.forme, 0)
+    say(b, i, T.start, s, what=V.dynamax, value=b[0].gigantamax[s, slot, i])
+    if b[0].species[s, slot, i] == S.shedinja:
+        return
+    b[0].data[s, V.dynamax - CB, i] = 1
+    b[0].max_hp[s, slot, i] = 2 * b[0].max_hp[s, slot, i]
+    b[0].hp[s, slot, i] = 2 * b[0].hp[s, slot, i]
+    say(b, i, T.heal, s, what=V.leechseed)  # a silent one
+
+
+@wp.func(inline=False)
+def end_dynamax(b: Batch, i: int, s: int):
+    if not has(b, i, s, V.dynamax) or hp(b, i, s) == 0:
+        return
+    slot = active(b, i, s)
+    say(b, i, T.end, s, what=V.dynamax)
+    if grown(b, i, s):
+        b[0].hp[s, slot, i] = plain_hp(b, i, s, hp(b, i, s))
+        b[0].max_hp[s, slot, i] = base_max_hp(b, i, s)
+        say(b, i, T.heal, s, what=V.leechseed)
+    drop(b, i, s, V.dynamax)
+
+
+@wp.func
+def max_move(b: Batch, i: int, s: int, row: int, kind: int) -> int:
+    """``getMaxMove``: the row of what a move of this type becomes"""
+    if b[0].move[row, C.category] == 2:
+        return M.maxguard
+    slot = active(b, i, s)
+    own = b[0].species_table[b[0].start_species[s, slot, i], 14] - 1
+    if own >= 0 and b[0].gigantamax[s, slot, i] != 0:
+        if b[0].move[own, C.type] == kind:
+            return own
+    return b[0].z_by_type[kind] + 0

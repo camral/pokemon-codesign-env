@@ -2360,7 +2360,7 @@ def damaging_hit_event(b: Batch, i: int, u: int, t: int, amount: int):
                 if effect == A.roughskin:
                     damage(b, i, u, max_hp(b, i, u) // 8, t, effect, b[0].gen == 5 or b[0].gen == 6)
                 elif effect == A.effectspore and b[0].gen > 4:
-                    if not (b[0].gen > 5 and condition_immune(b, i, u, V.powder)):
+                    if not fainted(b, i, u) and not (b[0].gen > 5 and condition_immune(b, i, u, V.powder)):
                         draw_ = roll(b, i, 100)
                         if draw_ < 11:
                             try_status(b, i, u, SLP, t, effect)

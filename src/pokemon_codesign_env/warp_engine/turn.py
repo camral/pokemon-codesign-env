@@ -207,8 +207,17 @@ def revert_primal(b: Batch, i: int, s: int, item: int):
 
 
 @wp.func(inline=False)
-def run_switch_modern(b: Batch, i: int, first: bool, second: bool):
-    """``runSwitch`` from Gen 5: all that the ``SwitchIn`` event does for those who came in, the faster Pokemon first within each priority"""
+def run_switch_modern(b: Batch, i: int, side: int):
+    """``runSwitch`` from Gen 5: all that the ``SwitchIn`` event does for the Pokemon of ``side``, and for the other one if its entry comes next in
+    the queue. The faster Pokemon goes first within each priority."""
+    first = bool(side == 0)
+    second = bool(side == 1)
+    if b[0].queue_length[i] > 0:
+        other = queued(b, i, 0)
+        if other[0] == RUN_SWITCH:
+            first = first or other[3] == 0
+            second = second or other[3] == 1
+            remove_action(b, i, 0)
     lead = wp.where(b[0].speed[0, i] > b[0].speed[1, i], 0, 1)
     if b[0].speed[0, i] == b[0].speed[1, i]:
         lead = roll(b, i, 2)
@@ -389,7 +398,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
     seen = put_on_disguise(b, i, s)
     say(b, i, wp.where(drag, T.drag, T.switch), s, what=tera_of(b, i, s), value=seen, cause=wp.where(move >= 0, FX.move + move, 0))
     if drag and b[0].gen > 4:
-        run_switch_modern(b, i, s == 0, s == 1)
+        run_switch_modern(b, i, s)
         return True
     b[0].speed[s, i] = action_speed(b, i, s)
     speed = action_speed(b, i, s)  # as in ``insertChoice``: worked out twice, and each time can draw
@@ -1242,15 +1251,7 @@ def run_action(b: Batch, i: int, a: Action):
                 place_action(b, i, 0, a)
                 b[0].queue_length[i] = b[0].queue_length[i] + 1
     elif kind == RUN_SWITCH and b[0].gen > 4:
-        first = bool(s == 0)
-        second = bool(s == 1)
-        if b[0].queue_length[i] > 0:
-            other = queued(b, i, 0)
-            if other[0] == RUN_SWITCH:
-                first = first or other[3] == 0
-                second = second or other[3] == 1
-                remove_action(b, i, 0)
-        run_switch_modern(b, i, first, second)
+        run_switch_modern(b, i, s)
     elif kind == RUN_SWITCH:
         sort_entry(b, i, s)
         run_switch(b, i, s)

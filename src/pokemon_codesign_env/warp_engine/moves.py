@@ -810,9 +810,11 @@ def after_secondary(b: Batch, i: int, t: int):
                     return
                 say(b, i, T.typechange, t, value=kind, cause=A.colorchange)
         u = b[0].user[i] + 0
+        order = b[0].item_order[t, i] + 0
         if u != t:
             hurt_ability(b, i, u, t)
-        after_item(b, i, u, t)
+        if b[0].item_order[t, i] == order:  # an item that Pickpocket has just taken comes too late
+            after_item(b, i, u, t)
         return
     if has(b, i, t, V.focussash) and hp(b, i, t) > 0:
         if data(b, i, t, V.focussash) != 0:

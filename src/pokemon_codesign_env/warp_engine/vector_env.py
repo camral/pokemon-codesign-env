@@ -14,7 +14,7 @@ from ..configs import FormatConfig, ObservationConfig, TeamSearchConfig
 from ..envs.pokemon_league_env import LeagueDifficulty, LeagueTeam, get_pokemon_league
 from ..observations import HumanVisibleBattleEncoder
 from .designs import TeamDesigns, bundled_format, design_space
-from .engine import ACTIONS, Engine
+from .engine import Engine, action_count
 from .play import Match
 from .replays import Recorder
 from .sheets import read_sheet
@@ -22,7 +22,7 @@ from .tables import Tables
 
 # What each opponent's environment plays by default: ``PokEnv.default_battle_format``
 FORMATS = {"random": "gen4customgame", "max_base_power": "gen6customgame", "simple_heuristics": "gen9customgame"}
-SUPPORTED = (4,)
+SUPPORTED = (4, 9)
 
 
 def on_torch_stream(method):
@@ -74,14 +74,15 @@ class WarpVecEnv(VectorEnv):
 
         encoder = HumanVisibleBattleEncoder.from_showdown(format_config, observation_config=observation_config or ObservationConfig())
         self.league, self.difficulty = get_pokemon_league(gen) if opponent == "league" else None, LeagueDifficulty(difficulty)
-        inner = dict(encoder.observation_space.spaces, action_mask=spaces.MultiBinary(ACTIONS))
+        self.actions = action_count(gen)
+        inner = dict(encoder.observation_space.spaces, action_mask=spaces.MultiBinary(self.actions))
         trainers = None
         if self.league:
             last = len(self.league.trainers)
             inner |= dict(league=spaces.MultiDiscrete([last, last + 1, 2]), league_generation=spaces.Discrete(10))
             trainers = [read_sheet(LeagueTeam(self.league, trainer).pack(), Tables(gen)) for trainer in self.league.trainers]
             self.names = np.array([trainer.name for trainer in self.league.trainers], dtype=object)
-        self.single_observation_space, self.single_action_space = spaces.Dict(inner), spaces.Discrete(ACTIONS)
+        self.single_observation_space, self.single_action_space = spaces.Dict(inner), spaces.Discrete(self.actions)
         self.observation_space, self.action_space = (batch_space(space, num_envs) for space in (self.single_observation_space,
                                                                                                 self.single_action_space))
         self.engine = Engine(None, np.zeros((num_envs, 4)), gen, str(device) if device is not None else None)
@@ -179,8 +180,8 @@ class WarpVecEnv(VectorEnv):
             raise RuntimeError(f"environments {np.flatnonzero(self.rejected).tolist()} were given an embodiment that was rejected; reset them")
         actions = torch.as_tensor(actions, device=self.device)
         if actions.shape != (self.num_envs,) or actions.is_floating_point() or actions.dtype == torch.bool \
-                or ((actions < 0) | (actions >= ACTIONS)).any():
-            raise ValueError(f"actions must be {self.num_envs} integers from 0 to {ACTIONS - 1}")
+                or ((actions < 0) | (actions >= self.actions)).any():
+            raise ValueError(f"actions must be {self.num_envs} integers from 0 to {self.actions - 1}")
         match = self.match
         before = self._read_out(match.trainer)
         match.play(wp.from_torch(actions.to(torch.int32).contiguous()))

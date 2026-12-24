@@ -71,6 +71,7 @@ class Designs:
     ability: wp.array2d(dtype=int)
     gender: wp.array2d(dtype=int)
     happiness: wp.array2d(dtype=int)
+    tera_type: wp.array2d(dtype=int)
     moves: wp.array3d(dtype=int)
     evs: wp.array3d(dtype=int)
     ivs: wp.array3d(dtype=int)
@@ -88,7 +89,10 @@ class Designs:
     items: wp.array(dtype=int)
     natures: wp.array2d(dtype=int)
     learned: wp.array(dtype=int)
-    mon: wp.array2d(dtype=int)  # by species: first move, moves, abilities, two of them, genders, two of them, maximum HP if fixed, base HP
+    abilities: wp.array(dtype=int)
+    tera_types: wp.array(dtype=int)
+    mon: wp.array2d(dtype=int)  # by species: first move, moves, first ability, abilities, first Tera type, Tera types, genders, two of them,
+    # the species that it battles as, whether it has the Gigantamax factor
     confused: wp.array2d(dtype=wp.uint8)
     hidden_types: wp.array(dtype=int)
 
@@ -152,7 +156,8 @@ def build(d: Given, b: Batch, i: int, s: int, slot: int):
     species = d[0].species[slot, i] + 0
     if species == RANDOM:
         species = draw_species(d, b, i, s, slot)
-    b[0].start_species[s, slot, i] = species
+    b[0].start_species[s, slot, i] = d[0].mon[species, 9]
+    b[0].gigantamax[s, slot, i] = d[0].mon[species, 10]
     level = float(d[0].level_mean)
     if d[0].level_std > 0.0:
         level += d[0].level_std * wp.sqrt(-2.0 * wp.log(unit(d, i))) * wp.cos(2.0 * wp.pi * unit(d, i))
@@ -178,13 +183,13 @@ def build(d: Given, b: Batch, i: int, s: int, slot: int):
 
     ability = d[0].ability[slot, i] + 0
     if ability == DEFAULT:
-        ability = d[0].mon[species, 3]
+        ability = d[0].abilities[d[0].mon[species, 2]]
     elif ability == RANDOM:
-        ability = d[0].mon[species, 3 + random(d, i, d[0].mon[species, 2])]
+        ability = d[0].abilities[d[0].mon[species, 2] + random(d, i, d[0].mon[species, 3])]
     b[0].start_ability[s, slot, i] = ability
     gender = d[0].gender[slot, i] + 0
     if gender == RANDOM:
-        gender = d[0].mon[species, 6 + random(d, i, d[0].mon[species, 5])]
+        gender = d[0].mon[species, 7 + random(d, i, d[0].mon[species, 6])]
     b[0].start_gender[s, slot, i] = gender
     item = d[0].item[slot, i] + 0
     if item == RANDOM:
@@ -198,6 +203,14 @@ def build(d: Given, b: Batch, i: int, s: int, slot: int):
     happiness = d[0].happiness[slot, i] + 0
     if happiness == RANDOM:
         happiness = random(d, i, 256)
+    if b[0].gen > 8:
+        tera = d[0].tera_type[slot, i] + 0
+        if tera < 0:
+            pick = int(0)  # the default is the first
+            if tera == RANDOM:
+                pick = random(d, i, d[0].mon[species, 5])
+            tera = d[0].tera_types[d[0].mon[species, 4] + pick]
+        b[0].tera_type[s, slot, i] = tera
     b[0].happiness[s, slot, i] = wp.where(happiness == 0, 255, happiness)  # poke-env packs 0 as if it was not given
 
     evs = Six()
@@ -256,13 +269,16 @@ class TeamDesigns:
         pairs = [t.natures[name.lower()] for name in catalog["nature"]]
         d.natures = number([(places[up], places[down]) if up != down else (0, 0) for up, down in pairs])
         d.hidden_types = number([t.type_id[name] for name in HIDDEN_TYPES])
-        mon, learned, padded = np.zeros((len(SPECIES), 10), np.int32), [], lambda values: [*values, 0][:2]
+        mon, learned, known, tera_types = np.zeros((len(SPECIES), 11), np.int32), [], [], []
         bases, parts = {}, {}
         for name in catalog["species"]:
-            moves, entry = catalog["moves"][name], t.species[to_id_str(name)]
+            moves, kinds = catalog["moves"][name], [t.type_id[kind] for kind in catalog["tera_type"][name] if kind]
             abilities, genders = [ABILITY_IDS[to_id_str(x)] for x in catalog["ability"][name]], [GENDERS[x] for x in catalog["gender"][name]]
-            mon[row(name)] = [len(learned), len(moves), len(abilities), *padded(abilities), len(genders), *padded(genders), entry.get("maxHP") or 0,
-                              entry["baseStats"]["hp"]]
+            genders += [0] * (2 - len(genders))
+            mon[row(name)] = [len(learned), len(moves), len(known), len(abilities), len(tera_types), len(kinds), len(catalog["gender"][name]), *genders,
+                              row(name.removesuffix("-Gmax")), name.endswith("-Gmax")]
+            known += abilities
+            tera_types += kinds
             learned += [MOVE_IDS[to_id_str(move)] for move in moves]
             bases.setdefault(to_id_str(dex.get(to_id_str(name), {}).get("baseSpecies", name)), []).append(row(name))
             parts[row(name)] = {to_id_str(name), *map(to_id_str, name.split("-"))}
@@ -270,12 +286,13 @@ class TeamDesigns:
         for k, names in parts.items():
             for name in names:
                 confused[bases.get(name, []), k] = 1
-        d.mon, d.learned, d.confused = number(mon), number(learned), wp.array(confused | confused.T, dtype=wp.uint8, device=device)
+        d.mon, d.learned, d.abilities, d.tera_types = number(mon), number(learned), number(known), number(tera_types or [0])
+        d.confused = wp.array(confused | confused.T, dtype=wp.uint8, device=device)
 
-        default = dict(species=RANDOM, item=0, nature=self.natures["Serious"], ability=DEFAULT, gender=RANDOM, happiness=255, moves=RANDOM,
+        default = dict(species=RANDOM, item=0, nature=self.natures["Serious"], ability=DEFAULT, gender=RANDOM, happiness=255, tera_type=DEFAULT, moves=RANDOM,
                        evs=RANDOM, ivs=config.format.iv_max)
         modes = dict(species=config.species, item=config.items, nature=config.natures, ability=config.abilities, gender=config.gender,
-                     happiness=config.happiness, moves=config.moves, evs=config.evs, ivs=config.ivs)
+                     happiness=config.happiness, tera_type=config.tera_types, moves=config.moves, evs=config.evs, ivs=config.ivs)
         wide = dict(moves=(size, MOVES), evs=(size, 6), ivs=(size, 6))
         self.values = {name: np.full((*wide.get(name, (size,)), lanes), RANDOM if modes[name].value == "random" else value, np.int32)
                        for name, value in default.items()}
@@ -310,6 +327,8 @@ class TeamDesigns:
             return ITEM_IDS[to_id_str(value)] if value else 0
         if name in ("species", "ability"):
             return (ABILITY_IDS if name == "ability" else self.engine.tables.species_id)[to_id_str(value)]
+        if name == "tera_type":
+            return self.engine.tables.type_id[value]
         return value if name == "happiness" else {"nature": self.natures, "gender": GENDERS}[name][value]
 
     def fill(self, batch: wp.array, side: int, mask: wp.array):

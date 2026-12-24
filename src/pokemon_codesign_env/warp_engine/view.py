@@ -1622,7 +1622,7 @@ class Observer:
         effect_names = [t.effect_name(effect)[1] if 0 < effect < CB + len(CONDITIONS) else "" for effect in range(MOVE_EFFECT)]
         effect_names += [t.effect_name(MOVE_EFFECT + row)[1] for row in MOVE_IDS.values()]
         logger, texts = logging.getLogger("poke-env"), lambda texts: {name: text.split("|") for name, text in texts.items()}
-        starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions}) for lines in (STARTS, ENDS))
+        starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions or name == "autotomize"}) for lines in (STARTS, ENDS))
         fixed = dict(minimize="MINIMIZE", charge="Charge", yawn="yawn", nightmare="Nightmare", disable="Disable", uproar="Uproar",
         typechange="typechange", slowstart="Slow Start", bide="move: Bide", leechseed="Leech Seed", attract="move: Attract", protect="Protect",
                      substitute="Substitute", magnitude="move: Magnitude", skillswap="Skill Swap", **{f"perish{n}": f"perish{n}" for n in range(4)},

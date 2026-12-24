@@ -15,10 +15,12 @@ def read_sheet(packed: str, tables: Tables) -> list[dict]:
         evs = [int(x or 0) for x in evs.split(",")] if evs else [0] * 6
         ivs = [int(x) if x else 31 for x in ivs.split(",")] if ivs else [31] * 6
         moves = [to_id_str(move) for move in moves.split(",")]
-        team.append(dict(species=to_id_str(species or name), item=to_id_str(item), ability=to_id_str(ability), nature=nature.lower() or "serious",
+        rest = rest.split(",") + [""] * 5  # happiness, Hidden Power type, ball, Gigantamax, Dynamax level, Tera type
+        form = to_id_str(species or name)  # Showdown's validator takes this forme for the Gigantamax factor
+        team.append(dict(species=form.removesuffix("gmax"), item=to_id_str(item), ability=to_id_str(ability), nature=nature.lower() or "serious",
                          moves=["hiddenpower" if move.startswith("hiddenpower") else move for move in moves], gender=gender, shiny=shiny == "S",
                          evs=dict(zip(ORDER, evs if any(evs) else [252] * 6)), ivs=dict(zip(ORDER, ivs)), level=int(level or 100),
-                         happiness=int(rest.split(",")[0] or 255)))
+                         happiness=int(rest[0] or 255), gigantamax=rest[3] == "G" or form.endswith("gmax"), teraType=rest[5]))
         unknown = [move for move in team[-1]["moves"] if move not in MOVE_IDS]
         unknown += [team[-1][key] for key, known in (("species", tables.species), ("item", ITEM_IDS), ("ability", ABILITY_IDS))
                     if team[-1][key] and team[-1][key] not in known]

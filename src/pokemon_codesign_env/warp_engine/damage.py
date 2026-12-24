@@ -459,6 +459,8 @@ def newer_power(b: Batch, i: int, u: int, t: int, row: int, power: int) -> int:
     """``move_power`` for moves that came after Gen 4"""
     if row == M.acrobatics:
         return wp.where(held(b, i, u) == 0, 2 * power, power)
+    if row == M.pikapapow or row == M.veeveevolley:
+        return wp.max(b[0].happiness[u, active(b, i, u), i] * 10 // 25, 1)
     if row == M.terablast:
         return wp.where(is_stellar(b, i, u), 100, power)
     if row == M.boltbeak or row == M.fishiousrend:

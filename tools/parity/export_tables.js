@@ -63,8 +63,11 @@ const played = new Set(Object.entries(generator.randomSets).flatMap(([id, { sets
 	[id, ...drawnFormes(dex.species.get(id)).formes, ...sets.flatMap(set => set.movepool)]));
 const real = entry => entry.exists && entry.gen <= gen && (!entry.isNonstandard || gen > 4 && played.has(entry.id) ||
 	entry.isNonstandard === 'Unobtainable' && entry.flags?.metronome); // Metronome still calls the moves nobody learns any more
+// The design space also offers what a generation's own games left out, as Custom Game accepts it: Abra in Gen 9, for one
+const offered = entry => real(entry) || gen > 4 && entry.exists && entry.gen <= gen && !['CAP', 'Custom', 'Future'].includes(entry.isNonstandard) &&
+	!(entry.isZ && gen !== 7) && !(entry.isMax && gen !== 8);
 const moves = {};
-for (const move of dex.moves.all().filter(entry => real(entry) && !entry.placeholderFor)) { // typed Hidden Powers share the real one's id
+for (const move of dex.moves.all().filter(entry => offered(entry) && !entry.placeholderFor)) { // typed Hidden Powers share the real one's id
 	const facts = {};
 	for (const [key, value] of Object.entries(move)) {
 		if (IGNORED.has(key) || value === undefined || value === null || value === '' || typeof value === 'function') continue;
@@ -72,14 +75,16 @@ for (const move of dex.moves.all().filter(entry => real(entry) && !entry.placeho
       || key === 'willCrit') facts[key] = value; // false is not the default here
 	}
 	const lists = { ...(gen === 4 && flinches.has(move.id) && { kingsrock: 1 }), ...(gen === 4 && unmirrored.has(move.id) && { nomirror: 1 }) };
-	moves[move.id] = { num: move.num, name: move.name, ...facts, flags: { ...move.flags, ...lists }, handlers: handlers(move), hooks: hooks(move) };
+	const flags = { ...move.flags, ...lists };
+	if (!real(move)) delete flags.metronome; // it does not call these
+	moves[move.id] = { num: move.num, name: move.name, ...facts, flags, handlers: handlers(move), hooks: hooks(move) };
 }
 const species = {};
-const every = dex.species.all().filter(real);
-for (const mon of [...every, ...every.flatMap(entry => (entry.cosmeticFormes || []).map(name => dex.species.get(name)).filter(real))]) {
+const every = dex.species.all().filter(offered);
+for (const mon of [...every, ...every.flatMap(entry => (entry.cosmeticFormes || []).map(name => dex.species.get(name)).filter(offered))]) {
 	species[mon.id] = { name: mon.name, num: mon.num, types: mon.types, baseStats: mon.baseStats, gender: mon.gender, forme: mon.forme,
                     baseSpecies: mon.baseSpecies,
-		weight: mon.weighthg, ...(mon.nfe && { nfe: 1 }), ...(mon.tags.includes('Paradox') && { paradox: 1 }), abilities: Object.values(mon.abilities).map(name => dex.abilities.get(name).id), ...(mon.maxHP && { maxHP: mon.maxHP }) };
+		weight: mon.weighthg, ...(mon.nfe && { nfe: 1 }), ...(mon.tags.includes('Paradox') && { paradox: 1 }), abilities: Object.values(mon.abilities).map(name => dex.abilities.get(name).id).filter(Boolean), ...(mon.maxHP && { maxHP: mon.maxHP }) };
 }
 /** The data of the random team generator. What its MoveCounter counts for each move is asked of the generator itself. */
 function randomTeams() {
@@ -134,8 +139,8 @@ function modernRandomTeams() {
 		typeCrystals: gen === 7 ? Object.fromEntries(dex.types.names().map(name => [name, name === 'Normal' ? 'normaliumz'
 			: itemId(dex.species.get(`Arceus-${name}`).requiredItems[1])])) : {} };
 }
-const abilities = {};
-for (const ability of dex.abilities.all().filter(entry => real(entry) || entry.id === 'noability')) {
+const abilities = {}, theirs = new Set(['noability', ...Object.values(species).flatMap(mon => mon.abilities)]); // with a later one that a species has
+for (const ability of dex.abilities.all().filter(entry => offered(entry) || theirs.has(entry.id))) {
 	abilities[ability.id] = { name: ability.name, flags: ability.flags, suppressWeather: !!ability.suppressWeather, residual: residual(ability),
                           hooks: hooks(ability) };
 }
@@ -144,7 +149,7 @@ for (const item of dex.items.all().filter(real)) {
 	items[item.id] = { name: item.name, isBerry: item.isBerry, isChoice: !!item.isChoice, ignoreKlutz: !!item.ignoreKlutz, plate: item.onPlate || '',
                    naturalGift: item.naturalGift,
 		fling: item.fling && { ...item.fling, effect: item.fling.effect ? String(item.fling.effect)
-                        : undefined }, ...(item.boosts && { boosts: item.boosts }), residual: residual(item), hooks: hooks(item) };
+                        : undefined }, ...(item.boosts && { boosts: item.boosts }), ...(item.zMove && { zMove: dex.toID(item.zMove === true ? '' : item.zMove) }), residual: residual(item), hooks: hooks(item) };
 }
 /** The number of the species that an item cannot be taken from, -1 if nobody loses it */
 const keeper = item => (item.onTakeItem === false ? -1 : gen > 4 ? Number((String(item.onTakeItem || '').match(/num === (\d+)/) || [])[1] || 0) : 0);

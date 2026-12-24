@@ -61,8 +61,6 @@ def release_bide(b: Batch, i: int, s: int):
     set_mv(b, i, C.ignores_immunity, int(b[0].gen == 4))
     set_active_move(b, i, s, t)
     if snatched(b, i, s, t) == TRUE:
-        if b[0].gen > 4:
-            type_step(b, i, t)  # only tells: the damage finds out by itself
         spread_hit(b, i, s, t)
     remove(b, i, s, V.bide)
     load_move(b, i, row)
@@ -275,7 +273,7 @@ def modify_type(b: Batch, i: int, u: int):
     elif row == M.judgment or row == M.naturalgift:
         if not ignores_item(b, i, u):
             item = held(b, i, u)
-            if row == M.judgment and b[0].item_table[item, IC.plate] != b[0].no_type and item != 0:
+            if row == M.judgment and b[0].item_table[item, IC.plate] != b[0].no_type and item != 0 and b[0].item_table[item, IC.crystal] == 0:
                 set_mv(b, i, C.type, b[0].item_table[item, IC.plate])
             elif row == M.naturalgift and b[0].item_table[item, IC.gift_power] != 0:
                 set_mv(b, i, C.type, b[0].item_table[item, IC.gift_type])
@@ -1066,6 +1064,8 @@ def try_hit(b: Batch, i: int, u: int, t: int) -> int:
                 return call_move(b, i, mv(b, i, C.row), t, BY_MAGIC_BOUNCE, FROM_FAILURE)
     if mv(b, i, C.target) >= 2:
         result = spread_hit(b, i, u, t)
+        if result == NOT_FAIL and b[0].gen > 4:  # Stomping Tantrum does not count it as a failure
+            b[0].result[u, i] = NULL
         return wp.where(truthy(result) or result == 0 or result == CALL, result, FALSE)
     if b[0].gen > 4:
         return hit_steps_modern(b, i, u, t)

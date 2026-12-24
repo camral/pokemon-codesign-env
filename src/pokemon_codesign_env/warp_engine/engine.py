@@ -20,6 +20,12 @@ ACTIONS = MOVES + TEAM  # 0-3 use a move, 4-9 switch to that party position
 ALL_ACTIONS = TERA + MOVES  # from Gen 6 also 10-25: a move with one of the mechanics of poke-env's action space, of which 22-25 Terastallize
 
 
+
+def action_count(gen: int) -> int:
+    """The size of poke-env's action space: Gens 6 to 9 each add a mechanic that a move can be used with"""
+    return ACTIONS + MOVES * max(0, gen - 5)
+
+
 @wp.kernel
 def _start(b: Batch, mask: wp.array(dtype=bool)):
     i = wp.tid()
@@ -46,12 +52,13 @@ def _legal(b: Batch, out: wp.array3d(dtype=int)):
 def _random_actions(b: Batch, key: int, actions: wp.array2d(dtype=int)):
     s, i = wp.tid()
     count = int(0)
-    for action in range(ACTIONS):
+    options = wp.where(b[0].gen < 6, ACTIONS, ALL_ACTIONS)
+    for action in range(options):
         count += int(legal(b, i, s, action))
     chosen = int(NO_ACTION)
     if count > 0:
         pick = int(wp.randi(wp.rand_init(key, 2 * i + s), 0, count))
-        for action in range(ACTIONS):
+        for action in range(options):
             if legal(b, i, s, action):
                 if pick == 0:
                     chosen = action

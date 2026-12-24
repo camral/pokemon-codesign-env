@@ -209,7 +209,7 @@ def prepare_fling(b: Batch, i: int, u: int) -> int:
         return FALSE
     if keeps_item(b, i, item, u, u) or b[0].item_table[item, IC.fling_power] == 0:
         return FALSE
-    set_mv(b, i, C.power, b[0].item_table[item, IC.fling_power])
+    set_mv(b, i, C.power, wp.max(b[0].item_table[item, IC.fling_power], 0))
     if b[0].item_table[item, IC.berry] != 0 or item == I.mentalherb or item == I.whiteherb:
         set_mv(b, i, C.item, item)
         if has_ability(b, i, u, A.cudchew):
@@ -538,7 +538,7 @@ def works_on(b: Batch, i: int, u: int, t: int) -> bool:
     if row == M.endeavor:
         return hp(b, i, u) < hp(b, i, t)
     if row == M.octolock:
-        return not condition_immune(b, i, t, V.trapped)
+        return not type_shields(b, i, t, V.trapped)
     if row == M.leechseed:
         return not has_type(b, i, t, b[0].grass)
     if row == M.synchronoise:
@@ -1232,6 +1232,8 @@ def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
     if b[0].gen > 4 and (has(b, i, t, V.substitute) or b[0].transformed[u, i] != 0):
         return FALSE
     looks = b[0].species_table[b[0].forme[t, i], 0]
+    if b[0].forme[t, i] == S.eternatuseternamax:
+        return FALSE
     if ((looks == 1017 or looks == 1024) and tera_of(b, i, u) + tera_of(b, i, t) != 0) or is_stellar(b, i, u):
         return FALSE
     own = b[0].own_forme[u, i] + 0
@@ -1915,6 +1917,15 @@ def hit_code(b: Batch, i: int, u: int, t: int) -> int:
         for stat in range(7):
             b[0].boosts[t, stat, i] = 0
         say(b, i, T.clear, t)
+    elif row == M.sappyseed:
+        if not has_type(b, i, t, b[0].grass):
+            add_volatile(b, i, t, V.leechseed, u, FX.move + row)
+    elif row == M.freezyfrost:
+        write(b, i, T.clear_all, -1, 0, -1, 0, 0)
+        for s in range(2):
+            if not fainted(b, i, s):
+                for stat in range(7):
+                    b[0].boosts[s, stat, i] = 0
     elif row == M.shellsidearm:
         hint(b, i, wp.where(mv(b, i, C.category) == 0, HINT.physical, HINT.special), 0)
     elif row == M.steelroller:
@@ -2276,7 +2287,7 @@ def spit_out(b: Batch, i: int, u: int, t: int):
     if now == S.cramorantgulping:
         change = Stages()
         change[DEF] = -1
-        boost(b, i, u, change, t, FX.move + mv(b, i, C.row), True)
+        boost(b, i, u, change, t, A.gulpmissile, True)
     else:
         try_status(b, i, u, PAR, t, FX.move + mv(b, i, C.row))
     change_forme(b, i, t, S.cramorant, T.forme, 0)
@@ -2552,7 +2563,8 @@ def has_self(b: Batch, i: int) -> bool:
     row = mv(b, i, C.row)
     spins = row == M.rapidspin and b[0].gen == 4
     return mv(b, i, C.main_self_volatile) != 0 or any_stage(stages_at(b, i, _SELF)) or spins or (
-        row == M.psychoshift or row == M.batonpass or row == M.shedtail or row == M.burnup or row == M.doubleshock)
+        row == M.psychoshift or row == M.batonpass or row == M.shedtail or row == M.burnup or row == M.doubleshock
+        or row == M.baddybad or row == M.glitzyglow or row == M.sparklyswirl)
 
 
 @wp.func(inline=False)
@@ -2577,6 +2589,12 @@ def self_part(b: Batch, i: int, u: int, part: int):
             burn_type(b, i, u, b[0].fire)
         elif row == M.doubleshock:
             burn_type(b, i, u, b[0].electric)
+        elif row == M.baddybad:
+            add_side(b, i, u, V.reflect, u)
+        elif row == M.glitzyglow:
+            add_side(b, i, u, V.lightscreen, u)
+        elif row == M.sparklyswirl:
+            cure_team(b, i, u, False)
 
 
 @wp.func
@@ -2783,6 +2801,8 @@ def spread_hit(b: Batch, i: int, u: int, t: int) -> int:
     real = True
     if not fieldwide:
         break_auras(b, i, u, t)
+        if mv(b, i, C.row) == M.bide and u != t and b[0].gen > 4 and move_immune(b, i, t, b[0].normal, 0):
+            say(b, i, T.immune, t)
     if not fieldwide and (u != t or b[0].absent[i] != 0) and mv(b, i, C.bypasssub) == 0 and has(b, i, t, V.substitute) and (
             mv(b, i, C.infiltrates) == 0 or b[0].gen < 6):
         if hit_substitute(b, i, u, t) == NULL:

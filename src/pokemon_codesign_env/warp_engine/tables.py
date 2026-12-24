@@ -104,7 +104,7 @@ _KNOWN = {"num", "name", "handlers", "hooks", "basePower", "accuracy", "priority
           "pseudoWeather", "sideCondition", "slotCondition", "weather", "forceSwitch", "selfSwitch", "sleepUsable", "hasCrashDamage",
           "multiaccuracy", "placeholderFor", "onDamagePriority", "willCrit", "ignoreEvasion", "ignoreDefensive", "overrideDefensiveStat",
           "overrideOffensiveStat", "overrideOffensivePokemon", "terrain", "thawsTarget", "ignoreAbility", "mindBlownRecoil", "chloroblastRecoil",
-          "selfBoost", "stealsBoosts", "smartTarget", "tracksTarget"}  # the last two change nothing in single battles
+          "selfBoost", "stealsBoosts", "smartTarget", "tracksTarget", "tags"}  # the last three change nothing in single battles
 
 
 def _load(gen: int) -> dict:
@@ -281,14 +281,13 @@ class Tables:
             gift, fling = item.get("naturalGift") or {}, item.get("fling") or {}
             row = dict(berry=item["isBerry"], choice=item["isChoice"], plate=self.type_id.get(item["plate"], none),
                        ignores_klutz=item["ignoreKlutz"], gift_power=gift.get("basePower", 0),
-                       gift_type=self.type_id.get(gift.get("type"), none), fling_power=fling.get("basePower",
-                               0), fling_status=STATUS[fling.get("status", "")],
+                       gift_type=self.type_id.get(gift.get("type"), none), fling_power=(fling["basePower"] or -1) if fling else 0, fling_status=STATUS[fling.get("status", "")],
                        fling_volatile=CONDITION_IDS.get(fling.get("volatileStatus"), 0), boosts_type=self.type_id.get(BOOSTS_TYPE.get(name)
                                or item["plate"], none),
                        resists=self.type_id.get(RESISTS.get(name), none), heals=self._heals(name), dislikes=STATS.index(DISLIKES[name]) + 1 if name in DISLIKES else 0,
                        pinch=STATS.index(PINCH[name]) + 1 if name in PINCH else 0, cures=CURES.get(name,
                                0), memory=self.type_id.get(item["name"].removesuffix(" Memory"), none) if name.endswith("memory") else none,
-                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"], owner=item["owner"],
+                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"], owner=item["owner"], crystal="zMove" in item,
                        gem=1 + self.type_id[name.removesuffix("gem").capitalize()] if name.endswith("gem") else 0,
                        **{f"raises_{stat}": item.get("boosts", {}).get(stat, 0) for stat in STATS})
             self.item[k] = [int(row[column]) for column in ITEM_COLUMNS]
@@ -368,7 +367,7 @@ HIDDEN_TYPES = ("Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost"
                 "Dragon", "Dark")
 ITEM_COLUMNS = ("berry", "choice", "plate", "ignores_klutz", "gift_power", "gift_type", "fling_power", "fling_status", "fling_volatile",
                 "boosts_type", "resists", "heals", "dislikes", "pinch",
-                "cures", "eaten", "halves_speed", "keeper", "owner", "memory", "drive", "gem", *(f"raises_{stat}" for stat in STATS))
+                "cures", "eaten", "halves_speed", "keeper", "owner", "memory", "drive", "gem", "crystal", *(f"raises_{stat}" for stat in STATS))
 # Items whose Showdown callbacks differ only in a type, a stat or an amount. Plates name their type themselves.
 BOOSTS_TYPE = dict(oddincense="Psychic", rockincense="Rock", roseincense="Grass", seaincense="Water", waveincense="Water", blackbelt="Fighting",
                    blackglasses="Dark", charcoal="Fire", dragonfang="Dragon",

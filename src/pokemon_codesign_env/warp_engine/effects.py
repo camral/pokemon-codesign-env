@@ -242,6 +242,7 @@ def weather_change(b: Batch, i: int, s: int, by_lock: bool):
         forme = wp.where(sky == V.sunnyday, S.cherrimsunshine, S.cherrim)
         if b[0].forme[s, i] != forme:
             set_forme(b, i, s, forme)
+            see_tera(b, i, s)
             say(b, i, T.forme_ability, s, value=forme, cause=ability)
     if ability == A.forecast and base == 351:
         forme = int(S.castform)
@@ -253,6 +254,7 @@ def weather_change(b: Batch, i: int, s: int, by_lock: bool):
             forme = S.castformsnowy
         if b[0].forme[s, i] != forme:
             set_forme(b, i, s, forme)
+            see_tera(b, i, s)
             say(b, i, T.forme_ability, s, value=forme, cause=ability)
 
 
@@ -2075,6 +2077,7 @@ def thaw_shaymin(b: Batch, i: int, s: int):
     end_ability(b, i, s)
     b[0].species[s, slot, i] = S.shaymin
     set_forme(b, i, s, S.shaymin)
+    see_tera(b, i, s)
     b[0].base_ability[s, slot, i] = A.naturalcure
     b[0].ability[s, i] = A.naturalcure
     b[0].ability_data[s, i] = 0
@@ -2220,7 +2223,7 @@ def anticipates(b: Batch, i: int, s: int) -> bool:
         row = b[0].slot_move[foe, k, i]
         if row >= 0:
             kind = b[0].move[row, C.type] + 0
-            if row == M.hiddenpower and b[0].gen > 4:
+            if row == M.hiddenpower and b[0].gen > 5:
                 kind = b[0].hidden_type_now[foe, i]
             immune = b[0].immune[kind, type_of(b, i, s, 0)] + b[0].immune[kind, type_of(b, i, s, 1)] + b[0].immune[kind, type_of(b, i, s, 2)] > 0
             if b[0].move[row, C.category] != 2 and (b[0].move[row, C.ohko] != 0 or (effectiveness(b, i, s, kind) > 0 and not immune)):

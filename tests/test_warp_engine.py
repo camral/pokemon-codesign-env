@@ -30,7 +30,7 @@ from pokemon_codesign_env.observations import HumanVisibleBattleEncoder  # noqa:
 from pokemon_codesign_env.protocol import Gen4ProtocolAdapter  # noqa: E402
 from pokemon_codesign_env.spaces import species_are_trackable  # noqa: E402
 from pokemon_codesign_env.warp_engine import league, play  # noqa: E402
-from pokemon_codesign_env.warp_engine import tables as table_module  # noqa: E402
+from pokemon_codesign_env.warp_engine.designs import designs_of  # noqa: E402
 from pokemon_codesign_env.warp_engine.random_teams import RandomTeams  # noqa: E402
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
@@ -80,7 +80,7 @@ def packed(team: list[dict], tables: Tables) -> str:
         spread = [",".join(str(mon[key][stat]) for stat in STATS) for key in ("evs", "ivs")]
         return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"],
                          spread[1], "S" if mon.get("shiny") else "", str(mon["level"]),
-                         f"{mon['happiness']},,{state(mon) if 'hp' in mon else ''},,,{mon.get('teraType') or ''}"])
+                         f"{mon['happiness']},{mon.get('hpType') or ''},{state(mon) if 'hp' in mon else ''},,,{mon.get('teraType') or ''}"])
 
     def state(mon):
         digits = lambda value, size: np.base_repr(value, 36).lower().zfill(size)  # noqa: E731
@@ -466,6 +466,11 @@ POOLS = {
                                ability="tintedlens sniper filter solidrock multiscale compoundeyes analytic technician adaptability hustle",
                                move="futuresight doomdesire uturn voltswitch splash"),
     "newer moves": dict(newer=True),
+    "newer rest": dict(ability="teravolt turboblaze ballfetch commander moldbreaker levitate serenegrace skilllink static sheerforce runaway",
+                       item="leftovers lifeorb focussash oranberry airballoon ironball rockyhelmet kingsrock",
+                       move="flameburst thousandarrows holdback pollenpuff sparklingaria orderup powershift baddybad glitzyglow sappyseed freezyfrost sparklyswirl "
+                            "buzzybuzz bouncybubble sizzlyslide zippyzap floatyfall splishysplash pikapapow veeveevolley doubleironbash substitute protect "
+                            "willowisp roost fly bounce tackle surf substitute scald reflect lightscreen toxic confuseray leechseed"),
     "newer power": dict(item="lifeorb leftovers ironball oranberry",
                         move="acrobatics boltbeak dragonenergy echoedvoice electroball fishiousrend hardpress heatcrash heavyslam hex lastrespects powertrip "
                              "storedpower ragefist round stompingtantrum temperflare tripleaxel venoshock ficklebeam fusionbolt fusionflare lashout "
@@ -596,7 +601,7 @@ POOLS = {
 }
 
 
-# What came after Gen 4 and the engine knows by now
+# What came after Gen 4
 NEWER = dict(species="", ability="""
     battlebond disguise gulpmissile hungerswitch iceface powerconstruct schooling shieldsdown stancechange terashift terashell zenmode zerotohero multitype
     rkssystem embodyaspectteal embodyaspecthearthflame embodyaspectwellspring embodyaspectcornerstone teraformzero
@@ -660,7 +665,7 @@ NEWER = dict(species="", ability="""
 
 
 def pools_of(tables: Tables, chosen: dict) -> dict:
-    """The names to draw from. After Gen 4 only those that Gen 4 has too and ``NEWER``, until the engine knows the others."""
+    """The names to draw from: all, or those of a pool that the generation has"""
     alternate = [name for name in tables.species if name.startswith(("castform", "cherrim")) and name not in ("castform", "cherrim")]
     every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in tables.move_names if name != "struggle"],
                  ability=[name for name in tables.abilities if name != "noability"],
@@ -669,28 +674,13 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
         chosen = NEWER
     pools = {kind: chosen[kind].split() if chosen.get(kind) else names for kind, names in every.items()}
     if tables.gen > 4:
-        old = tables_of(4)
-        known = dict(species=old.species, move=old.move_names, ability=old.abilities, item=old.items)
-        pools = {kind: [name for name in names if name in every[kind] and (name in known[kind] or name in NEWER[kind].split() or kind == "species")]
-                 for kind, names in pools.items()}
+        learned = {to_id_str(move) for moves in designs_of(tables.gen)["catalog"]["moves"].values() for move in moves}
+        pools = {kind: [name for name in names if name in every[kind] and (kind != "move" or name in learned)] for kind, names in pools.items()}
     return pools | dict(own=chosen.get("own"), tera=(chosen.get("tera") or "").split())
 
 
 needs_showdown = pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(),
                                     reason="needs Node and a built pokemon-showdown")
-
-
-class Everything(set):
-    """A set with everything in it"""
-
-    def __rsub__(self, names):
-        return set()
-
-
-def engine_for_teams(seeds: np.ndarray, gen: int) -> Engine:
-    """An engine to fill with teams. Those can be made before the engine knows the moves of a generation, so its table of moves stays empty."""
-    with mock.patch.object(table_module, "_KNOWN", Everything()), mock.patch.object(Tables, "_move_row", lambda *_: [0] * len(COLUMN)):
-        return Engine(None, seeds, gen)
 
 
 @needs_showdown
@@ -699,19 +689,13 @@ def test_random_teams_match_showdown(gen):
     count = 2000
     seeds = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0))).integers(0, 65536, (count, 4))
     teams = random_battle_teams([",".join(map(str, seed)) for seed in seeds.tolist()], gen)
-    engine = engine_for_teams(seeds, gen)
+    engine = Engine(None, seeds, gen)
     expected = engine.team_arrays([[team, team] for team in teams])
     generator = RandomTeams(engine, seeds)
     generator.fill(side=1)
     assert not generator.generator.failed.numpy().any()
     for name in TEAMS:
         assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
-
-
-def tables_of(gen: int) -> Tables:
-    """The tables of a generation, though the engine does not know all of its moves yet"""
-    with mock.patch.object(table_module, "_KNOWN", Everything()):
-        return Tables(gen)
 
 
 GENS = [4, 5, 6, 7, 8, 9]
@@ -721,17 +705,15 @@ SEEN = (4, 9)  # the generations whose observations the engine makes
 @needs_showdown
 @pytest.mark.parametrize("gen, pool", [(gen, pool) for gen in GENS for pool in POOLS])
 def test_battles_match_showdown(gen, pool):
-    rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), tables_of(gen), gen in SEEN
+    rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(gen), gen in SEEN
     encoder = encoder_of(gen) if seen else None
     pools = pools_of(tables, POOLS[pool])
     if not all(names for kind, names in pools.items() if kind not in ("own", "tera")) or (gen == 4 and "newer" in pool):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]
-    if pool == "random battles" and gen > 4:
-        pytest.skip("random battles of this generation need moves that the engine does not know yet")
     if pool == "random battles":
-        made = random_battle_teams([seed() for _ in range(2 * BATTLES)])
+        made = random_battle_teams([seed() for _ in range(2 * BATTLES)], gen)
         teams = list(map(list, zip(made[::2], made[1::2])))
     if pool.startswith("carried"):
         teams = [[carry_over(rng, pair[0], tables), pair[1]] for pair in teams]
@@ -745,8 +727,7 @@ def test_battles_match_showdown(gen, pool):
     assert not [result["error"] for result in results if "error" in result]
     assert all(result["ended"] for result in results)
 
-    with mock.patch.object(table_module, "_KNOWN", Everything()):
-        engine = Engine(teams, np.array([[int(x) for x in result["seed"].split(",")] for result in results]), gen)
+    engine = Engine(teams, np.array([[int(x) for x in result["seed"].split(",")] for result in results]), gen)
     # poke-env mixes up Pokemon with the same name on a team, which the environments refuse to build
     clear = [seen and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), gen) for team in pair) for pair in teams]
     players = [[PokeEnv(side, encoder, gen) for side in range(2)] if fine else None for fine in clear]

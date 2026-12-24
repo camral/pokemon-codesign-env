@@ -263,7 +263,7 @@ class TeamDesigns:
         d.max_level = min(config.format.max_level, 100)
         d.ev_cap, d.ev_budget, d.iv_cap, d.iv_budget = config.ev_per_stat_cap, config.ev_budget, config.iv_max, config.iv_budget
         row = lambda name: t.species_id[to_id_str(name)]  # noqa: E731
-        d.all_species = number([row(name) for name in catalog["species"]])
+        d.all_species = number([row(name) for name in catalog["species"] if catalog["moves"][name]])  # Pokestar Studios props have none
         d.items = number([ITEM_IDS[to_id_str(item)] if item else 0 for item in catalog["item"]])
         places = {stat: k + 1 for k, stat in enumerate(STATS)}
         pairs = [t.natures[name.lower()] for name in catalog["nature"]]

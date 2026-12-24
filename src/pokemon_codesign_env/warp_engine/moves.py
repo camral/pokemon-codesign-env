@@ -1514,6 +1514,47 @@ def terastallize(b: Batch, i: int, s: int):
                 clear_terrain(b, i)
 
 
+@wp.func(inline=False)
+def mega_evolve(b: Batch, i: int, s: int):
+    """``runMegaEvo``"""
+    slot = active(b, i, s)
+    into = b[0].can_mega[s, slot, i] + 0
+    if into == 0:
+        return
+    settle_forme(b, i, s, into, REGRESSES)
+    hidden = b[0].disguise[s, slot, i] + 0
+    shown = b[0].base_species[into]
+    if hidden != 0:
+        shown = b[0].species[s, hidden - 1, i]
+    stone = b[0].item[s, slot, i] + 0
+    if into == S.rayquazamega:
+        stone = 0
+    say(b, i, T.mega, s, what=stone, value=shown)
+    b[0].result[s, i] = TRUE  # counts as an action for Truant
+    if hidden == 0:  # else the ability is gone already, so that Illusion does not end
+        leave_ability(b, i, s)
+    first_ability(b, i, s)
+    start_ability(b, i, s)
+    for k in range(TEAM):
+        b[0].can_mega[s, k, i] = 0
+    h = collect(b, i, EV.AfterMega, s, -1)
+    if h.n > 1:
+        h = sort(b, i, h)
+    for k in range(h.n):
+        effect = effect_of(h, k)
+        holder = holder_of(h, k)
+        if skipped(b, i, effect, holder):
+            continue
+        if effect == I.whiteherb:
+            white_herb(b, i, holder, False)
+        elif effect == I.ejectpack:
+            eject(b, i, holder)
+        elif effect == A.opportunist:
+            copy_gains(b, i, holder)
+        elif effect == I.mirrorherb:
+            reflect_gains(b, i, holder, s)
+
+
 @wp.func
 def pursue(b: Batch, i: int, u: int) -> bool:
     """Pursuit's ``onFoeBeforeSwitchOut``: strike the Pokemon that is leaving"""
@@ -1523,8 +1564,11 @@ def pursue(b: Batch, i: int, u: int) -> bool:
         if not cancel_move(b, i, u):
             return False
         for k in range(b[0].queue_length[i]):
-            if b[0].queue[0, k, i] == TERASTALLIZE and b[0].queue[3, k, i] == u:
-                terastallize(b, i, u)
+            if (b[0].queue[0, k, i] == TERASTALLIZE or b[0].queue[0, k, i] == MEGA_EVOLVE) and b[0].queue[3, k, i] == u:
+                if b[0].queue[0, k, i] == TERASTALLIZE:
+                    terastallize(b, i, u)
+                else:
+                    mega_evolve(b, i, u)
                 remove_action(b, i, k)
                 break
         if hp(b, i, 1 - u) > 0:

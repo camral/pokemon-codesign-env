@@ -149,7 +149,7 @@ for (const item of dex.items.all().filter(real)) {
 	items[item.id] = { name: item.name, isBerry: item.isBerry, isChoice: !!item.isChoice, ignoreKlutz: !!item.ignoreKlutz, plate: item.onPlate || '',
                    naturalGift: item.naturalGift,
 		fling: item.fling && { ...item.fling, effect: item.fling.effect ? String(item.fling.effect)
-                        : undefined }, ...(item.boosts && { boosts: item.boosts }), ...(item.zMove && { zMove: dex.toID(item.zMove === true ? '' : item.zMove) }), residual: residual(item), hooks: hooks(item) };
+                        : undefined }, ...(item.boosts && { boosts: item.boosts }), ...(item.megaStone && { megaStone: Object.entries(item.megaStone).map(names => names.map(dex.toID)) }), ...(item.zMove && { zMove: dex.toID(item.zMove === true ? '' : item.zMove) }), residual: residual(item), hooks: hooks(item) };
 }
 /** The number of the species that an item cannot be taken from, -1 if nobody loses it */
 const keeper = item => (item.onTakeItem === false ? -1 : gen > 4 ? Number((String(item.onTakeItem || '').match(/num === (\d+)/) || [])[1] || 0) : 0);

@@ -26,7 +26,7 @@ from .messages import BY_CATEGORY, BY_TYPE, ENDS, FULL_POWER, MISSED, NO_TARGET,
 from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, spread_stat
 from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, TERRAINS, WEATHERS,
                      A, I, M, Tables, V, rows)
-from .turn import MOVE, SWITCH, TERA, WAIT, can_terastallize
+from .turn import MOVE, SWITCH, WAIT, special_way
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -45,7 +45,7 @@ ELECTRIC, GRASSY, MISTY, PSYCHIC = map(FIELDS.index, TERRAINS)
 NOTHING, EFFECT, SIDE, FIELD, SPORT, ABILITY_OFF, RECHARGE, BY_MOVE, BY_VALUE = range(9)
 
 # Features of the battle and of each Pokemon, by group, and their names in the encoder
-BATTLE = dict(turn="battle.turn", force_switch="battle.force_switch", trapped="battle.trapped", wait="battle.wait", can_terastallize="battle.can_terastallize",
+BATTLE = dict(turn="battle.turn", force_switch="battle.force_switch", trapped="battle.trapped", wait="battle.wait", way="battle.can_mega_evolve",
               weather="battle.weather_id",
               field="battle.field_id.0", own_side="battle.own_side.condition_id.0", own_value="battle.own_side.condition_value.0",
               foe_side="battle.opponent_side.condition_id.0", foe_value="battle.opponent_side.condition_value.0",
@@ -66,7 +66,7 @@ N_FIELDS, N_SIDES, N_MON = len(FIELDS), len(SIDE_CONDITIONS), len(MON)
 _RULES = dict(  # number of dimensions
     begin=2, finish=2, named=1, layers=1, perish=1, effect_id=1, ends_with_turn=1, moves=2, move_values=2, item_id=1, keeps_item=1, ability_id=1,
     species_id=1, species_types=2, one_ability=1, base_species=1, type_id=1, gender_id=1, status_id=1, weather_id=1, field_id=1, side_id=1, most=1,
-    battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, fallen=1, boosted=2, variants=2)
+    battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, mega=1, fallen=1, boosted=2, variants=2)
 _NUMBERS = ("me", "typed", "recharge", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
             "attract", "protect", "substitute", "magnitude", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
             "pulse", "poltergeist", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots", "max_effects", "max_fields", "max_sides",
@@ -76,7 +76,7 @@ _STATE = dict(
     turn=(), weather=(), field=(len(FIELDS),), sport=(2, 2), side=(2, len(SIDE_CONDITIONS)), active=(2,), seen=(2,), order=(2, TEAM), called=(2, 4),
     lost=(), problem=(),
     # The request, and what a refused choice told since: that the Pokemon is trapped, and bits of moves that Imprison disables
-    wait=(), force_switch=(), trapped=(), can_tera=(), available=(MOVES,), switches=(), told_trapped=(), told_disabled=(),
+    wait=(), force_switch=(), trapped=(), way=(), available=(MOVES,), switches=(), told_trapped=(), told_disabled=(),
     # Pokemon
     asked=(TEAM, MOVES),  # the moves in the last request, -1 for none
     level=(2, TEAM), full_hp=(2, TEAM), own_hp=(TEAM,), forme_ability=(2, TEAM), only_ability=(2, TEAM), added_type=(2, TEAM), tera_type=(2, TEAM),
@@ -1136,6 +1136,11 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
         transform(v, i, s, k, t, n)
     elif kind == T.primal:
         take_shape(v, i, s, k, v[0].r_primal[v[0].look[s, k, i]])
+    elif kind == T.mega:
+        v[0].extra_ability[s, k, i] = 0
+        into = v[0].r_mega[v[0].look[s, k, i]]
+        if into >= 0:
+            take_shape(v, i, s, k, into)
     elif kind == T.forme or kind == T.forme_ability or kind == T.forme_msg or kind == T.forme_by or kind == T.forme_silent or kind == T.details \
             or kind == T.details_silent:
         take_shape(v, i, s, k, value)
@@ -1293,7 +1298,7 @@ def request(v: Views, b: Batch, i: int):
     v[0].wait[i] = int(asked == WAIT)
     v[0].force_switch[i] = int(asked == SWITCH)
     v[0].trapped[i] = 0
-    v[0].can_tera[i] = 0
+    v[0].way[i] = 0
     for slot in range(MOVES):
         v[0].available[slot, i] = -1
     if asked == MOVE:
@@ -1313,8 +1318,8 @@ def request(v: Views, b: Batch, i: int):
                     count += 1
             if count == 0:
                 v[0].available[0, i] = OTHER + M.struggle
-            elif can_terastallize(b, i, me):
-                v[0].can_tera[i] = 1
+            else:
+                v[0].way[i] = special_way(b, i, me)
         if locked != -1 or ((b[0].trapped[me, i] == 1 or v[0].told_trapped[i] != 0) and bench_left(b, i, me) > 0):
             v[0].trapped[i] = 1
     bench = int(0)
@@ -1531,7 +1536,8 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
     put(binary, i, v[0].r_battle_at[B.force_switch], v[0].force_switch[i])
     put(binary, i, v[0].r_battle_at[B.trapped], v[0].trapped[i])
     put(binary, i, v[0].r_battle_at[B.wait], v[0].wait[i])
-    put(binary, i, v[0].r_battle_at[B.can_terastallize], v[0].can_tera[i])
+    if v[0].way[i] != 0:  # Mega Evolution, Z-Move, Dynamax and Terastallization
+        put(binary, i, after(v[0].r_battle_at[B.way], v[0].way[i] - 1), 1)
     put(categorical, i, v[0].r_battle_at[B.weather], v[0].weather[i])
     count = int(0)
     for k in range(N_FIELDS):
@@ -1592,9 +1598,9 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
     if usable == 0 and choices == 1:
         mask[i, TEAM] = wp.int8(1)
         usable = 1
-    if v[0].can_tera[i] != 0:
+    if v[0].way[i] != 0:
         for n in range(MOVES):
-            mask[i, TERA + n] = mask[i, TEAM + n]
+            mask[i, TEAM + MOVES * v[0].way[i] + n] = mask[i, TEAM + n]
     if any + usable == 0:
         mask[i, 0] = wp.int8(1)
 
@@ -1733,6 +1739,7 @@ class Observer:
                                 for name, mon in species.items()})[:, 0],
             named_as=each({name: SPECIES_IDS[{"greninjabond": "greninja", "rockruffdusk": "rockruff"}.get(name, name)] for name in species})[:, 0],
             calyrex=each({name: "calyrex" in name for name in species})[:, 0],
+            mega=each({name: SPECIES_IDS.get(name if name.endswith("mega") else name + "mega", -1) for name in species})[:, 0],
             primal=each({name: SPECIES_IDS.get(name + "primal", SPECIES_IDS[name]) for name in species})[:, 0],
             fallen=[bit["fallenundefined"], *(bit[f"fallen{n}"] for n in range(1, 6))],
             boosted=[[bit[ability + stat] for stat in BOOSTS[:5]] for ability in ("protosynthesis", "quarkdrive")],

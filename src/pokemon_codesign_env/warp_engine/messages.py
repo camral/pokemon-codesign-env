@@ -75,7 +75,7 @@ TEXT = dict(
     frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}{from_}",
     forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}",
     details_silent="|detailschange|{who}|{details}|[silent]", forme_msg="|-formechange|{who}|{species}|[msg]", forme_by="|-formechange|{who}|{species}|{from_}",
-    forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}", tera="|-terastallize|{who}|{type}")
+    forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}", mega="|-mega|{who}|{species}|{stone}", tera="|-terastallize|{who}|{type}")
 MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
@@ -380,6 +380,9 @@ class _Fields(dict):
 
     def get_shed(self):
         return "|[from] move: Shed Tail" if self.reason_ == MOVE_EFFECT + M.shedtail else ""
+
+    def get_stone(self):
+        return self.get_what() if self.effect else ""  # Rayquaza needs none
 
     def get_species(self):
         return self.script.species[self.number_]["name"]

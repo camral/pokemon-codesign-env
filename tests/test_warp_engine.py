@@ -35,9 +35,10 @@ from pokemon_codesign_env.warp_engine.random_teams import RandomTeams  # noqa: E
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.turn import WAIT  # noqa: E402
-from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, TERA, Engine  # noqa: E402
+from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
 from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, GENERATIONS, ITEM_IDS, MOVE_IDS  # noqa: E402
 from pokemon_codesign_env.warp_engine.tables import SPECIES, SPORTS, STATUS, Tables  # noqa: E402
+from pokemon_codesign_env.warp_engine.vector_env import SUPPORTED  # noqa: E402
 from pokemon_codesign_env.warp_engine.view import Observer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,8 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
     def pick():
         item = rng.choice(pools["item"]) if rng.random() < 0.8 else ""
         name = rng.choice(pools["species"])
+        if tables.species[name]["num"] in pools.get("stones", ()) and rng.random() < 0.8:
+            item = rng.choice(pools["stones"][tables.species[name]["num"]])
         return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
                     moves=rng.sample(pools["move"], rng.randint(1, 4)),
                     ability=rng.choice(pools["ability"] if not pools.get("own") or rng.random() < 0.1 else tables.species[name]["abilities"]),
@@ -320,7 +323,7 @@ def compare_orders(players: list, observers: list, results: list[dict], decision
         def ref(order):
             if isinstance(order, SingleBattleOrder) and isinstance(order.order, Pokemon):
                 return ("switch", next(k for k, mon in enumerate(battle.team.values()) if mon is order.order))
-            return ("move", order.order.id, "terastallize" in str(order)) if isinstance(order, SingleBattleOrder) and isinstance(order.order, Move) else None
+            return ("move", order.order.id, next((k for k, way in enumerate(WAYS) if k and way in str(order).split()), 0)) if isinstance(order, SingleBattleOrder) and isinstance(order.order, Move) else None
 
         def meaning(action):
             try:
@@ -335,7 +338,7 @@ def compare_orders(players: list, observers: list, results: list[dict], decision
                 assert error.args == ("THREE_QUESTION_MARKS",)
         expected = [*map(meaning, range(actions)), *policies]
         got = [None if x < 0 else ("switch", order[side, :, lane].tolist().index(x)) if x < play.MOVE_ORDER
-               else ("move", battle.available_moves[(x - play.MOVE_ORDER) % MOVES].id, x >= play.TERA_ORDER) for x in out[:len(expected), lane]]
+               else ("move", battle.available_moves[(x - play.MOVE_ORDER) % MOVES].id, (x - play.MOVE_ORDER) // MOVES) for x in out[:len(expected), lane]]
         if got != expected:
             problems.append(f"battle {lane} side {side} decision {decision} orders warp {got} poke-env {expected}")
     return problems
@@ -389,11 +392,22 @@ def encoder():
     return encoder_of(4)
 
 
+WAYS = ("", "mega", "zmove", "dynamax", "terastallize")
+
+
 def action(choice: str | None) -> int:
     if not choice or choice == "pass":
         return NO_ACTION
-    kind, number, *extra = choice.split()
-    return int(number) - 1 + (MOVES if kind == "switch" else 22 if extra else 0)
+    kind, number, *way = choice.split()
+    return int(number) - 1 + (MOVES if kind == "switch" else TEAM + MOVES * WAYS.index(way[0]) if way else 0)
+
+
+def choice_of(action: int) -> str:
+    """What Showdown calls an action of the engine"""
+    if MOVES <= action < MOVES + TEAM:
+        return f"switch {action - MOVES + 1}"
+    slot, way = (action, 0) if action < MOVES else ((action - TEAM) % MOVES, (action - TEAM) // MOVES)
+    return f"move {slot + 1} {WAYS[way]}".strip()
 
 
 # Moves, abilities, items and species that act on each other, which battles with random ones seldom bring together
@@ -406,6 +420,11 @@ POOLS = {
     "carried over": {},
     "carried formes": dict(species="shayminsky arceus arceusrock giratinaorigin castform", ability="multitype serenegrace forecast forewarn"),
     "random battles": {},
+    "mega": dict(stones=True, own=True, ability="illusion truant intimidate trace moldbreaker imposter quickdraw stall shadowtag airlock cloudnine",
+                 item="leftovers whiteherb quickclaw redcard ejectbutton choicescarf laggingtail lifeorb",
+                 move="dragonascent pursuit uturn batonpass tackle quickattack suckerpunch swordsdance transform skillswap trick knockoff earthquake surf fakeout "
+                      "protect focuspunch counter mirrorcoat trickroom explosion roar thunderwave gastroacid embargo entrainment skydrop outrage iceball encore"),
+    "mega and all": dict(stones=True, own=True),
     "previewed": {},
     "previewed ties": dict(ties=True),
     "random": {},
@@ -683,6 +702,12 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
     if tables.gen > 4:
         learned = {to_id_str(move) for moves in designs_of(tables.gen)["catalog"]["moves"].values() for move in moves}
         pools = {kind: [name for name in names if name in every[kind] and (kind != "move" or name in learned)] for kind, names in pools.items()}
+    if chosen.get("stones"):
+        pools["stones"] = stones = {}
+        for name, item in tables.items.items():
+            for base, _ in item.get("megaStone", ()):
+                stones.setdefault(tables.species[base]["num"], []).append(name)
+        pools["species"] = [name for name in every["species"] if tables.species[name]["num"] in stones] + ["rayquaza", "ditto", "zoroark", "pinsir"] * 6 if stones else []
     return pools | dict(own=chosen.get("own"), tera=(chosen.get("tera") or "").split())
 
 
@@ -706,7 +731,7 @@ def test_random_teams_match_showdown(gen):
 
 
 GENS = [4, 5, 6, 7, 8, 9]
-SEEN = (4, 9)  # the generations whose observations the engine makes
+SEEN = (4, 5, 6, 7, 8, 9)  # the generations whose observations the engine makes
 
 
 @needs_showdown
@@ -742,8 +767,10 @@ def test_battles_match_showdown(gen, pool):
         engine.battles.seed.assign(seeds.astype(np.uint32))
         engine.reset()
         assert engine.previews() == [result["preview"]["told"][-len(lines):] for lines, result in zip(engine.previews(), results)]
-    # poke-env mixes up Pokemon with the same name on a team, which the environments refuse to build
-    clear = [seen and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), gen) for team in pair) for pair in teams]
+    # poke-env mixes up Pokemon with the same name on a team and fails on some species that no design space offers
+    taught = designs_of(gen)["catalog"]["moves"]
+    offered = {to_id_str(name) for name in taught if taught[name]}
+    clear = [seen and all(mon["species"] in offered for team in pair for mon in team) and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), gen) for team in pair) for pair in teams]
     players = [[PokeEnv(side, encoder, gen) for side in range(2)] if fine else None for fine in clear]
     observers = [Observer(engine, encoder, side) for side in range(2)] if seen else []
     rules, rewards = play.rules_of(tables, encoder, engine.device) if seen else None, Rewards()
@@ -821,7 +848,7 @@ def play_episodes(match, first, steps: int, rng) -> list[dict]:
         for lane, battle in enumerate(open_battles):
             battle["reward"] += reward[lane]
             if chosen[0, lane] != play.SKIP:
-                battle["choices"].append({f"p{s + 1}": f"move {x + 1}" if x < MOVES else f"switch {x - MOVES + 1}" if x < TERA else f"move {x - TERA + 1} terastallize"
+                battle["choices"].append({f"p{s + 1}": choice_of(x)
                                           for s, x in enumerate(chosen[:, lane].tolist()) if requests[s, lane] != WAIT})
         for lane in np.flatnonzero(ended):
             terminated, hp = bool(match.terminated.numpy()[lane]), b.hp.numpy()[..., lane]
@@ -837,8 +864,8 @@ def play_episodes(match, first, steps: int, rng) -> list[dict]:
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen, opponent, hard", [(4, "random", None), (4, "max_base_power", None), *(
-    (gen, "simple_heuristics", hard) for gen in SEEN for hard in (None, False, True))])
+@pytest.mark.parametrize("gen, opponent, hard", [(4, "random", None), (4, "max_base_power", None), (6, "max_base_power", None), *(
+    (gen, "simple_heuristics", hard) for gen in SUPPORTED for hard in (None, False, True))])
 def test_episodes_replay_in_showdown(gen, opponent, hard):
     """Whole episodes of the environment, with restarts and Leagues, are battles that Showdown plays to the same end"""
     lanes, tables, encoder, preview = 48, Tables(gen), encoder_of(gen), gen > 4 and hard is None

@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from poke_env.data import to_id_str
 
 DATA = Path(__file__).parent / "data"
 STATS = ("atk", "def", "spa", "spd", "spe")
@@ -54,7 +55,7 @@ CONDITIONS = (*[name for name in STATUS if name], *VOLATILES, *SIDE_CONDITIONS, 
 
 PREFIX_NAMES = ("", "Ally", "Any", "Foe", "Source", "Side", "Field")
 PREFIXES = len(PREFIX_NAMES)
-EVENTS = ("Accuracy", "AfterBoost", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf", "AfterSetStatus", "AfterTerastallization", "BasePower", "BeforeMove", "BeforeSwitchOut",
+EVENTS = ("Accuracy", "AfterBoost", "AfterMega", "AfterMove", "AfterMoveSecondary", "AfterMoveSecondarySelf", "AfterSetStatus", "AfterTerastallization", "BasePower", "BeforeMove", "BeforeSwitchOut",
           "BeforeTurn", "CriticalHit", "Damage",
           "DamagingHit", "DisableMove", "DragOut", "EntryHazard", "Hit", "Immunity", "Invulnerability", "LockMove", "MaybeTrapPokemon",
           "ModifyAccuracy", "ModifyAtk", "ModifyBoost",
@@ -186,6 +187,8 @@ class Tables:
                                      self.species_id.get("arceus", 0)], np.int32)
         self.metronome_pool = np.array(sorted((int(k) for k in np.flatnonzero(self.moves[:, COLUMN["metronome"]])),
                                               key=lambda k: self.moves[k][COLUMN["number"]]), np.int32)
+        self.base_species = np.array([self.species_id.get(to_id_str(self.species[name]["baseSpecies"]), 0) if name in self.species else 0
+                                      for name in SPECIES], np.int32)
         self.species_stats = rows(SPECIES_IDS, {name: [mon["baseStats"][stat] for stat in STATS] for name, mon in self.species.items()})
 
     def effect_name(self, effect: int) -> tuple[str, str]:
@@ -287,10 +290,14 @@ class Tables:
                        resists=self.type_id.get(RESISTS.get(name), none), heals=self._heals(name), dislikes=STATS.index(DISLIKES[name]) + 1 if name in DISLIKES else 0,
                        pinch=STATS.index(PINCH[name]) + 1 if name in PINCH else 0, cures=CURES.get(name,
                                0), memory=self.type_id.get(item["name"].removesuffix(" Memory"), none) if name.endswith("memory") else none,
-                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"], owner=item["owner"], crystal="zMove" in item,
+                       drive=self.type_id.get(DRIVES.get(name), none), eaten="onEat" in item["hooks"], halves_speed=name in HALVES_SPEED, keeper=item["keeper"], owner=item["owner"], crystal="zMove" in item, mega=self._mega(item)[0], mega_of=self._mega(item)[1],
                        gem=1 + self.type_id[name.removesuffix("gem").capitalize()] if name.endswith("gem") else 0,
                        **{f"raises_{stat}": item.get("boosts", {}).get(stat, 0) for stat in STATS})
             self.item[k] = [int(row[column]) for column in ITEM_COLUMNS]
+
+    def _mega(self, item: dict) -> tuple[int, int]:
+        """The species that a Mega Stone evolves into, and the number of the one that it is for"""
+        return next(((self.species_id[mega], self.species[base]["num"]) for base, mega in item.get("megaStone", ()) if mega in self.species), (0, 0))
 
     def _heals(self, name: str) -> int:
         """What a Berry heals: a fraction of the maximum HP, or a fixed amount if negative"""
@@ -367,7 +374,7 @@ HIDDEN_TYPES = ("Fighting", "Flying", "Poison", "Ground", "Rock", "Bug", "Ghost"
                 "Dragon", "Dark")
 ITEM_COLUMNS = ("berry", "choice", "plate", "ignores_klutz", "gift_power", "gift_type", "fling_power", "fling_status", "fling_volatile",
                 "boosts_type", "resists", "heals", "dislikes", "pinch",
-                "cures", "eaten", "halves_speed", "keeper", "owner", "memory", "drive", "gem", "crystal", *(f"raises_{stat}" for stat in STATS))
+                "cures", "eaten", "halves_speed", "keeper", "owner", "memory", "drive", "gem", "crystal", "mega", "mega_of", *(f"raises_{stat}" for stat in STATS))
 # Items whose Showdown callbacks differ only in a type, a stat or an amount. Plates name their type themselves.
 BOOSTS_TYPE = dict(oddincense="Psychic", rockincense="Rock", roseincense="Grass", seaincense="Water", waveincense="Water", blackbelt="Fighting",
                    blackglasses="Dark", charcoal="Fire", dragonfang="Dragon",

@@ -37,7 +37,7 @@ LOCKS = wp.types.vector(length=7, dtype=int)(V.lockedmove, V.twoturnmove, V.must
 UNDEF, NOT_FAIL, NULL, FALSE, TRUE = -5, -4, -3, -2, -1
 
 RULES = dict(move=2, effect=2, immune=2, condition_immune=2, hook=2, spec=2, listed=2, kinds=1, duration=1, no_copy=1, ability_table=2, item_table=2,
-             species_table=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
+             species_table=2, base_species=1, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
 NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "grass", "normal", "fighting", "dark", "psychic", "water", "ice",
            "electric", "dragon", "bug", "fairy", "stellar", "no_type")
 TEAMS = dict(size=(2,), level=(2, TEAM), hp_spread=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
@@ -68,6 +68,7 @@ STATE = dict(
     spent=(2, TEAM), gain=(2, 2, 7), item_data=(2,), disguise=(2, TEAM),
     # 1 + the slot of the Pokemon that is Terastallized, whether the side has done it, and the types that a Stellar one has boosted (bits)
     # ``tera_shown``: Illusion has shown the type of that Pokemon on the bench
+    can_mega=(2, TEAM), deferred=(2,),  # the species that a Pokemon can Mega Evolve into; in Gen 7, 10 + the head start of the move that waits for it
     tera=(2,), tera_used=(2,), stellar_used=(2,), tera_shown=(2,),
     left_speed=(2, TEAM),  # the speed that a Pokemon left the field with
     marks=(2, TEAM),  # REGRESSES, BONDED and HERO_TOLD

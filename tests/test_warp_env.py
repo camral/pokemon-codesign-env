@@ -11,18 +11,18 @@ wp = pytest.importorskip("warp")
 torch = pytest.importorskip("torch")
 
 from gymnasium.vector.utils import batch_space  # noqa: E402
-from test_warp_engine import SHOWDOWN, needs_showdown, packed, play_in_showdown, told  # noqa: E402
+from test_warp_engine import SHOWDOWN, choice_of, needs_showdown, packed, play_in_showdown, told  # noqa: E402
 
 from pokemon_codesign_env.configs import TeamSearchConfig  # noqa: E402
 from pokemon_codesign_env.gym_utils import make_vec  # noqa: E402
 from pokemon_codesign_env.team_designer import TeamDesigner  # noqa: E402
 from pokemon_codesign_env.warp_engine.designs import TeamDesigns, bundled_format, design_space  # noqa: E402
-from pokemon_codesign_env.warp_engine.engine import TERA, Engine  # noqa: E402
+from pokemon_codesign_env.warp_engine.engine import Engine  # noqa: E402
 from pokemon_codesign_env.warp_engine.play import SKIP  # noqa: E402
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
 from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, GENERATIONS, ITEM_IDS, MOVE_IDS, SPECIES, STATS, STATUS, Tables  # noqa: E402
-from pokemon_codesign_env.warp_engine.vector_env import WarpVecEnv  # noqa: E402
+from pokemon_codesign_env.warp_engine.vector_env import SUPPORTED, WarpVecEnv  # noqa: E402
 
 FORMAT = bundled_format("gen4customgame", SHOWDOWN)
 ALL = dict.fromkeys(("species", "evs", "ivs", "moves", "items", "natures", "abilities", "happiness", "gender"), "optimized")
@@ -113,10 +113,9 @@ def play(env, steps: int, seed: int = 0):
         yield result
 
 
-@pytest.mark.parametrize("kind", [dict(opponent="random"), dict(opponent="max_base_power", format_config=FORMAT), dict(opponent="simple_heuristics"),
-                                  dict(opponent="simple_heuristics", format_config=FORMAT), dict(opponent="league", generation=4),
-                                  dict(opponent="league", generation=4, difficulty=1),
-                                  dict(opponent="league", generation=9), dict(opponent="league", generation=9, difficulty=1)])
+@pytest.mark.parametrize("kind", [dict(opponent="random"), dict(opponent="max_base_power"), dict(opponent="simple_heuristics"),
+                                  dict(opponent="simple_heuristics", format_config=FORMAT), *(
+                                      dict(opponent="league", generation=gen, difficulty=hard) for gen in SUPPORTED for hard in (0, 1))])
 def test_environment_steps(kind):
     lanes = 32
     env = WarpVecEnv(lanes, render_mode="html", **kind)
@@ -226,7 +225,7 @@ def test_tensors_are_kept_and_moved_safely():
 
 
 def test_what_the_engine_does_not_play():
-    for kind in (dict(opponent="max_base_power"), dict(opponent="league", generation=3), dict(opponent="league", random_league=True)):
+    for kind in (dict(opponent="league", generation=3), dict(opponent="league", generation=7), dict(opponent="league", random_league=True)):
         with pytest.raises(NotImplementedError, match="backend='showdown'"):
             WarpVecEnv(2, **kind)
     with pytest.raises(ValueError, match="at most 6"):
@@ -234,9 +233,9 @@ def test_what_the_engine_does_not_play():
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen, difficulty", [(4, None), (4, 1), (9, None), (9, 1)])
+@pytest.mark.parametrize("gen, difficulty", [(4, None), (4, 1), (5, 1), (6, None), (6, 1), (9, None), (9, 1)])
 def test_replays_are_showdowns_logs(gen, difficulty):
-    kind = dict(opponent="random" if gen == 4 else "simple_heuristics") if difficulty is None else dict(opponent="league", generation=gen, difficulty=difficulty)
+    kind = dict(opponent={4: "random", 6: "max_base_power", 9: "simple_heuristics"}[gen]) if difficulty is None else dict(opponent="league", generation=gen, difficulty=difficulty)
     env, battles = WarpVecEnv(24, render_mode="html", **kind), []
     for _ in play(env, 120):
         battles += [battle for battle in env.recorder.finished if battle and not any(battle is x for x in battles)]
@@ -244,7 +243,7 @@ def test_replays_are_showdowns_logs(gen, difficulty):
     names = dict(species=SPECIES, item={0: "", **{k: name for name, k in ITEM_IDS.items()}}, move=list(MOVE_IDS))
     for k, battle in enumerate(battles):
         teams, asked = battle["teams"], []
-        choices = [{f"p{s + 1}": f"move {x + 1}" if x < 4 else f"switch {x - 3}" if x < 10 else f"move {x - TERA + 1} terastallize" for s, x in enumerate(choice.tolist()) if x >= 0}
+        choices = [{f"p{s + 1}": choice_of(x) for s, x in enumerate(choice.tolist()) if x >= 0}
                    for choice in battle["choices"]]
         assert all(choice[0] != SKIP for choice in battle["choices"])
         for s in range(2):

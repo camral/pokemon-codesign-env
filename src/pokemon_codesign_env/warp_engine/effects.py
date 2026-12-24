@@ -11,7 +11,7 @@ from .state import *  # noqa: F403
 from .tables import EV, FALSE_SWIPE_ROW
 
 # Showdown's action orders, which also name the action
-INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, TERASTALLIZE, CHARGE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 106, 107, 201, 300  # see also events
+INSTASWITCH, BEFORE_TURN, BEFORE_MOVE, REVIVE, RUN_SWITCH, SWITCH_OUT, MEGA_EVOLVE, TERASTALLIZE, CHARGE_MOVE, CUSTAP, RESIDUAL = 3, 4, 5, 6, 101, 103, 104, 106, 107, 201, 300  # see also events
 SMASHED = wp.vec4i(DEF, SPD, ATK, SPA)
 Action = wp.types.vector(length=6, dtype=int)  # kind, priority in tenths, speed, side, slot, argument
 

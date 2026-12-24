@@ -1,7 +1,8 @@
 """How players act in the Showdown backend: what an action means, what the opponents choose, when Showdown refuses a choice, and the reward.
 
 Everything is decided from what a player knows (``view``), as poke-env's players and ``SinglesEnv`` do. An ``order`` is what poke-env sends to
-Showdown: a Pokemon's team-sheet slot to switch to, MOVE_ORDER + the place of an available move (TERA_ORDER + it with Terastallization), or NONE.
+Showdown: a Pokemon's team-sheet slot to switch to, MOVE_ORDER + the place of an available move (+ four for Mega Evolution, eight for a Z-Move, 12 for
+Dynamax or 16 for Terastallization), or NONE.
 """
 
 import numpy as np
@@ -15,13 +16,12 @@ from .league import _copy_team, _deal, _next_battle, blank
 from .random_teams import RandomTeams
 from .state import MOVES, TEAM, Batch, locked_move
 from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATS, Tables, rows
-from .turn import NO_ACTION, TERA, WAIT, legal, usable
+from .turn import NO_ACTION, WAIT, legal, usable
 from .view import FAINTED, N_SIDES, Observer, Views, code_of, key_of, request, shown, type_id_of
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
 NONE, MOVE_ORDER = -1, 8
-TERA_ORDER = MOVE_ORDER + 4 * MOVES  # after those with Mega Evolution, a Z-Move and Dynamax
 RANDOM, MAX_BASE_POWER, SIMPLE_HEURISTICS = range(3)
 OPPONENTS = dict(random=RANDOM, max_base_power=MAX_BASE_POWER, simple_heuristics=SIMPLE_HEURISTICS)
 SWITCH_PROBABILITY = 0.2  # of ``SwitchWeightedRandomPlayer``
@@ -92,7 +92,7 @@ def order_of(v: Views, i: int, action: int) -> int:
     if v[0].available[0, i] >= 0:
         if order_code(v, i, MOVE_ORDER) == v[0].recharge:  # its order never tells the way
             way = 0
-    if way > 0 and (way != 4 or v[0].can_tera[i] == 0):
+    if way > 0 and way != v[0].way[i]:
         return NONE
     code = listed(v, i, (action - TEAM) % MOVES)
     if code < 0:
@@ -126,7 +126,7 @@ def count_moves(v: Views, i: int) -> int:
     if v[0].force_switch[i] == 0:
         for n in range(MOVES):
             count += int(v[0].available[n, i] >= 0)
-        if v[0].can_tera[i] != 0:
+        if v[0].way[i] != 0:
             count *= 2
     return count
 
@@ -134,8 +134,8 @@ def count_moves(v: Views, i: int) -> int:
 @wp.func
 def nth_move(v: Views, i: int, n: int, count: int) -> int:
     """The ``n``-th of the ``count`` orders to move"""
-    if v[0].can_tera[i] != 0 and n >= count // 2:
-        return TERA_ORDER + n - count // 2
+    if v[0].way[i] != 0 and n >= count // 2:
+        return MOVE_ORDER + MOVES * v[0].way[i] + n - count // 2
     return MOVE_ORDER + n
 
 
@@ -196,17 +196,18 @@ def choice_of(v: Views, b: Batch, i: int, order: int) -> int:
     row = key_of(v, order_code(v, i, order))
     for slot in range(MOVES):
         if b[0].slot_move[me, slot, i] == row:
-            return wp.where(order >= TERA_ORDER, TERA + slot, slot)
+            way = (order - MOVE_ORDER) // MOVES
+            return wp.where(way > 0, TEAM + MOVES * way + slot, slot)
     return 0
 
 
 @wp.func(inline=False)
 def refuse(v: Views, b: Batch, i: int, choice: int):
     """Showdown refuses a choice for a reason the player was not told, and tells it with a new request"""
-    if choice >= MOVES and choice < TERA:
+    if choice >= MOVES and choice < MOVES + TEAM:
         v[0].told_trapped[i] = 1
     else:
-        v[0].told_disabled[i] = v[0].told_disabled[i] | (1 << wp.where(choice >= TERA, choice - TERA, choice))
+        v[0].told_disabled[i] = v[0].told_disabled[i] | (1 << wp.where(choice >= MOVES, (choice - MOVES - TEAM) % MOVES, choice))
     request(v, b, i)
 
 

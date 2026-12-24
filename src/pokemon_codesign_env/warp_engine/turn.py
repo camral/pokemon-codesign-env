@@ -11,6 +11,7 @@ from .tables import EV, PREFIXES
 
 WAIT, MOVE, SWITCH = 0, 1, 2  # what a side is asked for
 TERA = 22  # the first of the four choices that Terastallize and move, numbered as poke-env does
+MEGA_WAY, Z_WAY, DYNAMAX_WAY, TERA_WAY = 1, 2, 3, 4  # how a move can be used, besides plainly: actions from MOVES + TEAM on, four for each
 MAX_TURNS = 1000
 NO_ACTION = -1
 LATE = 64
@@ -1087,8 +1088,23 @@ def requeue(b: Batch, i: int):
     sort_queue(b, i, 0)
 
 
+@wp.func
+def requeue_evolved(b: Batch, i: int, s: int):
+    """In Gen 7 the move of a Pokemon that has Mega Evolved finds its place in the order anew"""
+    for k in range(b[0].queue_length[i]):
+        a = queued(b, i, k)
+        if a[0] == USE_MOVE and a[3] == s:
+            remove_action(b, i, k)
+            b[0].speed[s, i] = action_speed(b, i, s)
+            a[1] = move_priority(b, i, s, a[5]) + b[0].deferred[s, i] - 10
+            a[2] = action_speed(b, i, s)
+            b[0].deferred[s, i] = 0
+            insert_action(b, i, a)
+            return
+
+
 @wp.func(inline=False)
-def finish_action(b: Batch, i: int, kind: int):
+def finish_action(b: Batch, i: int, kind: int, side: int):
     """The end of ``runAction`` for an action of this kind"""
     for s in range(2):
         if b[0].force_switch[s, i] != 0:
@@ -1100,6 +1116,10 @@ def finish_action(b: Batch, i: int, kind: int):
     clear_active_move(b, i, False)
     faint_messages(b, i, False, True)
     if b[0].ended[i] != 0:
+        return
+    if kind == MEGA_EVOLVE and b[0].gen == 7:
+        each_update(b, i)
+        requeue_evolved(b, i, side)
         return
     if b[0].queue_length[i] == 0:
         for s in range(2):
@@ -1181,7 +1201,7 @@ def jump_ahead(b: Batch, i: int, s: int, slot: int):
     if fainted(b, i, s):
         return
     run_move(b, i, s, a[5], wp.where(item == I.quickclaw, BY_QUICK_CLAW, -1))
-    finish_action(b, i, CUSTAP)
+    finish_action(b, i, CUSTAP, s)
 
 
 @wp.func
@@ -1237,6 +1257,8 @@ def run_action(b: Batch, i: int, a: Action):
             add_volatile(b, i, s, readiness(row), s, FX.move + row)
     elif kind == TERASTALLIZE:
         terastallize(b, i, s)
+    elif kind == MEGA_EVOLVE:
+        mega_evolve(b, i, s)
     elif kind == REVIVE:
         revive(b, i, s, a[5])
     elif kind == CUSTAP:
@@ -1265,7 +1287,7 @@ def run_action(b: Batch, i: int, a: Action):
         residual(b, i)
         if b[0].ended[i] == 0:
             write(b, i, T.upkeep, -1, 0, -1, 0, 0)
-    finish_action(b, i, kind)
+    finish_action(b, i, kind, s)
 
 
 @wp.func(inline=False)
@@ -1297,12 +1319,35 @@ def usable(b: Batch, i: int, s: int, k: int) -> bool:
     return b[0].slot_move[s, k, i] >= 0 and b[0].slot_pp[s, k, i] > 0 and b[0].slot_disabled[s, k, i] == 0
 
 
-@wp.func
-def can_terastallize(b: Batch, i: int, s: int) -> bool:
-    if b[0].gen != 9 or b[0].tera_used[s, i] != 0 or locked_move(b, i, s) != -1:
-        return False
-    number = b[0].species_table[b[0].forme[s, i], 0]
-    return b[0].transformed[s, i] == 0 or (number != 1017 and number != 1024)
+@wp.func(inline=False)
+def special_way(b: Batch, i: int, s: int) -> int:
+    """The one way, or 0, that the active Pokemon can use a move besides plainly"""
+    if b[0].gen < 6 or locked_move(b, i, s) != -1:
+        return 0
+    if b[0].can_mega[s, active(b, i, s), i] != 0:
+        return MEGA_WAY
+    if b[0].gen == 9 and b[0].tera_used[s, i] == 0:
+        number = b[0].species_table[b[0].forme[s, i], 0]
+        if b[0].transformed[s, i] == 0 or (number != 1017 and number != 1024):
+            return TERA_WAY
+    return 0
+
+
+@wp.func(inline=False)
+def mega_forme(b: Batch, i: int, s: int, slot: int) -> int:
+    """``canMegaEvo``, which Showdown settles when it makes the Pokemon"""
+    if b[0].gen < 6:
+        return 0
+    species = b[0].start_species[s, slot, i]
+    item = b[0].start_item[s, slot, i]
+    if species == S.rayquaza and b[0].gen < 8 and b[0].item_table[item, IC.crystal] == 0:
+        for k in range(MOVES):
+            if b[0].start_moves[s, slot, k, i] == M.dragonascent:
+                return S.rayquazamega
+    into = b[0].item_table[item, IC.mega]
+    if into != 0 and into != species and b[0].item_table[item, IC.mega_of] == b[0].species_table[species, 0]:
+        return into
+    return 0
 
 
 @wp.func(inline=False)
@@ -1313,9 +1358,9 @@ def legal(b: Batch, i: int, s: int, option: int) -> bool:
         return False
     action = int(option)
     if option >= MOVES + TEAM:
-        if option < TERA or option >= TERA + MOVES or not can_terastallize(b, i, s):
+        if (option - MOVES - TEAM) // MOVES + 1 != special_way(b, i, s):
             return False
-        action = option - TERA
+        action = (option - MOVES - TEAM) % MOVES
     if action < MOVES:
         if request != MOVE:
             return False
@@ -1353,8 +1398,10 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
     """``resolveAction``"""
     slot = active(b, i, s)
     choice = int(option)
-    if option >= TERA:
-        choice = option - TERA
+    way = int(0)
+    if option >= MOVES + TEAM:
+        way = (option - MOVES - TEAM) // MOVES + 1
+        choice = (option - MOVES - TEAM) % MOVES
     if choice >= MOVES and request == SWITCH and has(b, i, s, V.revivalblessing):
         b[0].switch_flag[s, i] = 0
         add_action(b, i, Action(REVIVE, 0, action_speed(b, i, s), s, slot, b[0].order[s, choice - MOVES, i]))
@@ -1368,22 +1415,30 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
         return
     row = chosen_move(b, i, s, choice)
     before = (row == M.focuspunch and b[0].gen == 4) or row == M.pursuit or row == M.counter or row == M.mirrorcoat
-    tera = option >= TERA and row != M.struggle
+    if row == M.struggle:
+        way = 0
+    waits = way == MEGA_WAY and b[0].gen == 7  # the move gets its place in the order after the Mega Evolution
+    if way == MEGA_WAY and sky_dropped(b, i, s):
+        way = 0
     charge = b[0].gen > 4 and (row == M.focuspunch or row == M.beakblast or row == M.shelltrap or row == M.chillyreception)
     speeds = wp.vec3i(0, 0, 0)  # worked out in this order, as each can draw, but queued in the opposite one
     if before:
         speeds[0] = action_speed(b, i, s)
-    if tera:
+    if way == MEGA_WAY or way == TERA_WAY:
         speeds[1] = action_speed(b, i, s)
     if charge:
         speeds[2] = action_speed(b, i, s)
         add_action(b, i, Action(CHARGE_MOVE, 0, speeds[2], s, slot, row))
-    if tera:
-        add_action(b, i, Action(TERASTALLIZE, 0, speeds[1], s, slot, 0))
+    if way == MEGA_WAY or way == TERA_WAY:
+        add_action(b, i, Action(wp.where(way == MEGA_WAY, MEGA_EVOLVE, TERASTALLIZE), 0, speeds[1], s, slot, 0))
     if before:
         add_action(b, i, Action(BEFORE_MOVE, 0, speeds[0], s, slot, row))
     if b[0].gen > 4:
         early = head_start(b, i, s, row)
+        if waits:
+            b[0].deferred[s, i] = 10 + early
+            add_action(b, i, Action(USE_MOVE, 0, 0, s, slot, row))
+            return
         add_action(b, i, Action(USE_MOVE, move_priority(b, i, s, row) + early, action_speed(b, i, s), s, slot, row))
         return
     late = int(0)
@@ -1493,6 +1548,11 @@ def start_battle(b: Batch, i: int):
         b[0].speed[s, i] = 0
         b[0].ability_data[s, i] = 0
         b[0].skip_switch_out[s, i] = 0
+        for slot in range(TEAM):
+            b[0].can_mega[s, slot, i] = 0
+            if slot < b[0].size[s, i]:
+                b[0].can_mega[s, slot, i] = mega_forme(b, i, s, slot)
+        b[0].deferred[s, i] = 0
         b[0].tera[s, i] = 0
         b[0].tera_used[s, i] = 0
         b[0].stellar_used[s, i] = 0

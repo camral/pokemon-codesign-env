@@ -382,7 +382,7 @@ def make_vec(
     :param worker_startup_timeout: maximum time for a new or reconstructed worker to build its
         environments and report ready.
     :param backend: "showdown" (default) or "warp", which plays the battles on the GPU in this process, without Node or
-        servers. Warp covers Generations 4 and 9 so far, without random Leagues, and raises NotImplementedError for the rest. It ignores the options
+        servers. Warp covers Generations 4, 5, 6 and 9 so far, without random Leagues, and raises NotImplementedError for the rest. It ignores the options
         about shards, workers and timeouts, takes `device`, returns Torch tensors on it (CUDA by default), gives every environment the same base design, and writes
         replays on `render()` instead of putting them in the infos.
     """

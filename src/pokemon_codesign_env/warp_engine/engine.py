@@ -84,7 +84,7 @@ class Engine:
         self.tables, self.device, self.lanes, self.preview = Tables(gen), wp.get_device(device), len(seeds), preview
         t, b = self.tables, Battles()
         for name in ("effect", "immune", "condition_immune", "hook", "spec", "listed", "kinds", "duration", "no_copy", "species_table",
-                     "species_stats", "residual", "plate_forme", "metronome_pool"):
+                     "species_stats", "base_species", "residual", "plate_forme", "metronome_pool"):
             setattr(b, name, self.array(getattr(t, name)))
         b.move, b.ability_table, b.item_table = self.array(t.moves), self.array(t.ability), self.array(t.item)
         b.announced = self.array([(name in STARTS) + 2 * (name in ENDS) for name in CONDITIONS])

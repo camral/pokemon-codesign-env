@@ -85,7 +85,8 @@ class WarpVecEnv(VectorEnv):
         self.single_observation_space, self.single_action_space = spaces.Dict(inner), spaces.Discrete(self.actions)
         self.observation_space, self.action_space = (batch_space(space, num_envs) for space in (self.single_observation_space,
                                                                                                 self.single_action_space))
-        self.engine = Engine(None, np.zeros((num_envs, 4)), gen, str(device) if device is not None else None)
+        preview = gen > 4 and format_config.format_id.endswith("customgame")
+        self.engine = Engine(None, np.zeros((num_envs, 4)), gen, str(device) if device is not None else None, preview)
         self.device = torch.device(wp.device_to_torch(self.engine.device))
         self.monitor, zeros = monitor, functools.partial(torch.zeros, num_envs, device=self.device)
         self.returns, self.lengths, self.began = zeros(dtype=torch.float64), zeros(dtype=torch.int64), zeros(dtype=torch.float64)

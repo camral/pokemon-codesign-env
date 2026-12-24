@@ -5,6 +5,8 @@
  *   record: {format, seed: "a,b,c,d", teams: [packed, packed], choices?: [{p1?, p2?}, ...], policySeed?, maxDecisions?, withRequests?}
  *   result: the record with the choices made, plus {log, told, draws, states, winner, turns, ended} or {error}
  * With `choices` the battle is re-run; without, both sides pick random legal choices from `policySeed`.
+ * With Team Preview both sides put their teams in the order of `orders` ("312"), or a random one. That is no decision: `preview` holds what was
+ * told and asked before it, all else begins after it.
  * `draws` lists every number the battle took from its generator, to find the first one where two engines part.
  * `told` splits the log by choice: the lines before the first one, then those after each, as they stood when the players got them.
  * `requests` (only if asked for) holds what each side was asked then, as JSON text, null once the battle is over.
@@ -113,12 +115,18 @@ function play(record) {
 	record.teams.forEach((team, i) => battle.setPlayer(`p${i + 1}`, { name: `Player ${i + 1}`, team: Teams.unpack(team) }));
 
 	const rosters = battle.sides.map(side => side.pokemon.slice());
-	const states = [snapshot(battle, rosters)];
-	const told = [battle.log.slice()];
+	const policy = new PRNG(record.policySeed || '1,2,3,4');
 	const asked = () => battle.sides.map(side => (battle.ended || !side.activeRequest ? null : JSON.stringify(side.activeRequest)));
+	let preview, orders;
+	if (battle.requestState === 'teampreview') {
+		preview = { told: battle.log.slice(), requests: asked() };
+		orders = record.orders || battle.sides.map(side => { const order = side.pokemon.map((mon, i) => i + 1); policy.shuffle(order); return order.join(''); });
+		battle.sides.forEach((side, s) => { if (!battle.choose(side.id, `team ${orders[s]}`)) throw new Error(side.choice.error); });
+	}
+	const states = [snapshot(battle, rosters)];
+	const told = [battle.log.slice(preview ? preview.told.length : 0)];
 	const requests = record.withRequests ? [asked()] : undefined;
 	let sent = battle.log.length;
-	const policy = new PRNG(record.policySeed || '1,2,3,4');
 	const choices = [], refused = [];
 	const limit = record.choices ? record.choices.length : record.maxDecisions || 2000;
 	while (!battle.ended && choices.length < limit) {
@@ -143,7 +151,7 @@ function play(record) {
 		if (requests) requests.push(asked());
 		sent = battle.log.length;
 	}
-	const result = { ...record, choices, log: battle.log, told, requests, refused, draws, states, winner: battle.winner || null, turns: battle.turn, ended: battle.ended };
+	const result = { ...record, orders, preview, choices, log: battle.log, told, requests, refused, draws, states, winner: battle.winner || null, turns: battle.turn, ended: battle.ended };
 	battle.destroy();
 	return result;
 }

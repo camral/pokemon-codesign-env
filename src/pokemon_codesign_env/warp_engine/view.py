@@ -750,14 +750,19 @@ def read_switch(v: Views, b: Batch, i: int, who: int, species: int, tera: int, h
 
 
 @wp.func
+def tell_kit(v: Views, i: int, k: int, item: int, ability: int):
+    me = v[0].me
+    v[0].item[me, k, i] = wp.where(item == 0, EMPTY, item)
+    if v[0].forme_ability[me, k, i] != 0:
+        v[0].forme_ability[me, k, i] = ability
+    else:
+        v[0].ability[me, k, i] = ability
+
+
+@wp.func
 def read_kit(v: Views, b: Batch, i: int, k: int):
     """The item and ability of an own Pokemon, as a request tells them"""
-    me = v[0].me
-    v[0].item[me, k, i] = wp.where(b[0].item[me, k, i] == 0, EMPTY, b[0].item[me, k, i])
-    if v[0].forme_ability[me, k, i] != 0:
-        v[0].forme_ability[me, k, i] = b[0].base_ability[me, k, i]
-    else:
-        v[0].ability[me, k, i] = b[0].base_ability[me, k, i]
+    tell_kit(v, i, k, b[0].item[v[0].me, k, i] + 0, b[0].base_ability[v[0].me, k, i] + 0)
 
 
 @wp.func(inline=False)
@@ -1322,6 +1327,22 @@ def request(v: Views, b: Batch, i: int):
 
 
 @wp.func(inline=False)
+def preview(v: Views, b: Batch, i: int):
+    """The request of Team Preview: the player's own team as its sheet says, with the first Pokemon active until the lead enters"""
+    me = v[0].me
+    for k in range(b[0].size[me, i]):
+        meet(v, i, me, k)
+        read_hp(v, i, me, k, b[0].max_hp[me, k, i], b[0].max_hp[me, k, i], 0)
+        read_details(v, i, me, k, b[0].start_species[me, k, i], b[0].level[me, k, i], b[0].gender[me, k, i], 0)
+        tell_kit(v, i, k, b[0].start_item[me, k, i], b[0].start_ability[me, k, i])
+        for slot in range(MOVES):
+            row = b[0].start_moves[me, k, slot, i]
+            if row >= 0:
+                learn(v, i, me, k, typed_code(v, row, b[0].hidden_type[me, k, i]))
+    v[0].active[me, i] = 0
+
+
+@wp.func(inline=False)
 def begin(v: Views, b: Batch, i: int):
     """A new battle"""
     v[0].turn[i] = 0
@@ -1394,6 +1415,8 @@ def _follow(v: Views, b: Batch, fresh: wp.array(dtype=bool), started: bool):
         return
     if fresh[i]:
         begin(v, b, i)
+        if b[0].preview != 0:
+            preview(v, b, i)
     if b[0].log_length[i] > 0:
         v[0].told_trapped[i] = 0
         v[0].told_disabled[i] = 0

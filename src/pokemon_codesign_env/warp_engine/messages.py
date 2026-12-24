@@ -5,7 +5,9 @@ A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the fiel
 (``other``), a number (``value``), the Pokemon's HP and status at that moment, and the effect that caused it (``cause``).
 """
 
-from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
+import re
+
+from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, A, I, M, Tables, V)
 
 FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause", "most")
 LOG = 128  # the most messages between two choices
@@ -155,6 +157,31 @@ CRASHES = {MOVE_EFFECT + MOVE_IDS[name]: name for name in ("jumpkick", "highjump
 _MAGNITUDE = {10: 4, 30: 5, 50: 6, 70: 7, 90: 8, 110: 9, 150: 10}
 _STATUS = {number: name for name, number in STATUS.items()}
 _GENDER = ("", ", M", ", F")
+
+
+def details(name: str, level: int, gender: int) -> str:
+    name = {"Greninja-Bond": "Greninja", "Rockruff-Dusk": "Rockruff"}.get(name, name)
+    return f"{name}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}"
+
+
+# Species whose forme Team Preview hides
+_HIDES = {5: "Arceus|Genesect|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce", 8: "Arceus|Greninja|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce",
+          9: "Greninja|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce"}
+_HIDES |= {6: _HIDES[5], 7: _HIDES[5]}
+
+
+def preview_lines(tables: Tables, teams) -> list[str]:
+    """What Team Preview shows. ``teams[side][slot]`` holds the species, level, gender and item of a Pokemon."""
+    lines, items = ["|clearpoke"], {number: name for name, number in ITEM_IDS.items()}
+    for s, team in enumerate(teams):
+        for species, level, gender, item in team:
+            text = re.sub(f"({_HIDES[tables.gen]})(-[a-zA-Z?-]+)?", r"\1-*", details(tables.species[SPECIES[species]]["name"], int(level), gender))
+            text = re.sub("(Zacian|Zamazenta)(?!-Crowned)", r"\1-*", text)
+            if tables.gen < 8:
+                text = re.sub("(Greninja)(?!-Ash)", r"\1-*", text)
+            held = "" if item == 0 or tables.gen > 7 else "mail" if tables.gen == 5 and "mail" in items[item] else "item"
+            lines.append(f"|poke|p{s + 1}|{text}|{held}")
+    return [*lines, "|teampreview"]
 
 
 class Script:
@@ -362,8 +389,7 @@ class _Fields(dict):
         level = int(self.script.facts[self.a >> 4 & 1, self._seen(self.a) if self.kind == "details" else self.a & 7][1])
         _, _, gender, shiny = map(int, self.script.facts[self.a >> 4 & 1, self._seen(self.a)])
         tera = f", tera:{self.script.types[self.effect - 1]}" if self.effect and self.kind in ("switch", "drag", "details") else ""
-        name = {"Greninja-Bond": "Greninja", "Rockruff-Dusk": "Rockruff"}.get(self.get_species(), self.get_species())
-        return f"{name}{'' if level == 100 else f', L{level}'}{_GENDER[gender]}{', shiny' if shiny else ''}{tera}"
+        return f"{details(self.get_species(), level, gender)}{', shiny' if shiny else ''}{tera}"
 
     def get_sky(self):
         return CONDITIONS[self.number_ - CONDITION_BASE]

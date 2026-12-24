@@ -48,12 +48,13 @@ class Recorder:
 
     def play(self, battles: list[dict]) -> list[str]:
         """Play recorded battles again and write their pages"""
-        engine = Engine(None, np.array([battle["seed"] for battle in battles]), self.match.engine.tables.gen, self.match.engine.device)
+        engine = Engine(None, np.array([battle["seed"] for battle in battles]), self.match.engine.tables.gen, self.match.engine.device,
+                        self.match.engine.preview)
         for name in TEAMS:
             getattr(engine.battles, name).assign(np.stack([battle["teams"][name] for battle in battles], -1))
         engine.reset()
-        starts = engine.lines(players=self.players)
-        logs = [[f">{self._tag(battle)}", *self._opening(battle["teams"]), *lines] for battle, lines in zip(battles, starts)]
+        starts, previews = engine.lines(players=self.players), engine.previews()
+        logs = [[f">{self._tag(battle)}", *self._opening(battle["teams"], shown), *lines] for battle, shown, lines in zip(battles, previews, starts)]
         for turn in range(max(len(battle["choices"]) for battle in battles)):
             choices = [battle["choices"][turn] if turn < len(battle["choices"]) else (SKIP, SKIP) for battle in battles]
             engine.step(wp.array(np.array(choices).T, dtype=int, device=engine.device))
@@ -64,10 +65,10 @@ class Recorder:
     def _tag(self, battle: dict) -> str:
         return f"battle-{to_id_str(self.format_name)}-{battle['number']}"
 
-    def _opening(self, teams: dict) -> list[str]:
+    def _opening(self, teams: dict, preview: list[str]) -> list[str]:
         """What Showdown says before ``|start``"""
         gen, (one, two) = self.match.engine.tables.gen, self.players
-        return ["|gametype|singles", f"|player|p1|{one}|1|", f"|player|p2|{two}|101|", f"|gen|{gen}", f"|tier|{self.format_name}", "|",
+        return ["|gametype|singles", f"|player|p1|{one}|1|", f"|player|p2|{two}|101|", f"|gen|{gen}", f"|tier|{self.format_name}", *preview, "|",
                 *(f"|teamsize|p{s + 1}|{size}" for s, size in enumerate(teams["size"])), "|start"]
 
     def _page(self, battle: dict, log: list[str]) -> str:

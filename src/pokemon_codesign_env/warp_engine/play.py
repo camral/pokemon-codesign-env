@@ -567,6 +567,23 @@ def _new_battle(fresh: wp.array(dtype=bool), pending: wp.array2d(dtype=int), val
         value[i] = wp.float64(0.0)
 
 
+@wp.kernel
+def _preview(b: Batch, fresh: wp.array(dtype=bool), seeds: wp.array(dtype=int), ticks: wp.array(dtype=int)):
+    """``random_teampreview``: both players put their teams in a random order"""
+    i = wp.tid()
+    if fresh[i]:
+        state = wp.rand_init(seeds[i], ticks[i])
+        ticks[i] = ticks[i] + 1
+        for s in range(2):
+            for k in range(TEAM):
+                b[0].start_order[s, k, i] = k
+            for last in range(b[0].size[s, i] - 1, 0, -1):
+                pick = wp.randi(state, 0, last + 1)
+                kept = b[0].start_order[s, last, i] + 0
+                b[0].start_order[s, last, i] = b[0].start_order[s, pick, i] + 0
+                b[0].start_order[s, pick, i] = kept
+
+
 class Match:
     """An engine's battles played as the environments play them: the agent is side 0 and acts through ``SinglesEnv``'s actions, a policy is side 1.
 
@@ -615,6 +632,8 @@ class Match:
                   inputs=[self.agent._views, engine._batch, self.sheets, self.trainers, self.last, self.trainer, self.fresh, self.done])
         if self.teams:
             self.teams.fill(1, self.fresh)
+        if engine.preview:
+            wp.launch(_preview, dim=engine.lanes, inputs=[engine._batch, self.fresh, self.seeds, self.ticks], device=engine.device)
         self.before()
         engine.reset(self.fresh)
         wp.launch(_new_battle, dim=engine.lanes, inputs=[self.fresh, self.pending, self.value], device=engine.device)

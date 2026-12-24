@@ -8,7 +8,7 @@ so a battle with the same seed, teams and choices stays equal to the real simula
 import numpy as np
 import warp as wp
 
-from .messages import ENDS, STARTS, Script
+from .messages import ENDS, STARTS, Script, preview_lines
 from .rng import Seed
 from .state import MOVES, NUMBERS, STATE, TEAM, TEAMS, Batch, Battles
 from .tables import ABILITY_IDS, CONDITIONS, GENDERS, ITEM_IDS, MOVE_IDS, STATS, STATUS, Tables
@@ -78,10 +78,10 @@ class Engine:
     """A batch of battles. ``teams[lane][side]`` lists dicts of species, level, nature, ivs, evs and moves, and optionally ability, item, gender,
     happiness, teraType, gigantamax (Showdown ids), and the hp, status and pp to start with. ``hpType`` is the type of its Hidden Power if the
     IVs do not say. Fainted Pokemon come last. Without ``teams``, fill in the arrays of
-    ``state.TEAMS`` and ``reset``."""
+    ``state.TEAMS`` and ``reset``. With ``preview`` the battles have a Team Preview, where ``start_order`` is what the players chose."""
 
-    def __init__(self, teams: list | None, seeds: np.ndarray, gen: int = 4, device=None):
-        self.tables, self.device, self.lanes = Tables(gen), wp.get_device(device), len(seeds)
+    def __init__(self, teams: list | None, seeds: np.ndarray, gen: int = 4, device=None, preview: bool = False):
+        self.tables, self.device, self.lanes, self.preview = Tables(gen), wp.get_device(device), len(seeds), preview
         t, b = self.tables, Battles()
         for name in ("effect", "immune", "condition_immune", "hook", "spec", "listed", "kinds", "duration", "no_copy", "species_table",
                      "species_stats", "residual", "plate_forme", "metronome_pool"):
@@ -90,12 +90,14 @@ class Engine:
         b.announced = self.array([(name in STARTS) + 2 * (name in ENDS) for name in CONDITIONS])
         for name in NUMBERS:
             setattr(b, name, t.no_type if name == "no_type" else t.type_id.get(name.capitalize(), -1))
-        b.gen = gen
+        b.gen, b.preview = gen, int(preview)
         self.sheet_names = tuple(TEAMS)
         for name, value in (self.team_arrays(teams) if teams else {}).items():
             setattr(b, name, self.array(value))
         for name, shape in TEAMS.items() if not teams else ():
             setattr(b, name, wp.zeros((*shape, self.lanes), dtype=int, device=self.device))
+        if not teams:
+            b.start_order.assign(np.tile(np.arange(TEAM)[None, :, None], (2, 1, self.lanes)))
         for name, shape in STATE.items():
             setattr(b, name, wp.zeros((*shape, self.lanes), dtype=int, device=self.device))
         b.seed = wp.array(np.asarray(seeds, dtype=np.uint32), dtype=Seed, device=self.device)
@@ -114,7 +116,7 @@ class Engine:
                                                             "start_item", "tera_type", "gigantamax")}
         out |= dict(size=np.zeros((count, 2), np.int32), spread=np.zeros((*shape, len(STATS)), np.int32),
                     start_moves=np.full((*shape, MOVES), -1, np.int32), start_pp=np.full((*shape, MOVES), -1, np.int32),
-                    start_hp=np.full(shape, -1, np.int32), start_status=np.zeros(shape, np.int32))
+                    start_order=np.tile(np.arange(TEAM, dtype=np.int32), (count, 2, 1)), start_hp=np.full(shape, -1, np.int32), start_status=np.zeros(shape, np.int32))
         for lane, sides in enumerate(teams):
             for s, team in enumerate(sides):
                 out["size"][lane, s] = len(team)
@@ -155,6 +157,14 @@ class Engine:
         log, length = b.log.numpy(), b.log_length.numpy()
         facts = np.stack([getattr(b, name).numpy() for name in ("start_species", "level", "gender", "shiny")], -1)
         return [Script(self.tables, facts[:, :, k], players).lines(log[:, :length[k], k].T) for k in lanes]
+
+    def previews(self) -> list[list[str]]:
+        """What Showdown's log says at Team Preview, nothing in battles without one"""
+        if not self.preview:
+            return [[]] * self.lanes
+        size, facts = self.battles.size.numpy(), np.stack([getattr(self.battles, name).numpy() for name in
+                                                           ("start_species", "level", "gender", "start_item")], -1)
+        return [preview_lines(self.tables, [facts[s, :size[s, k], k] for s in range(2)]) for k in range(self.lanes)]
 
     def legal(self) -> wp.array:
         """``[side, action, lane]``: 1 where a side may choose the action now"""

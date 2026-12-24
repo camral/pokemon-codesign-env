@@ -113,7 +113,7 @@ def play(env, steps: int, seed: int = 0):
         yield result
 
 
-@pytest.mark.parametrize("kind", [dict(opponent="random"), dict(opponent="max_base_power", format_config=FORMAT),
+@pytest.mark.parametrize("kind", [dict(opponent="random"), dict(opponent="max_base_power", format_config=FORMAT), dict(opponent="simple_heuristics"),
                                   dict(opponent="simple_heuristics", format_config=FORMAT), dict(opponent="league", generation=4),
                                   dict(opponent="league", generation=4, difficulty=1),
                                   dict(opponent="league", generation=9), dict(opponent="league", generation=9, difficulty=1)])
@@ -234,9 +234,9 @@ def test_what_the_engine_does_not_play():
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen, difficulty", [(4, None), (4, 1), (9, 1)])
+@pytest.mark.parametrize("gen, difficulty", [(4, None), (4, 1), (9, None), (9, 1)])
 def test_replays_are_showdowns_logs(gen, difficulty):
-    kind = dict(opponent="random") if difficulty is None else dict(opponent="league", generation=gen, difficulty=difficulty)
+    kind = dict(opponent="random" if gen == 4 else "simple_heuristics") if difficulty is None else dict(opponent="league", generation=gen, difficulty=difficulty)
     env, battles = WarpVecEnv(24, render_mode="html", **kind), []
     for _ in play(env, 120):
         battles += [battle for battle in env.recorder.finished if battle and not any(battle is x for x in battles)]
@@ -253,11 +253,16 @@ def test_replays_are_showdowns_logs(gen, difficulty):
                 at = {name: teams[name][s, slot] for name in TEAMS if name != "size"}
                 team.append(sheet_of(at, tables, names))
             asked.append(packed(team, tables))
-        records.append(dict(id=k, format=f"gen{gen}pokemonleague", seed=",".join(map(str, battle["seed"])), teams=asked, choices=choices))
+        orders = ["".join(str(x + 1) for x in teams["start_order"][s, :teams["size"][s]]) for s in range(2)]
+        records.append(dict(id=k, format=f"gen{gen}pokemonleague" if difficulty or gen == 4 else f"gen{gen}customgame", orders=orders, seed=",".join(map(str, battle["seed"])), teams=asked, choices=choices))
     assert len(battles) >= 24
     for page, result in zip(env.recorder.play(battles), play_in_showdown(records)):
         assert "error" not in result, result["error"]
-        log = page.split('class="battle-log-data">')[1].split("</script>")[0].split("\n|start\n")[1].strip().split("\n")
+        opening, log = page.split('class="battle-log-data">')[1].split("</script>")[0].split("\n|start\n")
+        if "preview" in result:
+            shown = [line for line in result["preview"]["told"] if line.startswith(("|clearpoke", "|poke|", "|teampreview"))]
+            assert len(shown) > 3 and "\n".join(shown) in opening
+        log = log.strip().split("\n")
         want = [line for part in result["told"] for line in ["|", *told(part)]][1:]
         assert result["ended"] and log == want
 

@@ -44,6 +44,7 @@ TEAMS = dict(size=(2,), level=(2, TEAM), hp_spread=(2, TEAM), start_gender=(2, T
              hidden_power=(2, TEAM), spread=(2, TEAM, 5), raised=(2, TEAM), lowered=(2, TEAM), shiny=(2, TEAM),
              start_species=(2, TEAM), start_item=(2, TEAM), start_ability=(2, TEAM), start_moves=(2, TEAM, MOVES),
              tera_type=(2, TEAM), gigantamax=(2, TEAM),  # 0 in generations without them
+             start_order=(2, TEAM),  # the party order that each player chose at Team Preview, read only if the battles have one
              # What a hard League carries over from the battle before: HP, status and PP. HP and PP are -1 for a fresh Pokemon.
              start_hp=(2, TEAM), start_status=(2, TEAM), start_pp=(2, TEAM, MOVES))
 STATE = dict(
@@ -96,7 +97,7 @@ STATE = dict(
 
 _ARRAYS = {1: wp.array(dtype=int), 2: wp.array2d(dtype=int), 3: wp.array3d(dtype=int), 4: wp.array4d(dtype=int)}
 Battles = wp.struct(type("Battles", (), {"__module__": __name__, "__annotations__": {
-    **{name: _ARRAYS[dims] for name, dims in RULES.items()}, **dict.fromkeys(("gen", *NUMBERS), int), **{name: _ARRAYS[len(shape) + 1] for name,
+    **{name: _ARRAYS[dims] for name, dims in RULES.items()}, **dict.fromkeys(("gen", "preview", *NUMBERS), int), **{name: _ARRAYS[len(shape) + 1] for name,
             shape in (TEAMS | STATE).items()}, "seed": wp.array(dtype=Seed)}}))
 Batch = wp.array(dtype=Battles)  # one element: Warp copies a struct into every function it is passed to, and this one holds more than 100 arrays
 Stages = wp.types.vector(length=7, dtype=int)

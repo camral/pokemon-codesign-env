@@ -1436,6 +1436,12 @@ def start_battle(b: Batch, i: int):
             b[0].gender[s, slot, i] = b[0].start_gender[s, slot, i]
             if b[0].start_gender[s, slot, i] < 0:
                 b[0].gender[s, slot, i] = 1 + roll(b, i, 2)
+    if b[0].preview != 0:  # Showdown sorts the choices of Team Preview by place, then Speed, and draws for ties
+        for place in range(wp.min(b[0].size[0, i], b[0].size[1, i])):
+            one = b[0].start_order[0, place, i]
+            two = b[0].start_order[1, place, i]
+            if spread_stat(b, i, 0, one, b[0].start_species[0, one, i], SPE) == spread_stat(b, i, 1, two, b[0].start_species[1, two, i], SPE):
+                roll(b, i, 2)
     for s in range(2):
         for slot in range(TEAM):
             b[0].species[s, slot, i] = b[0].start_species[s, slot, i]
@@ -1464,6 +1470,8 @@ def start_battle(b: Batch, i: int):
             b[0].ate_berry[s, slot, i] = 0
             b[0].disguise[s, slot, i] = 0
             b[0].order[s, slot, i] = slot
+            if b[0].preview != 0:
+                b[0].order[s, slot, i] = b[0].start_order[s, slot, i]
             for k in range(MOVES):
                 row = b[0].start_moves[s, slot, k, i]
                 if row == M.ironhead and b[0].species[s, slot, i] != b[0].start_species[s, slot, i]:
@@ -1514,7 +1522,8 @@ def start_battle(b: Batch, i: int):
     b[0].ended[i] = 0
     b[0].winner[i] = -1
     for s in range(2):
-        for slot in range(b[0].size[s, i]):
+        for place in range(b[0].size[s, i]):
+            slot = b[0].order[s, place, i]
             if b[0].species[s, slot, i] != b[0].start_species[s, slot, i] and b[0].start_ability[s, slot, i] == A.neutralizinggas:
                 write(b, i, T.gas_end, 16 * s + slot, 0, -1, 0, 0)  # the crown takes the place of its ability
     for s in range(2):  # carried statuses begin anew before the leads enter

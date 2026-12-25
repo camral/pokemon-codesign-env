@@ -288,7 +288,8 @@ def hits_modern(b: Batch, i: int, u: int, t: int) -> bool:
                 accuracy = accuracy * (3 + stage) // 3
             elif stage < 0:
                 accuracy = accuracy * 3 // (3 - stage)
-    if (row == M.toxic and b[0].gen > 7 and has_type(b, i, u, b[0].poison)) or (mv(b, i, C.personal) != 0 and mv(b, i, C.category) == 2 and not hidden):
+    if (row == M.toxic and b[0].gen > 7 and has_type(b, i, u, b[0].poison)) or (mv(b, i, C.personal) != 0 and mv(b, i, C.category) == 2
+            and not hidden):
         return True
     factor = accuracy_event(b, i, u, t)
     if factor == 0 or sure:
@@ -619,7 +620,8 @@ def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
         return left
     if row == M.guardianofalola:
         most = plain_hp(b, i, t, hp(b, i, t)) * 3 // 4
-        if has(b, i, t, V.protect) or has(b, i, t, V.banefulbunker) or has(b, i, t, V.kingsshield) or has(b, i, t, V.spikyshield) or has(b, i, t, V.matblock):
+        if has(b, i, t, V.protect) or has(b, i, t, V.banefulbunker) or has(b, i, t, V.kingsshield) or has(b, i, t, V.spikyshield) or has(b, i, t,
+                V.matblock):
             say(b, i, T.zbroken, t)
             return wp.max((most + 1) // 4, 1)
         return wp.max(most, 1)

@@ -26,7 +26,8 @@ from poke_env.environment import SinglesEnv
 
 from .messages import BY_CATEGORY, BY_TYPE, BY_Z, ENDS, FULL_POWER, MISSED, NO_TARGET, STARTS, STILL, TEXT, T
 from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, spread_stat
-from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATUS, TERRAINS, WEATHERS,
+from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS,
+    STATUS, TERRAINS, WEATHERS,
                      A, I, M, Tables, V, rows)
 from .turn import MOVE, SWITCH, WAIT, Z_WAY, way_on_offer
 
@@ -71,7 +72,8 @@ _RULES = dict(  # number of dimensions
     battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, mega=1, z_crystal=2, fallen=1, boosted=2, variants=2)
 _NUMBERS = ("me", "typed", "recharge", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
             "attract", "protect", "substitute", "magnitude", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
-            "pulse", "poltergeist", "dynamax", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots", "max_effects", "max_fields", "max_sides",
+            "pulse", "poltergeist", "dynamax", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots",
+            "max_effects", "max_fields", "max_sides",
             "team_size",
             "pp_step", "move_step", "category_step", "actions")
 _STATE = dict(
@@ -468,7 +470,8 @@ def undo_transform(v: Views, i: int, s: int, k: int):
 
 @wp.func(inline=False)
 def switch_out(v: Views, i: int, s: int, k: int):
-    if ability_of(v, i, s, k) == A.regenerator and (v[0].item[s, k, i] == I.abilityshield or v[0].field[GAS, i] == 0) and v[0].status[s, k, i] != FAINTED:
+    if ability_of(v, i, s, k) == A.regenerator and (v[0].item[s, k, i] == I.abilityshield or v[0].field[GAS, i] == 0) and v[0].status[s, k,
+            i] != FAINTED:
         v[0].hp[s, k, i] = wp.min(v[0].hp[s, k, i] + v[0].full_hp[s, k, i] // 3, v[0].full_hp[s, k, i])
     clear_boosts(v, i, s, k)
     clear_effects(v, i, s, k)
@@ -1623,19 +1626,22 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
             if offered[j] == code:
                 mask[i, TEAM + n] = wp.int8(1)
                 usable = 1
-    if usable == 0 and choices == 1:
+    special = choices == 1 and v[0].available[0, i] >= OTHER and (offered[0] == M.struggle or offered[0] == v[0].recharge)
+    only = usable == 0 and choices == 1
+    if only and not special:
         mask[i, TEAM] = wp.int8(1)
-        usable = 1
     if v[0].way[i] == Z_WAY:
         for n in range(MOVES):
             ref = shown(v, i, me, v[0].active[me, i] + 0, n)
-            if ref >= 0:
+            if ref >= 0 and usable != 0:
                 if fits_crystal(v, i, code_of(v, i, me, ref)):
                     mask[i, TEAM + MOVES * Z_WAY + n] = mask[i, TEAM + n]
     elif v[0].way[i] != 0:
         for n in range(MOVES):
             mask[i, TEAM + MOVES * v[0].way[i] + n] = mask[i, TEAM + n]
-    if any + usable == 0:
+    if only and special:
+        mask[i, TEAM] = wp.int8(1)
+    if any + usable == 0 and not only:
         mask[i, 0] = wp.int8(1)
 
 
@@ -1685,13 +1691,15 @@ class Observer:
         effect_names = [t.effect_name(effect)[1] if 0 < effect < CB + len(CONDITIONS) else "" for effect in range(MOVE_EFFECT)]
         effect_names += [t.effect_name(MOVE_EFFECT + row)[1] for row in MOVE_IDS.values()]
         logger, texts = logging.getLogger("poke-env"), lambda texts: {name: text.split("|") for name, text in texts.items()}
-        starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions or name == "autotomize"}) for lines in (STARTS, ENDS))
+        starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions or name == "autotomize"}) for lines in (STARTS,
+            ENDS))
         fixed = dict(minimize="MINIMIZE", charge="Charge", yawn="yawn", nightmare="Nightmare", disable="Disable", uproar="Uproar",
         typechange="typechange", slowstart="Slow Start", bide="move: Bide", leechseed="Leech Seed", attract="move: Attract", protect="Protect",
                      substitute="Substitute", magnitude="move: Magnitude", skillswap="Skill Swap", **{f"perish{n}": f"perish{n}" for n in range(4)},
                      **{f"stockpile{n}": f"stockpile{n}" for n in range(1, 4)}, typeadd="typeadd", glaiverush="Glaive Rush",
                      protosynthesis="Protosynthesis", quarkdrive="Quark Drive", quickguard="Quick Guard", pulse="Orichalcum Pulse",
-                     poltergeist="move: Poltergeist", dynamax="Dynamax", instruct="Instruct", skydrop="Sky Drop", octolock="Octolock", mimicry="Mimic",
+                     poltergeist="move: Poltergeist", dynamax="Dynamax", instruct="Instruct", skydrop="Sky Drop", octolock="Octolock",
+                     mimicry="Mimic",
                      **{f"fallen{n}": f"fallen{n or 'undefined'}" for n in range(6)},
                      **{ability + stat: ability + stat for ability in ("protosynthesis", "quarkdrive") for stat in BOOSTS[:5]})
         was, logger.disabled = logger.disabled, True  # it reports every name it does not know
@@ -1739,7 +1747,8 @@ class Observer:
         # Lines that change nothing in poke-env. The adapter of Gen 4 makes Beat Up's one of them, and acts at an upkeep.
         tags = {name: text.split("|")[1] if "|" in text else text for name, text in TEXT.items()}
         quiet = AbstractBattle.MESSAGES_TO_IGNORE | {"", "win", "tie", "message", "bigerror"}
-        ignored = [tag in quiet and name != "upkeep" or name in ("immune_ohko", "immune_confusion", "immune_oblivious") or (name == "beat_up" and t.gen == 4)
+        ignored = [tag in quiet and name != "upkeep" or name in ("immune_ohko", "immune_confusion", "immune_oblivious")
+            or (name == "beat_up" and t.gen == 4)
                    for name, tag in tags.items()]
 
         species = {name: dex.pokedex[name] for name in t.species}
@@ -1755,7 +1764,8 @@ class Observer:
         statuses = {number: name for name, number in STATUS.items()}
         return dict(
             me=self.side, typed=len(MOVE_IDS), recharge=len(names) - 1, move_slots=config.move_slots, max_effects=config.max_effects,
-            max_fields=config.max_fields, max_sides=config.max_side_conditions, team_size=min(config.team_size, TEAM), actions=SinglesEnv.get_action_space_size(t.gen),
+            max_fields=config.max_fields, max_sides=config.max_side_conditions, team_size=min(config.team_size, TEAM),
+            actions=SinglesEnv.get_action_space_size(t.gen),
             category_step=second(BATTLE["move"]), move_step=second(BATTLE["power"]),
             **{name: bit[text] for name, text in fixed.items() if name in _NUMBERS},
             begin=[does(name, starts.get(name)) for name in CONDITIONS], finish=[does(name, ends.get(name)) for name in CONDITIONS],
@@ -1766,7 +1776,8 @@ class Observer:
             z_crystal=[[0, 0]] * ITEM_BASE + [[enum(kind, encoder.type_ids) if kind else 0, 1 + MOVE_IDS[move] if move else 0]
                                               for kind, move in (Z_CRYSTAL.get(name, (None, None)) for name in ITEM_IDS)],
             keeps_item=np.array([0] * ITEM_BASE + ["berry" not in name and "herb" not in name for name in ITEM_IDS], np.int32),
-            ability_id=[0, *ids(ABILITY_IDS, encoder.ability_ids), 0], species_id=each({name: encoder.species_ids.get(name, 0) for name in species})[:, 0],
+            ability_id=[0, *ids(ABILITY_IDS, encoder.ability_ids), 0], species_id=each({name: encoder.species_ids.get(name,
+            0) for name in species})[:, 0],
             species_types=each({name: [*(enum(PokemonType.from_name(kind), encoder.type_ids) for kind in mon["types"]), 0, 0][:3]
                                 for name, mon in species.items()}),
             one_ability=each({name: ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if len(mon["abilities"]) == 1 else 0
@@ -1785,8 +1796,10 @@ class Observer:
             gender_id=[enum(gender, encoder.gender_ids) for gender in (PokemonGender.NEUTRAL, PokemonGender.MALE, PokemonGender.FEMALE)],
             status_id=[0, *(enum(Status[statuses[k].upper()], encoder.status_ids) for k in range(1, FAINTED)), enum(Status.FNT, encoder.status_ids)],
             weather_id=[enum(Weather[name.upper()], encoder.weather_ids) if name in WEATHERS else 0 for name in CONDITIONS],
-            field_id=[enum(Field[name], encoder.field_ids) for name in ("ELECTRIC_TERRAIN", "GRASSY_TERRAIN", "GRAVITY", "MAGIC_ROOM", "MISTY_TERRAIN",
-                                                                          "MUD_SPORT", "NEUTRALIZING_GAS", "PSYCHIC_TERRAIN", "TRICK_ROOM", "WATER_SPORT", "WONDER_ROOM")],
+            field_id=[enum(Field[name], encoder.field_ids) for name in ("ELECTRIC_TERRAIN", "GRASSY_TERRAIN", "GRAVITY", "MAGIC_ROOM",
+            "MISTY_TERRAIN",
+                                                                          "MUD_SPORT", "NEUTRALIZING_GAS", "PSYCHIC_TERRAIN", "TRICK_ROOM",
+                                                                          "WATER_SPORT", "WONDER_ROOM")],
             side_id=[enum(self._side(name), encoder.side_condition_ids) for name in SIDE_CONDITIONS],
             most=[STACKABLE_CONDITIONS.get(self._side(name), 0) for name in SIDE_CONDITIONS],
             battle_at=[at(name) for name in BATTLE.values()], mon_at=[[at(f"{team}.0.{name}") for name in MON.values()] for team in teams], step=step)

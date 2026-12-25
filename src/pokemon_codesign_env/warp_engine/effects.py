@@ -279,7 +279,8 @@ def weather_change(b: Batch, i: int, s: int, by_lock: bool):
         if hp(b, i, s) > 0 and not ignores_ability(b, i, s):
             paradox(b, i, s, V.protosynthesis, weather(b, i) == V.sunnyday)
         return
-    if (ability != A.forecast and ability != A.flowergift) or ignores_ability(b, i, s) or b[0].transformed[s, i] != 0 or (hp(b, i, s) == 0 and (b[0].gen == 4 or ability == A.flowergift)):
+    if (ability != A.forecast and ability != A.flowergift) or ignores_ability(b, i, s) or b[0].transformed[s, i] != 0 or (hp(b, i, s) == 0
+            and (b[0].gen == 4 or ability == A.flowergift)):
         return
     base = b[0].species_table[b[0].species[s, active(b, i, s), i], 0]
     sky = sky_for(b, i, s)
@@ -436,7 +437,8 @@ def spread_gas(b: Batch, i: int, s: int):
 def clear_gas(b: Batch, i: int, s: int):
     """The ``End`` of Neutralizing Gas: the ability of the foe starts again. Apart from ``end_ability``, which starting an ability can reach."""
     foe = 1 - s
-    if b[0].ability[s, i] != A.neutralizinggas or b[0].transformed[s, i] != 0 or (b[0].in_play[foe, i] != 0 and has_ability(b, i, foe, A.neutralizinggas)):
+    if b[0].ability[s, i] != A.neutralizinggas or b[0].transformed[s, i] != 0 or (b[0].in_play[foe, i] != 0
+            and has_ability(b, i, foe, A.neutralizinggas)):
         return
     say(b, i, T.gas_end, s)
     if b[0].ability_data[s, i] != 0:
@@ -712,7 +714,8 @@ def after_faint(b: Batch, i: int, s: int, count: int):
     ability = b[0].ability[s, i]
     if ability == A.battlebond:
         slot = active(b, i, s)
-        if b[0].forme[s, i] == S.greninjabond and hp(b, i, s) > 0 and b[0].transformed[s, i] == 0 and b[0].left[1 - s, i] > 0 and (b[0].marks[s, slot, i] & BONDED) == 0:
+        if b[0].forme[s, i] == S.greninjabond and hp(b, i, s) > 0 and b[0].transformed[s, i] == 0 and b[0].left[1 - s,
+                i] > 0 and (b[0].marks[s, slot, i] & BONDED) == 0:
             if b[0].gen < 9:
                 say(b, i, T.active, s, what=ability)
                 settle_forme(b, i, s, S.greninjaash, REGRESSES)
@@ -882,7 +885,8 @@ def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int
             if effect == A.aftermath:
                 return FALSE
         elif handler == A.berserk or handler == A.angershell:  # healing Berries wait until the move is over
-            many = mv(b, i, C.max_hits) > 1 or mv(b, i, C.row) == M.beatup or (mv(b, i, C.sheer) != 0 and source >= 0 and has_ability(b, i, source, A.sheerforce))
+            many = mv(b, i, C.max_hits) > 1 or mv(b, i, C.row) == M.beatup or (mv(b, i, C.sheer) != 0 and source >= 0
+                and has_ability(b, i, source, A.sheerforce))
             b[0].ability_data[s, i] = int(by_move and (effect == FX.confused or not many))
         elif handler == A.sturdy:
             if by_move and fatal and hp(b, i, s) == max_hp(b, i, s):
@@ -978,7 +982,8 @@ def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) 
     value = 0
     if b[0].hook[EV.TryBoost * PREFIXES + ON, ability] == 0 and ability != A.flowerveil:
         ability = 0
-    if b[0].gen == 4 and b[0].speed[s, i] <= 0 and has(b, i, s, V.mist):  # Trick Room makes speeds negative, and Mist, a side's condition, has speed 0
+    if b[0].gen == 4 and b[0].speed[s, i] <= 0 and has(b, i, s,
+            V.mist):  # Trick Room makes speeds negative, and Mist, a side's condition, has speed 0
         ability = 0
     if ability == A.clearbody or ability == A.whitesmoke or ability == A.fullmetalbody:
         kept = falls
@@ -1004,7 +1009,8 @@ def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) 
             say(b, i, T.block, s, what=ability, by=s)
         elif tell and effect != FX.move + M.octolock:
             say(b, i, T.fail_drop, s, value=value, cause=ability)
-    if kept != falls and has(b, i, s, V.mist) and not (b[0].gen > 4 and b[0].moving[i] != 0 and effect == FX.move + mv(b, i, C.row) and effect != FX.move + M.stickyweb and infiltrates(b, i)):
+    if kept != falls and has(b, i, s, V.mist) and not (b[0].gen > 4 and b[0].moving[i] != 0 and effect == FX.move + mv(b, i, C.row)
+            and effect != FX.move + M.stickyweb and infiltrates(b, i)):
         kept = falls
         if tell:
             say(b, i, T.active, s, what=FX.move + M.mist)
@@ -1077,7 +1083,8 @@ def own_boost(b: Batch, i: int, s: int, stat: int, asked: int, effect: int):
             say(b, i, T.ability_boost, s, what=effect)
     if change[stat] != 0 or effect != A.rattled:
         cause = wp.where(effect >= ITEM_BASE and change[stat] != 0, effect, 0)
-        say(b, i, wp.where(b[0].boosts[s, stat, i] == -6 or change[stat] < 0, T.unboost, T.boost), s, what=stat, value=wp.abs(change[stat]), cause=cause)
+        say(b, i, wp.where(b[0].boosts[s, stat, i] == -6 or change[stat] < 0, T.unboost, T.boost), s, what=stat, value=wp.abs(change[stat]),
+            cause=cause)
     order = Stages()
     order[0] = stat
     order[1] = 7
@@ -1122,7 +1129,8 @@ def boost(b: Batch, i: int, s: int, change: Stages, source: int, effect: int, qu
     """``boost``: TRUE if any stage changed, else NULL. ``quiet`` is for what comes with a move or an ability's own message."""
     left = change
     if source >= 0 and source != s and effect != A.mirrorarmor:
-        if has_ability(b, i, s, A.mirrorarmor) and not has_item(b, i, s, I.clearamulet) and not suppressed(b, i, s, A.mirrorarmor) and hp(b, i, s) > 0 and b[0].left[1 - s, i] > 0:
+        if has_ability(b, i, s, A.mirrorarmor) and not has_item(b, i, s, I.clearamulet) and not suppressed(b, i, s, A.mirrorarmor) and hp(b, i,
+                s) > 0 and b[0].left[1 - s, i] > 0:
             if not (has(b, i, s, V.mist) and b[0].speed[s, i] <= 0):
                 alive = hp(b, i, source) > 0
                 lands = True
@@ -1171,7 +1179,8 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
         for stat in range(7):
             keeps += int(change[stat] < 0 and b[0].boosts[s, stat, i] > -6) << stat
         if keeps != 0:
-            keeps = keeps_stages(b, i, s, keeps, effect, not is_move(effect) or effect != FX.move + mv(b, i, C.row) or mv(b, i, C.secondaries) == 0 or nameless(b, i))
+            keeps = keeps_stages(b, i, s, keeps, effect, not is_move(effect) or effect != FX.move + mv(b, i, C.row) or mv(b, i, C.secondaries) == 0
+                or nameless(b, i))
     result = int(NULL)
     by_ability = effect < ITEM_BASE
     named = bool(quiet)
@@ -1578,7 +1587,8 @@ def restart_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effec
             b[0].turns[s, c, i] = 2
         return TRUE
     if volatile == V.stall:
-        b[0].data[s, c, i] = wp.where(b[0].gen < 6, wp.min(b[0].data[s, c, i] * 2, wp.where(b[0].gen == 4, 8, 256)), wp.min(b[0].data[s, c, i] * 3, 729))
+        b[0].data[s, c, i] = wp.where(b[0].gen < 6, wp.min(b[0].data[s, c, i] * 2, wp.where(b[0].gen == 4, 8, 256)),
+            wp.min(b[0].data[s, c, i] * 3, 729))
         b[0].turns[s, c, i] = 2
         return TRUE
     if volatile == V.furycutter:
@@ -1687,7 +1697,8 @@ def volatile_refused(b: Batch, i: int, s: int, volatile: int, source: int, effec
         refuses = ability == A.owntempo
     elif volatile == V.yawn:
         refuses = ability == A.purifyingsalt or ability == A.insomnia or ability == A.vitalspirit or (
-            ability == A.shieldsdown and b[0].forme[s, i] == S.miniormeteor and b[0].transformed[s, i] == 0) or (ability == A.leafguard and sky_for(b, i, s) == V.sunnyday)
+            ability == A.shieldsdown and b[0].forme[s, i] == S.miniormeteor and b[0].transformed[s, i] == 0) or (ability == A.leafguard
+            and sky_for(b, i, s) == V.sunnyday)
     if refuses:
         if not skipped(b, i, ability, s):
             if volatile == V.yawn:
@@ -2193,6 +2204,14 @@ def lum_berry(b: Batch, i: int, s: int):
         eat_item(b, i, s)
 
 
+@wp.func
+def puppeteer(b: Batch, i: int, s: int, new: int, source: int, effect: int):
+    """Poison Puppeteer confuses whom Pecharunt's moves poison"""
+    if source >= 0 and source != s and is_move(effect) and (new == PSN or new == TOX):
+        if has_ability(b, i, source, A.poisonpuppeteer) and b[0].species[source, active(b, i, source), i] == S.pecharunt:
+            add_volatile(b, i, s, V.confusion, source, A.poisonpuppeteer)
+
+
 @wp.func(inline=False)
 def set_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -> int:
     """``setStatus``, whatever the Pokemon's status was"""
@@ -2200,9 +2219,13 @@ def set_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -> 
     if result != TRUE:
         return result
     after_status(b, i, s, new)
-    if source >= 0 and source != s and is_move(effect) and (new == PSN or new == TOX):
-        if has_ability(b, i, source, A.poisonpuppeteer) and b[0].species[source, active(b, i, source), i] == S.pecharunt:
-            add_volatile(b, i, s, V.confusion, source, A.poisonpuppeteer)
+    late = False  # whether Synchronize comes before Poison Puppeteer
+    if has_ability(b, i, 1 - s, A.poisonpuppeteer) and has_ability(b, i, s, A.synchronize) and not suppressed(b, i, s, A.synchronize):
+        late = b[0].speed[s, i] > b[0].speed[1 - s, i]
+        if b[0].speed[s, i] == b[0].speed[1 - s, i]:
+            late = roll(b, i, 2) == 0
+    if not late:
+        puppeteer(b, i, s, new, source, effect)
     passes_on = source >= 0 and source != s and effect != V.toxicspikes and new != SLP and new != FRZ
     if passes_on and has_ability(b, i, s, A.synchronize) and not suppressed(b, i, s, A.synchronize):
         back = new
@@ -2220,6 +2243,8 @@ def set_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -> 
                     if hp(b, i, s) > 0 and b[0].in_play[s, i] != 0:
                         same_status(b, i, s, source, A.synchronize)
                 lum_berry(b, i, source)
+    if late:
+        puppeteer(b, i, s, new, source, effect)
     lum_berry(b, i, s)
     return TRUE
 
@@ -2367,7 +2392,8 @@ def begin_ability(b: Batch, i: int, s: int):
             b[0].spent[s, active(b, i, s), i] = b[0].spent[s, active(b, i, s), i] | bit
             boost_one(b, i, s, wp.where(bit == 1, ATK, DEF), 1, s, ability)
     elif ability == A.embodyaspectteal or ability == A.embodyaspecthearthflame or ability == A.embodyaspectwellspring or ability == A.embodyaspectcornerstone:
-        mask = wp.where(ability == A.embodyaspectteal, S.ogerpontealtera, wp.where(ability == A.embodyaspecthearthflame, S.ogerponhearthflametera, wp.where(
+        mask = wp.where(ability == A.embodyaspectteal, S.ogerpontealtera, wp.where(ability == A.embodyaspecthearthflame, S.ogerponhearthflametera,
+            wp.where(
             ability == A.embodyaspectwellspring, S.ogerponwellspringtera, S.ogerponcornerstonetera)))
         if b[0].species[s, active(b, i, s), i] == mask and tera_of(b, i, s) != 0 and b[0].ability_data[s, i] == 0:
             b[0].ability_data[s, i] = 1
@@ -2561,7 +2587,8 @@ def update_item(b: Batch, i: int, s: int, item: int):
         return
     if item == I.mentalherb and b[0].gen > 4:
         lovely = has(b, i, s, V.attract)
-        if lovely or has(b, i, s, V.taunt) or has(b, i, s, V.encore) or has(b, i, s, V.torment) or has(b, i, s, V.disable) or has(b, i, s, V.healblock):
+        if lovely or has(b, i, s, V.taunt) or has(b, i, s, V.encore) or has(b, i, s, V.torment) or has(b, i, s, V.disable) or has(b, i, s,
+                V.healblock):
             if use_item(b, i, s):
                 remove(b, i, s, V.attract)
                 if lovely:

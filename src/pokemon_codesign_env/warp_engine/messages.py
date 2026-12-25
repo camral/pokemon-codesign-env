@@ -7,7 +7,8 @@ A message holds its kind, a Pokemon (``who``: 16 * side + 8 if it is on the fiel
 
 import re
 
-from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES, STATUS, WEATHERS, Z_POWER, A, I, M, Tables, V)
+from .tables import (BOOSTS, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, RECOIL, SPECIES,
+    STATUS, WEATHERS, Z_POWER, A, I, M, Tables, V)
 
 FIELDS = ("kind", "who", "what", "other", "value", "hp", "status", "cause", "most")
 LOG = 128  # the most messages between two choices
@@ -25,7 +26,8 @@ TEXT = dict(
     warning="|bigerror|You will auto-tie if the battle doesn't end in {left} (on turn 1000).", hint="|-hint|{hint}",
     faint="|faint|{who}", damage="|-damage|{who}|{hp}{harm}", struggled="|-damage|{who}|{hp}|[from] recoil", heal="|-heal|{who}|{hp}{help}",
     wished="|-heal|{who}|{hp}|[from] move: {what}", wish="|-heal|{who}|{hp}|[from] move: Wish|[wisher] {name}",
-    revived="|-heal|{who}|{hp}|[from] move: Revival Blessing", split_silent="|-sethp|{who}|{hp}|[from] move: Pain Split|[silent]", split="|-sethp|{who}|{hp}|[from] move: Pain Split",
+    revived="|-heal|{who}|{hp}|[from] move: Revival Blessing", split_silent="|-sethp|{who}|{hp}|[from] move: Pain Split|[silent]",
+    split="|-sethp|{who}|{hp}|[from] move: Pain Split",
     boost="|-boost|{who}|{stat}|{value}{from_}", unboost="|-unboost|{who}|{stat}|{value}{from_}", setboost="|-setboost|{who}|atk|{value}{from_}",
     ability_boost="|-ability|{who}|{what}|boost", restored="|-clearnegativeboost|{who}|[silent]", clear="|-clearboost|{who}",
     taken="|-clearpositiveboost|{who}|{other}|{full}", clear_all="|-clearallboost",
@@ -38,37 +40,48 @@ TEXT = dict(
     uproar_goes_on="|-start|{who}|Uproar|[upkeep]", typechange="|-start|{who}|typechange|{type}{from_}",
     type_added="|-start|{who}|typeadd|{type}{from_}", type_added_shown="|-start|{who}|typeadd|{type}|[silent]",
     types_burned="|-start|{who}|typechange|{types}{burned}", types_copied="|-start|{who}|typechange|[from] move: Reflect Type|[of] {other}",
-    future="|-start|{who}|{what}", types_shown="|-start|{who}|typechange|{types}|[silent]", future_end="|-end|{who}|{full}", trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
+    future="|-start|{who}|{what}", types_shown="|-start|{who}|typechange|{types}|[silent]", future_end="|-end|{who}|{full}",
+    trap_end="|-end|{who}|{move}|[partiallytrapped]|[silent]",
     attract_end="|-end|{who}|move: Attract{from_}", slow_start="|-start|{who}|ability: Slow Start", slow_end="|-end|{who}|Slow Start",
     slow_silent="|-end|{who}|Slow Start|[silent]", bide_end="|-end|{who}|move: Bide",
     seed_end="|-end|{who}|Leech Seed{from_}|[of] {who}", side_tidied="|-sideend|{side}|{what}",
-    swap_sides="|-swapsideconditions", quick_guarded="|-activate|{who}|Quick Guard", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}", side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
+    swap_sides="|-swapsideconditions", quick_guarded="|-activate|{who}|Quick Guard", side_cleared="|-sideend|{side}|{what}{from_}|[of] {who}",
+    side_blown="|-sideend|{side}|{what}{from_}|[of] {other}",
     spikes_absorbed="|-sideend|{side}|move: Toxic Spikes|[of] {who}", weather="|-weather|{what}{from_}{of_}",
     weather_goes_on="|-weather|{what}|[upkeep]",
-    weather_end="|-weather|none", replace="|replace|{who}|{details}", illusion_end="|-end|{who}|Illusion", gas_end="|-end|{who}|ability: Neutralizing Gas",
+    weather_end="|-weather|none", replace="|replace|{who}|{details}", illusion_end="|-end|{who}|Illusion",
+    gas_end="|-end|{who}|ability: Neutralizing Gas",
     weather_refused="|-fail|{who}|{what}|[from] {sky}", weather_kept="|-ability|{who}|{what}|[from] {sky}|[fail]",
     parched="|-fail|{who}|{what}{by_}", delta="|-fieldactivate|Delta Stream", pulse="|-activate|{who}|Orichalcum Pulse|[source]",
     paradox="|-start|{who}|{paradox}{best}", paradox_end="|-end|{who}|{by_name}", paradox_silent="|-end|{who}|{by_name}|[silent]",
     mimicry="|-start|{who}|typechange|{types}|[from] ability: Mimicry", mimicry_end="|-end|{who}|typechange|[silent]",
-    fail="|-fail|{who}", fail_dynamax="|-fail|{who}|Dynamax", fail_grown="|-fail|{who}|{full}|[from] Dynamax", torment_silent="|-end|{who}|Torment|[silent]", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}", fail_awake="|-fail|{who}{from_}|[of] {who}",
+    fail="|-fail|{who}", fail_dynamax="|-fail|{who}|Dynamax", fail_grown="|-fail|{who}|{full}|[from] Dynamax",
+    torment_silent="|-end|{who}|Torment|[silent]", fail_heal="|-fail|{who}|heal", fail_status="|-fail|{who}|{status}",
+    fail_awake="|-fail|{who}{from_}|[of] {who}",
     fail_substitute="|-fail|{who}|move: Substitute", fail_weak="|-fail|{who}|move: Substitute|[weak]",
-    fail_move="|-fail|{who}|{full}", fail_move_weak="|-fail|{who}|{full}|[weak]", fail_forme="|-fail|{who}|{full}|[forme]", fail_heal_block="|-fail|{who}|move: Heal Block",
+    fail_move="|-fail|{who}|{full}", fail_move_weak="|-fail|{who}|{full}|[weak]", fail_forme="|-fail|{who}|{full}|[forme]",
+    fail_heal_block="|-fail|{who}|move: Heal Block",
     fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
     fail_own_uproar="|-fail|{who}|slp|[from] Uproar|[msg]",
     notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",
     immune_ohko="|-immune|{who}|[ohko]", immune_confusion="|-immune|{who}|confusion{from_}", immune_oblivious="|-immune|{who}|[from] Oblivious",
     supereffective="|-supereffective|{who}", resisted="|-resisted|{who}", crit="|-crit|{who}", ohko="|-ohko", hitcount="|-hitcount|{who}|{value}",
     cant="|cant|{who}|{reason}{using}", damp="|cant|{who}{because}|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
-    prepare_early="|-prepare|{who}|{what}|[premajor]", instructed="|-singleturn|{who}|move: Instruct|[of] {other}", tea="|-fieldactivate|move: Teatime",
-    haunted="|-activate|{who}|move: Poltergeist|{what}", prepare_at="|-prepare|{who}|{what}|{other}", sky_drop_end="|-end|{who}|Sky Drop", sky_drop_ends="|-end|{who}|Sky Drop|[interrupt]",
+    prepare_early="|-prepare|{who}|{what}|[premajor]", instructed="|-singleturn|{who}|move: Instruct|[of] {other}",
+    tea="|-fieldactivate|move: Teatime",
+    haunted="|-activate|{who}|move: Poltergeist|{what}", prepare_at="|-prepare|{who}|{what}|{other}", sky_drop_end="|-end|{who}|Sky Drop",
+    sky_drop_ends="|-end|{who}|Sky Drop|[interrupt]",
     too_heavy="|-fail|{who}|{full}|[heavy]", octolock_end="|-end|{who}|Octolock|[partiallytrapped]|[silent]",
-    active="|-activate|{who}|{full}{of_}", boosted="|-activate|{who}|{full}|[fromitem]", gem="|-enditem|{who}|{what}|[from] gem", carded="|-enditem|{who}|{what}|[of] {other}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
+    active="|-activate|{who}|{full}{of_}", boosted="|-activate|{who}|{full}|[fromitem]", gem="|-enditem|{who}|{what}|[from] gem",
+    carded="|-enditem|{who}|{what}|[of] {other}", active_move="|-activate|{who}|{full}|{move}", consumed="|-activate|{who}|{full}|[consumed]",
     mimic="|-start|{who}|Mimic|{move}", leppa="|-activate|{who}|item: Leppa Berry|{slot}|[consumed]", spite="|-activate|{who}|{full}|{move}|{number}",
     broken="|-activate|{who}|{full}|[broken]", protected="|-activate|{who}|Protect", sub_hit="|-activate|{who}|Substitute|[damage]",
     magnitude="|-activate|{who}|move: Magnitude|{magnitude}", beat_up="|-activate|{who}|move: Beat Up|[of] {name}",
     skill_swap="|-activate|{who}|Skill Swap|||[of] {other}", block="|-block|{who}|{full}{of_}", as_one="|-ability|{who}|As One",
-    mummified="|-activate|{who}|{full}|{other}|[ability] {old}", fallen="|-start|{who}|fallen{value}|[silent]", fallen_end="|-end|{who}|fallen{fallen}|[silent]",
-    charged="|-start|{who}|Charge|{move}{from_}", start_cursed="|-start|{who}|Disable|{cursed}|[from] ability: Cursed Body|[of] {other}", pay_day="|-fieldactivate|move: Pay Day", perish_song="|-fieldactivate|move: Perish Song",
+    mummified="|-activate|{who}|{full}|{other}|[ability] {old}", fallen="|-start|{who}|fallen{value}|[silent]",
+    fallen_end="|-end|{who}|fallen{fallen}|[silent]",
+    charged="|-start|{who}|Charge|{move}{from_}", start_cursed="|-start|{who}|Disable|{cursed}|[from] ability: Cursed Body|[of] {other}",
+    pay_day="|-fieldactivate|move: Pay Day", perish_song="|-fieldactivate|move: Perish Song",
     ability="|-ability|{who}|{what}", new_ability="|-ability|{who}|{what}|{old}{from_}{of_}",
     used="|-enditem|{who}|{what}", eaten="|-enditem|{who}|{what}|[eat]", weakened="|-enditem|{who}|{what}|[weaken]",
     lost="|-enditem|{who}|{what}{from_}{of_}", lost_silent="|-enditem|{who}|{what}|[silent]{from_}{of_}",
@@ -76,8 +89,10 @@ TEXT = dict(
     warned="|-activate|{who}|{full}|{move}|[of] {other}", frisked="|-item|{who}|{what}|[from] ability: Frisk|[of] {other}",
     frisk="|-item||{what}|[from] ability: Frisk|[of] {who}", transform="|-transform|{who}|{other}{from_}",
     forme="|-formechange|{who}|{species}|", forme_ability="|-formechange|{who}|{species}|[msg]{from_}", details="|detailschange|{who}|{details}",
-    details_silent="|detailschange|{who}|{details}|[silent]", forme_msg="|-formechange|{who}|{species}|[msg]", forme_by="|-formechange|{who}|{species}|{from_}",
-    forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}", mega="|-mega|{who}|{species}|{stone}", tera="|-terastallize|{who}|{type}")
+    details_silent="|detailschange|{who}|{details}|[silent]", forme_msg="|-formechange|{who}|{species}|[msg]",
+    forme_by="|-formechange|{who}|{species}|{from_}",
+    forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}", mega="|-mega|{who}|{species}|{stone}",
+    tera="|-terastallize|{who}|{type}")
 MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
@@ -108,11 +123,15 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "Transform Mimicry changes you to your original un-transformed types.",
          "If Ogerpon Terastallizes into a type other than Fire, Grass, Rock, or Water, the game crashes.",
          "If a Terastallized Pokemon uses Roost, it remains Flying-type.", "Dynamaxed Pok\u00e9mon are immune to Destiny Bond.")
-HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow", "stockpile", "leaving", "wish", "darkvoid",
-                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled", "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry", "ogerpon", "roost", "bond"))})
+HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow",
+    "stockpile", "leaving", "wish", "darkvoid",
+                                                                     "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled",
+                                                                     "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry",
+                                                                     "ogerpon", "roost", "bond"))})
 
 # How conditions begin and end, for those that say so
-_BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", dynamax="Dynamax|{gigantamax}", embargo="Embargo", encore="Encore", gmaxchistrike="move: G-Max Chi Strike",
+_BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", dynamax="Dynamax|{gigantamax}", embargo="Embargo",
+    encore="Encore", gmaxchistrike="move: G-Max Chi Strike",
                flashfire="ability: Flash Fire", focusenergy="move: Focus Energy{hushed}", foresight="Foresight", healblock="move: Heal Block",
                imprison="move: Imprison", ingrain="move: Ingrain", leechseed="move: Leech Seed", magnetrise="Magnet Rise", miracleeye="Miracle Eye",
                mudsport="Mud Sport", nightmare="Nightmare", powertrick="Power Trick", stockpile="stockpile{value}", substitute="Substitute{shed}",
@@ -120,28 +139,39 @@ _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable
                confusion="confusion{fatigue}", autotomize="Autotomize", laserfocus="move: Laser Focus{hushed}", noretreat="move: No Retreat",
                octolock="move: Octolock|[of] {other}", saltcure="Salt Cure", smackdown="Smack Down", syrupbomb="Syrup Bomb", tarshot="Tar Shot",
                telekinesis="Telekinesis", throatchop="Throat Chop|[silent]", curse="Curse|[of] {other}", yawn="move: Yawn|[of] {other}")
-_SIDES = dict(auroraveil="move: Aurora Veil", lightscreen="move: Light Screen", luckychant="move: Lucky Chant", mist="Mist", reflect="Reflect", safeguard="Safeguard",
+_SIDES = dict(auroraveil="move: Aurora Veil", lightscreen="move: Light Screen", luckychant="move: Lucky Chant", mist="Mist", reflect="Reflect",
+    safeguard="Safeguard",
               tailwind="move: Tailwind", gmaxcannonade="G-Max Cannonade", gmaxvinelash="G-Max Vine Lash", gmaxvolcalith="G-Max Volcalith",
               gmaxwildfire="G-Max Wildfire")
 STARTS = {name: "|-start|{who}|" + text for name, text in _BEGINS.items()} | {name: "|-sidestart|{side}|" + text for name, text in _SIDES.items()}
-STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="move: Endure", focuspunch="move: Focus Punch", beakblast="move: Beak Blast",
+STARTS |= {name: "|-singleturn|{who}|" + text for name, text in dict(endure="move: Endure", focuspunch="move: Focus Punch",
+    beakblast="move: Beak Blast",
                                                                      shelltrap="move: Shell Trap", protect="Protect",
-                                                                     banefulbunker="move: Protect", burningbulwark="move: Protect", spikyshield="move: Protect",
-                                                                     kingsshield="Protect", maxguard="Max Guard", obstruct="Protect", silktrap="Protect",
-                                                                     electrify="move: Electrify", powder="Powder", followme="move: Follow Me|[zeffect]",
-                                                                     craftyshield="Crafty Shield", matblock="Mat Block", quickguard="Quick Guard", wideguard="Wide Guard",
+                                                                     banefulbunker="move: Protect", burningbulwark="move: Protect",
+                                                                     spikyshield="move: Protect",
+                                                                     kingsshield="Protect", maxguard="Max Guard", obstruct="Protect",
+                                                                     silktrap="Protect",
+                                                                     electrify="move: Electrify", powder="Powder",
+                                                                     followme="move: Follow Me|[zeffect]",
+                                                                     craftyshield="Crafty Shield", matblock="Mat Block", quickguard="Quick Guard",
+                                                                     wideguard="Wide Guard",
                                                                      magiccoat="move: Magic Coat", roost="move: Roost", snatch="Snatch").items()}
-STARTS |= {name: "|-singlemove|{who}|" + text for name, text in dict(destinybond="Destiny Bond", glaiverush="Glaive Rush|[silent]", grudge="Grudge", rage="Rage").items()}
+STARTS |= {name: "|-singlemove|{who}|" + text for name, text in dict(destinybond="Destiny Bond", glaiverush="Glaive Rush|[silent]", grudge="Grudge",
+    rage="Rage").items()}
 STARTS |= dict(gastroacid="|-endability|{who}", mustrecharge="|-mustrecharge|{who}", trapped="|-activate|{who}|trapped",
                partiallytrapped="|-activate|{who}|move: {move}|[of] {other}", spikes="|-sidestart|{side}|Spikes",
-               stickyweb="|-sidestart|{side}|move: Sticky Web", iondeluge="|-fieldactivate|move: Ion Deluge", fairylock="|-fieldactivate|move: Fairy Lock",
+               stickyweb="|-sidestart|{side}|move: Sticky Web", iondeluge="|-fieldactivate|move: Ion Deluge",
+               fairylock="|-fieldactivate|move: Fairy Lock",
                magicroom="|-fieldstart|move: Magic Room|[of] {other}", wonderroom="|-fieldstart|move: Wonder Room|[of] {other}",
-               **{f"{name.lower()}terrain": f"|-fieldstart|move: {name} Terrain{{from_}}{{of_}}" for name in ("Electric", "Grassy", "Misty", "Psychic")},
-               stealthrock="|-sidestart|{side}|move: Stealth Rock", gmaxsteelsurge="|-sidestart|{side}|move: G-Max Steelsurge", toxicspikes="|-sidestart|{side}|move: Toxic Spikes",
+               **{f"{name.lower()}terrain": f"|-fieldstart|move: {name} Terrain{{from_}}{{of_}}" for name in ("Electric", "Grassy", "Misty",
+               "Psychic")},
+               stealthrock="|-sidestart|{side}|move: Stealth Rock", gmaxsteelsurge="|-sidestart|{side}|move: G-Max Steelsurge",
+               toxicspikes="|-sidestart|{side}|move: Toxic Spikes",
                gravity="|-fieldstart|move: Gravity", mudsportfield="|-fieldstart|move: Mud Sport|[of] {other}",
                watersportfield="|-fieldstart|move: Water Sport|[of] {other}", trickroom="|-fieldstart|move: Trick Room|[of] {other}")
 ENDS = {name: "|-end|{who}|" + text for name, text in dict(
-    attract="Attract|[silent]", bide="move: Bide|[silent]", charge="Charge|[silent]", confusion="confusion", disable="Disable", dynamax="Dynamax", embargo="Embargo",
+    attract="Attract|[silent]", bide="move: Bide|[silent]", charge="Charge|[silent]", confusion="confusion", disable="Disable", dynamax="Dynamax",
+    embargo="Embargo",
     encore="Encore", flashfire="ability: Flash Fire|[silent]", healblock="move: Heal Block", magnetrise="Magnet Rise",
     partiallytrapped="{move}|[partiallytrapped]", powertrick="Power Trick", stockpile="Stockpile", substitute="Substitute", taunt="move: Taunt",
     laserfocus="move: Laser Focus|[silent]", saltcure="Salt Cure", syrupbomb="Syrup Bomb|[silent]", telekinesis="Telekinesis",
@@ -153,7 +183,8 @@ ENDS |= dict(gravity="|-fieldend|move: Gravity", mudsportfield="|-fieldend|move:
              mistyterrain="|-fieldend|Misty Terrain", psychicterrain="|-fieldend|move: Psychic Terrain")
 
 # Why a Pokemon cannot move, by the effect that stops it, and whether the line names the move
-CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.throatchop: ("move: Throat Chop", 0), V.shelltrap: ("Shell Trap", 1), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
+CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.throatchop: ("move: Throat Chop", 0),
+    V.shelltrap: ("Shell Trap", 1), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
         A.truant: ("ability: Truant", 0), V.disable: ("Disable", 1), V.gravity: ("move: Gravity", 1), V.healblock: ("move: Heal Block", 1),
         V.taunt: ("move: Taunt", 1), V.imprison: ("move: Imprison", 1), V.focuspunch: ("Focus Punch", 1), 0: ("nopp", 1)}
 CRASHES = {MOVE_EFFECT + MOVE_IDS[name]: name for name in ("jumpkick", "highjumpkick", "axekick", "supercellslam", "steelbeam", "mindblown")}
@@ -168,7 +199,8 @@ def details(name: str, level: int, gender: int) -> str:
 
 
 # Species whose forme Team Preview hides
-_HIDES = {5: "Arceus|Genesect|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce", 8: "Arceus|Greninja|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce",
+_HIDES = {5: "Arceus|Genesect|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce",
+    8: "Arceus|Greninja|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce",
           9: "Greninja|Gourgeist|Pumpkaboo|Xerneas|Silvally|Urshifu|Dudunsparce"}
 _HIDES |= {6: _HIDES[5], 7: _HIDES[5]}
 

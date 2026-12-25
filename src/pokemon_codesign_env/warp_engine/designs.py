@@ -275,7 +275,8 @@ class TeamDesigns:
             moves, kinds = catalog["moves"][name], [t.type_id[kind] for kind in catalog["tera_type"][name] if kind]
             abilities, genders = [ABILITY_IDS[to_id_str(x)] for x in catalog["ability"][name]], [GENDERS[x] for x in catalog["gender"][name]]
             genders += [0] * (2 - len(genders))
-            mon[row(name)] = [len(learned), len(moves), len(known), len(abilities), len(tera_types), len(kinds), len(catalog["gender"][name]), *genders,
+            mon[row(name)] = [len(learned), len(moves), len(known), len(abilities), len(tera_types), len(kinds), len(catalog["gender"][name]),
+                *genders,
                               row(name.removesuffix("-Gmax")), name.endswith("-Gmax")]
             known += abilities
             tera_types += kinds
@@ -289,7 +290,8 @@ class TeamDesigns:
         d.mon, d.learned, d.abilities, d.tera_types = number(mon), number(learned), number(known), number(tera_types or [0])
         d.confused = wp.array(confused | confused.T, dtype=wp.uint8, device=device)
 
-        default = dict(species=RANDOM, item=0, nature=self.natures["Serious"], ability=DEFAULT, gender=RANDOM, happiness=255, tera_type=DEFAULT, moves=RANDOM,
+        default = dict(species=RANDOM, item=0, nature=self.natures["Serious"], ability=DEFAULT, gender=RANDOM, happiness=255, tera_type=DEFAULT,
+            moves=RANDOM,
                        evs=RANDOM, ivs=config.format.iv_max)
         modes = dict(species=config.species, item=config.items, nature=config.natures, ability=config.abilities, gender=config.gender,
                      happiness=config.happiness, tera_type=config.tera_types, moves=config.moves, evs=config.evs, ivs=config.ivs)

@@ -18,11 +18,13 @@ FROM_HIT, FROM_FAILURE = 1, 2  # how the calling move goes on: its onHit worked,
 # What makes a Pokemon use a move, if not another move (0 and up) or its own choice (-1)
 BY_QUICK_CLAW, BY_MAGIC_COAT, BY_LOCK, BY_SNATCH, BY_PURSUIT, BY_MAGIC_BOUNCE, BY_DANCER = -2, -3, -4, -5, -6, -7, -8
 PAST_MAX_GUARD = wp.types.vector(length=27, dtype=int)(
-    M.acupressure, M.afteryou, M.allyswitch, M.aromatherapy, M.aromaticmist, M.coaching, M.confide, M.copycat, M.curse, M.decorate, M.doomdesire, M.feint,
+    M.acupressure, M.afteryou, M.allyswitch, M.aromatherapy, M.aromaticmist, M.coaching, M.confide, M.copycat, M.curse, M.decorate, M.doomdesire,
+    M.feint,
     M.futuresight, M.gmaxoneblow, M.gmaxrapidflow, M.healbell, M.holdhands, M.howl, M.junglehealing, M.lifedew, M.meanlook, M.perishsong, M.playnice,
     M.powertrick, M.roar, M.roleplay, M.tearfullook)
 ALWAYS = 1000  # the chance of a secondary without one
-BLOWN_AWAY = wp.types.vector(length=10, dtype=int)(V.reflect, V.lightscreen, V.auroraveil, V.safeguard, V.mist, V.spikes, V.toxicspikes, V.stealthrock,
+BLOWN_AWAY = wp.types.vector(length=10, dtype=int)(V.reflect, V.lightscreen, V.auroraveil, V.safeguard, V.mist, V.spikes, V.toxicspikes,
+    V.stealthrock,
                                                   V.stickyweb, V.gmaxsteelsurge)
 SWAPPED = wp.types.vector(length=16, dtype=int)(V.mist, V.lightscreen, V.reflect, V.spikes, V.safeguard, V.tailwind, V.toxicspikes, V.stealthrock,
                                                 V.stickyweb, V.auroraveil, V.luckychant, V.gmaxsteelsurge, V.gmaxcannonade, V.gmaxvinelash,
@@ -303,7 +305,8 @@ def prepare_ability(b: Batch, i: int, u: int):
             b[0].ability_data[u, i] = 1
             say(b, i, T.typechange, u, value=kind, cause=ability)
     elif ability == A.parentalbond:
-        if mv(b, i, C.category) != 2 and mv(b, i, C.max_hits) == 1 and mv(b, i, C.row) != M.beatup and mv(b, i, C.noparentalbond) == 0 and (mv(b, i, C.powered) & (IS_Z | IS_MAX)) == 0 and mv(b, i, C.charge) == 0:
+        if mv(b, i, C.category) != 2 and mv(b, i, C.max_hits) == 1 and mv(b, i, C.row) != M.beatup and mv(b, i,
+                C.noparentalbond) == 0 and (mv(b, i, C.powered) & (IS_Z | IS_MAX)) == 0 and mv(b, i, C.charge) == 0:
             set_mv(b, i, C.min_hits, 2)
             set_mv(b, i, C.max_hits, 2)
             set_mv(b, i, C.bond, 1)
@@ -638,7 +641,8 @@ def try_hit_code(b: Batch, i: int, u: int, t: int) -> int:
         say(b, i, T.haunted, t, what=held(b, i, t))
     elif row == M.simplebeam or row == M.entrainment:
         theirs = b[0].ability[t, i]
-        if theirs == A.truant or b[0].ability_table[theirs, AC.cantsuppress] != 0 or theirs == wp.where(row == M.simplebeam, A.simple, b[0].ability[u, i]):
+        if theirs == A.truant or b[0].ability_table[theirs, AC.cantsuppress] != 0 or theirs == wp.where(row == M.simplebeam, A.simple,
+                b[0].ability[u, i]):
             return FALSE
         if row == M.entrainment and (t == u or has(b, i, t, V.dynamax) or b[0].ability_table[b[0].ability[u, i], AC.noentrain] != 0):
             return FALSE
@@ -933,7 +937,8 @@ def try_hit_event(b: Batch, i: int, u: int, t: int) -> int:
             elif effect == A.sapsipper or effect == A.wellbakedbody or effect == A.windrider:
                 if (effect == A.sapsipper and kind == b[0].grass) or (effect == A.wellbakedbody and kind == b[0].fire) or (
                         effect == A.windrider and mv(b, i, C.wind) != 0):
-                    if boost_one(b, i, t, wp.where(effect == A.wellbakedbody, DEF, ATK), wp.where(effect == A.wellbakedbody, 2, 1), t, effect) != TRUE:
+                    if boost_one(b, i, t, wp.where(effect == A.wellbakedbody, DEF, ATK), wp.where(effect == A.wellbakedbody, 2, 1), t,
+                            effect) != TRUE:
                         say(b, i, T.immune, t, cause=effect)
                     return NULL
             elif (effect == A.bulletproof and mv(b, i, C.bullet) != 0) or (effect == A.goodasgold and mv(b, i, C.category) == 2) or (
@@ -1347,7 +1352,8 @@ def swap_abilities(b: Batch, i: int, u: int, t: int) -> int:
     """``skillSwap``"""
     own = b[0].ability[u, i] + 0
     theirs = b[0].ability[t, i] + 0
-    if fainted(b, i, u) or fainted(b, i, t) or has(b, i, u, V.dynamax) or has(b, i, t, V.dynamax) or (own == theirs and b[0].gen < 6) or b[0].ability_table[own, AC.failskillswap] + b[0].ability_table[theirs,
+    if fainted(b, i, u) or fainted(b, i, t) or has(b, i, u, V.dynamax) or has(b, i, t, V.dynamax) or (own == theirs
+            and b[0].gen < 6) or b[0].ability_table[own, AC.failskillswap] + b[0].ability_table[theirs,
             AC.failskillswap] != 0:
         return FALSE
     for s in range(2):
@@ -1754,7 +1760,8 @@ def newer_code(b: Batch, i: int, u: int, t: int, row: int) -> int:
 @wp.func
 def suppress(b: Batch, i: int, u: int, t: int):
     """Core Enforcer takes away the ability of a target that has already acted"""
-    if b[0].ability_table[b[0].ability[t, i], AC.cantsuppress] != 0 or b[0].newly_switched[t, i] != 0 or will_move(b, i, t) >= 0 or has_item(b, i, t, I.abilityshield):
+    if b[0].ability_table[b[0].ability[t, i], AC.cantsuppress] != 0 or b[0].newly_switched[t, i] != 0 or will_move(b, i, t) >= 0 or has_item(b, i, t,
+            I.abilityshield):
         return
     if add_volatile(b, i, t, V.gastroacid, u, FX.move + M.coreenforcer) == TRUE:
         clear_gas(b, i, t)
@@ -2969,7 +2976,8 @@ def gulp(b: Batch, i: int, s: int):
 def break_auras(b: Batch, i: int, u: int, t: int):
     """Aura Break and the user's Gem, in the ``TryPrimaryHit`` event"""
     gem = b[0].item_table[held(b, i, u), IC.gem]
-    if b[0].ability[0, i] != A.aurabreak and b[0].ability[1, i] != A.aurabreak and gem == 0 and (b[0].ability[u, i] != A.gulpmissile or mv(b, i, C.row) != M.surf):
+    if b[0].ability[0, i] != A.aurabreak and b[0].ability[1, i] != A.aurabreak and gem == 0 and (b[0].ability[u, i] != A.gulpmissile
+            or mv(b, i, C.row) != M.surf):
         return
     h = collect(b, i, EV.TryPrimaryHit, t, u)
     if h.n > 1:

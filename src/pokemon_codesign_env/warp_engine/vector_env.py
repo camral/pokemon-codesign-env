@@ -56,8 +56,8 @@ class WarpVecEnv(VectorEnv):
         if opponent == "league" and random_league == (generation is not None):
             raise ValueError("the league opponent requires either generation or random_league=True")
         plays = format_config.format_id if format_config else FORMATS.get(opponent) or f"gen{generation or 9}pokemonleague"
-        if random_league or plays not in [f"gen{gen}{kind}" for gen in SUPPORTED for kind in ("customgame", "pokemonleague")]:
-            raise NotImplementedError(f"the Warp engine does not play {'random Leagues' if random_league else plays} yet; use backend='showdown'")
+        if plays not in [f"gen{gen}{kind}" for gen in SUPPORTED for kind in ("customgame", "pokemonleague")]:
+            raise NotImplementedError(f"the Warp engine does not play {plays} yet; use backend='showdown'")
         if format_config is None:
             from ..gym_utils import default_showdown_path
             format_config = bundled_format(plays, showdown_path or default_showdown_path())
@@ -73,26 +73,31 @@ class WarpVecEnv(VectorEnv):
         self.base_embodiment = self.embodiment_space.sample() if self.embodiment_space.pokemon_keys else {}
 
         encoder = HumanVisibleBattleEncoder.from_showdown(format_config, observation_config=observation_config or ObservationConfig())
-        self.league, self.difficulty = get_pokemon_league(gen) if opponent == "league" else None, LeagueDifficulty(difficulty)
+        # A random League is drawn for each episode from those of all generations, played by the rules of Gen 9
+        self.leagues = [get_pokemon_league(g) for g in (range(1, 10) if random_league else [gen])] if opponent == "league" else []
+        self.random_league, self.difficulty = random_league, LeagueDifficulty(difficulty)
         self.actions = action_count(gen)
         inner = dict(encoder.observation_space.spaces, action_mask=spaces.MultiBinary(self.actions))
-        trainers = None
-        if self.league:
-            last = len(self.league.trainers)
+        teams = None
+        if self.leagues:
+            last = len(self.leagues[-1].trainers)
             inner |= dict(league=spaces.MultiDiscrete([last, last + 1, 2]), league_generation=spaces.Discrete(10))
-            trainers = [read_sheet(LeagueTeam(self.league, trainer).pack(), Tables(gen)) for trainer in self.league.trainers]
-            self.names = np.array([trainer.name for trainer in self.league.trainers], dtype=object)
+            teams = [[read_sheet(LeagueTeam(league, trainer).pack(), Tables(gen)) for trainer in league.trainers] for league in self.leagues]
+            self.names = np.array([trainer.name for league in self.leagues for trainer in league.trainers], dtype=object)
         self.single_observation_space, self.single_action_space = spaces.Dict(inner), spaces.Discrete(self.actions)
         self.observation_space, self.action_space = (batch_space(space, num_envs) for space in (self.single_observation_space,
                                                                                                 self.single_action_space))
         preview = gen > 4 and format_config.format_id.endswith("customgame")
         self.engine = Engine(None, np.zeros((num_envs, 4)), gen, str(device) if device is not None else None, preview)
         self.device = torch.device(wp.device_to_torch(self.engine.device))
+        # Of each trainer, counted through all Leagues: the place in the League, the League's size and its generation
+        self.places = torch.tensor([(k, len(league.trainers), league.generation) for league in self.leagues for k in range(len(league.trainers))],
+                                   device=self.device).view(-1, 3)
         self.monitor, zeros = monitor, functools.partial(torch.zeros, num_envs, device=self.device)
         self.returns, self.lengths, self.began = zeros(dtype=torch.float64), zeros(dtype=torch.int64), zeros(dtype=torch.float64)
         self.designs = TeamDesigns(self.engine, embodiment_config, np.zeros((num_envs, 4)))
         policy = "simple_heuristics" if opponent == "league" else opponent
-        self.match = Match(self.engine, encoder, policy, self._entropy(), trainers, bool(difficulty), self.designs)
+        self.match = Match(self.engine, encoder, policy, self._entropy(), teams, bool(difficulty), self.designs)
         self.recorder = Recorder(self.match, format_config.format_name) if render_mode == "html" else None
         self.embodiments, self.started = [None] * num_envs, False
         self.rejected = np.zeros(num_envs, dtype=bool)
@@ -212,10 +217,9 @@ class WarpVecEnv(VectorEnv):
 
     def _observe(self) -> dict[str, torch.Tensor]:
         out = {name: self._read_out(value) for name, value in self.match.agent.encode().items()}
-        if self.league:
-            trainer = wp.to_torch(self.match.trainer).long()
-            out["league"] = torch.stack([trainer, len(self.names) - trainer, torch.full_like(trainer, int(self.difficulty))], -1)
-            out["league_generation"] = torch.full_like(trainer, self.league.generation)
+        if self.leagues:
+            place, size, out["league_generation"] = self.places[wp.to_torch(self.match.trainer).long()].unbind(-1)
+            out["league"] = torch.stack([place, size - place, torch.full_like(place, int(self.difficulty))], -1)
         return out
 
     def _episode(self, done: torch.Tensor) -> dict:
@@ -240,16 +244,16 @@ class WarpVecEnv(VectorEnv):
         return out
 
     def _league_info(self, trainer: torch.Tensor | None = None) -> dict:
-        if not self.league:
+        if not self.leagues:
             return {}
         trainer = (self._read_out(self.match.trainer) if trainer is None else trainer).long()
-        full = functools.partial(torch.full_like, trainer)
-        entries = dict(generation=full(self.league.generation), random_league=full(0, dtype=torch.bool), difficulty=full(int(self.difficulty)),
-                       trainer_index=trainer, trainer=self.names[trainer.cpu().numpy()], trainers_defeated=trainer.clone())
+        full, (place, _, generation) = functools.partial(torch.full_like, trainer), self.places[trainer].unbind(-1)
+        entries = dict(generation=generation, random_league=full(self.random_league, dtype=torch.bool), difficulty=full(int(self.difficulty)),
+                       trainer_index=place, trainer=self.names[trainer.cpu().numpy()], trainers_defeated=place.clone())
         return {key: value for name, values in entries.items() for key, value in self._some(name, values).items()}
 
     def _ended_info(self, over, done, terminated, won, before) -> dict:
-        if not self.league:
+        if not self.leagues:
             return {}
         infos = self._league_info(torch.where(done, before, self._read_out(self.match.trainer)))
         won = won & terminated

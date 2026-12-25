@@ -24,7 +24,7 @@ const { Battle } = require(path.join(showdown, 'dist/sim/battle'));
 const { PRNG } = require(path.join(showdown, 'dist/sim/prng'));
 const { Teams } = require(path.join(showdown, 'dist/sim/teams'));
 
-function options(request) {
+function options(request, gen) {
 	const bench = request.side.pokemon.map((mon, i) => [mon, i + 1])
 		.filter(([mon]) => !mon.active && !mon.condition.endsWith(' fnt')).map(([, slot]) => `switch ${slot}`);
 	if (request.forceSwitch && request.side.pokemon.some(mon => mon.reviving)) {
@@ -35,7 +35,7 @@ function options(request) {
 	const moves = active.moves.map((move, i) => [move, i + 1])
 		.filter(([move]) => !move.disabled).map(([, slot]) => `move ${slot}`);
 	if (active.canMegaEvo) moves.push(...moves.map(move => `${move} mega`));
-	else if (active.canZMove) moves.push(...active.canZMove.flatMap((z, i) => z ? [`move ${i + 1} zmove`] : []));
+	else if (active.canZMove && gen === 7) moves.push(...active.canZMove.flatMap((z, i) => z ? [`move ${i + 1} zmove`] : []));
 	else if (active.canDynamax) moves.push(...active.maxMoves.maxMoves.flatMap((move, i) => move.disabled ? [] : [`move ${i + 1} dynamax`]));
 	else if (active.canTerastallize) moves.push(...moves.map(move => `${move} terastallize`));
 	return active.trapped ? moves : moves.concat(bench);
@@ -43,7 +43,7 @@ function options(request) {
 
 /** Make one random legal choice. A choice can be refused (a hidden trapping ability), so try the options in random order. */
 function chooseRandomly(battle, side, policy, refused) {
-	const candidates = options(side.activeRequest);
+	const candidates = options(side.activeRequest, side.battle.gen);
 	policy.shuffle(candidates);
 	for (const choice of candidates) {
 		if (battle.choose(side.id, choice)) return choice;
@@ -78,7 +78,7 @@ function legal(side) {
 	const moves = active.getLockedMove() ? [] : active.getMoves().map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i);
 	const usable = moves.length ? moves : [0];
 	const way = active.getLockedMove() || !moves.length ? 0 : active.canMegaEvo ? 10 : active.canTerastallize ? 22 : 0;
-	const crystals = way || active.getLockedMove() || !moves.length ? null : side.battle.actions.canZMove(active);
+	const crystals = side.battle.gen !== 7 || way || active.getLockedMove() || !moves.length ? null : side.battle.actions.canZMove(active);
 	const grows = way || active.getLockedMove() || !moves.length ? null : active.getDynamaxRequest();
 	return [...usable, ...(grows ? grows.maxMoves : []).flatMap((move, i) => move.disabled ? [] : [i + 18]), ...way ? usable.map(i => i + way) : [], ...(crystals || []).flatMap((z, i) => z ? [i + 14] : []), ...active.trapped ? [] : bench];
 }

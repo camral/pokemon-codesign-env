@@ -116,7 +116,8 @@ class Engine:
                                                             "start_item", "tera_type", "gigantamax")}
         out |= dict(size=np.zeros((count, 2), np.int32), spread=np.zeros((*shape, len(STATS)), np.int32),
                     start_moves=np.full((*shape, MOVES), -1, np.int32), start_pp=np.full((*shape, MOVES), -1, np.int32),
-                    start_order=np.tile(np.arange(TEAM, dtype=np.int32), (count, 2, 1)), start_hp=np.full(shape, -1, np.int32), start_status=np.zeros(shape, np.int32))
+                    start_order=np.tile(np.arange(TEAM, dtype=np.int32), (count, 2, 1)), start_hp=np.full(shape, -1, np.int32),
+                    start_status=np.zeros(shape, np.int32))
         for lane, sides in enumerate(teams):
             for s, team in enumerate(sides):
                 out["size"][lane, s] = len(team)

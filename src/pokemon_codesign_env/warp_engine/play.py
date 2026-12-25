@@ -640,10 +640,10 @@ def _preview(b: Batch, fresh: wp.array(dtype=bool), seeds: wp.array(dtype=int), 
 class Match:
     """An engine's battles played as the environments play them: the agent is side 0 and acts through ``SinglesEnv``'s actions, a policy is side 1.
 
-    An episode is one battle against a new random team, or with ``trainers`` (their teams) a League: one battle after another until a loss, and
-    with ``hard`` each starts as the one before ended. A lane whose battle ended starts the next one in the same step."""
+    An episode is one battle against a new random team, or with ``leagues`` (of each the trainers' teams) one of these Leagues: one battle after
+    another until a loss, and with ``hard`` each starts as the one before ended. ``trainer`` counts through all Leagues. A lane whose battle ended starts the next one in the same step."""
 
-    def __init__(self, engine, encoder, opponent: str, seeds: np.ndarray, trainers: list | None = None, hard: bool = False, designs=None):
+    def __init__(self, engine, encoder, opponent: str, seeds: np.ndarray, leagues: list | None = None, hard: bool = False, designs=None):
         """The agent plays the teams that the engine holds, or those of ``designs`` (a ``TeamDesigns``)."""
         self.engine, self.policy, self.hard, self.designs, lanes, device = engine, OPPONENTS[opponent], hard, designs, engine.lanes, engine.device
         self.ticks, self.trainer = (wp.zeros(lanes, dtype=int, device=device) for _ in range(2))
@@ -653,9 +653,11 @@ class Match:
         self.sheets, self.spare = blank(engine), blank(engine)
         if designs is None:
             wp.launch(_copy_team, dim=lanes, inputs=[engine._batch, 0, self.sheets, 0], device=device)
-        self.last = len(trainers) - 1 if trainers else -1
-        self.trainers = blank(engine, trainers) if trainers else self.spare
-        self.teams = None if trainers else RandomTeams(engine, np.zeros((lanes, 4)))
+        sizes = [len(league) for league in leagues or ()]
+        self.first_of = wp.array(np.cumsum([0, *sizes])[:len(sizes)], dtype=int, device=device)
+        self.last_of = wp.array([int(k == size - 1) for size in sizes for k in range(size)], dtype=int, device=device)
+        self.trainers = blank(engine, [team for league in leagues for team in league]) if leagues else self.spare
+        self.teams = None if leagues else RandomTeams(engine, np.zeros((lanes, 4)))
         self.agent, self.opponent, self.rules = Observer(engine, encoder, 0), Observer(engine, encoder, 1), rules_of(engine.tables, encoder, device)
         self.before = lambda: None  # called when the teams of new battles are in place and ``fresh`` marks them
         self.reset(seeds)
@@ -682,7 +684,8 @@ class Match:
         if self.designs:
             self.designs.fill(self.sheets, 0, self.done)
         wp.launch(_deal, dim=engine.lanes, device=engine.device,
-                  inputs=[self.agent._views, engine._batch, self.sheets, self.trainers, self.last, self.trainer, self.fresh, self.done])
+                  inputs=[self.agent._views, engine._batch, self.sheets, self.trainers, self.first_of, self.trainer, self.fresh, self.done,
+                  self.seeds, self.ticks])
         if self.teams:
             self.teams.fill(1, self.fresh)
         if engine.preview:
@@ -708,6 +711,6 @@ class Match:
     def restart(self):
         """Start the next battle where one ended. ``done`` tells where the episode ended with it."""
         wp.launch(_next_battle, dim=self.engine.lanes, device=self.engine.device,
-                  inputs=[self.agent._views, self.engine._batch, self.spare, self.last, self.hard, self.terminated, self.truncated, self.trainer,
+                  inputs=[self.agent._views, self.engine._batch, self.spare, self.last_of, self.hard, self.terminated, self.truncated, self.trainer,
                           self.fresh, self.done])
         self._begin()

@@ -148,7 +148,9 @@ for (const ability of dex.abilities.all().filter(entry => offered(entry) || thei
                           hooks: hooks(ability) };
 }
 const items = {};
-for (const item of dex.items.all().filter(real)) {
+// Random Leagues play by the rules of Gen 9: older trainers keep a Mega Stone and Z-Crystals
+const kept = new Set(gen === 9 ? ['gardevoirite', 'flyiniumz', 'ghostiumz', 'rockiumz', 'steeliumz', 'wateriumz'] : []);
+for (const item of dex.items.all().filter(entry => real(entry) || kept.has(entry.id))) {
 	items[item.id] = { name: item.name, isBerry: item.isBerry, isChoice: !!item.isChoice, ignoreKlutz: !!item.ignoreKlutz, plate: item.onPlate || '',
                    naturalGift: item.naturalGift,
 		fling: item.fling && { ...item.fling, effect: item.fling.effect ? String(item.fling.effect)

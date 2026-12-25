@@ -14,6 +14,7 @@ from gymnasium.vector.utils import batch_space  # noqa: E402
 from test_warp_engine import SHOWDOWN, choice_of, needs_showdown, packed, play_in_showdown, told  # noqa: E402
 
 from pokemon_codesign_env.configs import TeamSearchConfig  # noqa: E402
+from pokemon_codesign_env.envs.pokemon_league_env import get_pokemon_league  # noqa: E402
 from pokemon_codesign_env.gym_utils import make_vec  # noqa: E402
 from pokemon_codesign_env.team_designer import TeamDesigner  # noqa: E402
 from pokemon_codesign_env.warp_engine.designs import TeamDesigns, bundled_format, design_space  # noqa: E402
@@ -115,13 +116,14 @@ def play(env, steps: int, seed: int = 0):
 
 @pytest.mark.parametrize("kind", [dict(opponent="random"), dict(opponent="max_base_power"), dict(opponent="simple_heuristics"),
                                   dict(opponent="simple_heuristics", format_config=FORMAT), *(
-                                      dict(opponent="league", generation=gen, difficulty=hard) for gen in SUPPORTED for hard in (0, 1))])
+                                      dict(opponent="league", generation=gen, difficulty=hard) for gen in SUPPORTED for hard in (0, 1)),
+                                  dict(opponent="league", random_league=True, difficulty=0), dict(opponent="league", random_league=True, difficulty=1)])
 def test_environment_steps(kind):
     lanes = 32
     env = WarpVecEnv(lanes, render_mode="html", **kind)
     assert env.observation_space == batch_space(env.single_observation_space, lanes)
-    seen, ended = collections.Counter(), 0
-    for k, (observation, reward, terminated, truncated, infos) in enumerate(play(env, 400 if "generation" in kind else 150)):
+    seen, drawn, ended = collections.Counter(), set(), 0
+    for k, (observation, reward, terminated, truncated, infos) in enumerate(play(env, 400 if "difficulty" in kind else 150)):
         assert env.observation_space.contains(observation) and observation["action_mask"].any(1).all()
         for name in infos:
             assert name.startswith("_") or infos[f"_{name}"].dtype == bool
@@ -135,14 +137,18 @@ def test_environment_steps(kind):
         for lane in np.flatnonzero(done):
             final = {name: value[lane] for name, value in infos["final_obs"].items()}
             assert env.single_observation_space.contains(final)
-            if env.league and terminated[lane]:
+            if env.leagues and terminated[lane]:
                 complete = infos["league_complete"][lane]
-                assert complete == (infos["battle_won"][lane] and final["league"][0] == len(env.names) - 1)
+                assert complete == (infos["battle_won"][lane] and final["league"][1] == 1)
                 assert infos["trainers_defeated"][lane] == final["league"][0] + complete
-        if env.league and "_defeated_trainer" in infos:
+        if env.leagues and "_defeated_trainer" in infos:
             for lane in np.flatnonzero(infos["_defeated_trainer"]):
                 assert infos["battle_won"][lane] and not done[lane] and infos["trainer_index"][lane] == observation["league"][lane, 0] > 0
-                assert infos["defeated_trainer"][lane] == env.names[observation["league"][lane, 0] - 1]
+                assert infos["defeated_trainer"][lane] == get_pokemon_league(infos["generation"][lane]).trainers[observation["league"][lane, 0] - 1].name
+        if env.leagues:
+            assert ((infos["generation"] == observation["league_generation"]) | done).all() and (infos["random_league"] == env.random_league).all()
+            assert all(len(get_pokemon_league(g).trainers) == a + b for g, (a, b, _) in zip(observation["league_generation"], observation["league"]))
+            drawn.update(observation["league_generation"].tolist())
     assert ended > lanes and not env.engine.battles.problem.numpy().any()
     pages = env.render()
     assert sum(page is not None for page in pages) > lanes // 2 and env.render(3) == pages[3]
@@ -150,7 +156,8 @@ def test_environment_steps(kind):
     common = {"embodiment_rejected", "final_obs", "final_info", "episode"}
     league = {"generation", "random_league", "difficulty", "trainer_index", "trainer", "trainers_defeated", "battle_won", "league_complete",
               "defeated_trainer"}
-    assert set(seen) == (common | league if env.league else common)
+    assert set(seen) == (common | league if env.leagues else common)
+    assert len(drawn) == (9 if kind.get("random_league") else len(env.leagues))
 
 
 def test_seeds_and_designs():
@@ -225,7 +232,7 @@ def test_tensors_are_kept_and_moved_safely():
 
 
 def test_what_the_engine_does_not_play():
-    for kind in (dict(opponent="league", generation=3), dict(opponent="league", random_league=True)):
+    for kind in (dict(opponent="league", generation=3), dict(opponent="league", generation=1)):
         with pytest.raises(NotImplementedError, match="backend='showdown'"):
             WarpVecEnv(2, **kind)
     with pytest.raises(ValueError, match="at most 6"):

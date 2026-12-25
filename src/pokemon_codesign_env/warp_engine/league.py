@@ -78,13 +78,14 @@ def _copy_team(source: Batch, t: int, b: Batch, s: int):
 
 
 @wp.kernel
-def _next_battle(v: Views, b: Batch, spare: Batch, last: int, hard: bool, terminated: wp.array(dtype=bool), truncated: wp.array(dtype=bool),
+def _next_battle(v: Views, b: Batch, spare: Batch, last_of: wp.array(dtype=int), hard: bool, terminated: wp.array(dtype=bool),
+        truncated: wp.array(dtype=bool),
                  trainer: wp.array(dtype=int), fresh: wp.array(dtype=bool), done: wp.array(dtype=bool)):
     """After a step: a won battle leads to the next trainer, any other end to a new episode"""
     i = wp.tid()
     fresh[i] = terminated[i] or truncated[i]
     done[i] = fresh[i]
-    if last >= 0 and terminated[i] and b[0].winner[i] == v[0].me and trainer[i] < last:
+    if last_of.shape[0] > 0 and terminated[i] and b[0].winner[i] == v[0].me and last_of[trainer[i]] == 0:
         done[i] = False
         trainer[i] = trainer[i] + 1
         if hard:
@@ -92,14 +93,17 @@ def _next_battle(v: Views, b: Batch, spare: Batch, last: int, hard: bool, termin
 
 
 @wp.kernel
-def _deal(v: Views, b: Batch, sheets: Batch, trainers: Batch, last: int, trainer: wp.array(dtype=int), fresh: wp.array(dtype=bool),
-          done: wp.array(dtype=bool)):
-    """Hand out the teams of the battles that begin, but the player's own only at the start of an episode"""
+def _deal(v: Views, b: Batch, sheets: Batch, trainers: Batch, first_of: wp.array(dtype=int), trainer: wp.array(dtype=int),
+          fresh: wp.array(dtype=bool), done: wp.array(dtype=bool), seeds: wp.array(dtype=int), ticks: wp.array(dtype=int)):
+    """Hand out the teams of the battles that begin, but the player's own only at the start of an episode, which draws its League from those there are"""
     i = wp.tid()
     if done[i]:
         trainer[i] = 0
+        if first_of.shape[0] > 1:
+            trainer[i] = first_of[wp.randi(wp.rand_init(seeds[i], ticks[i]), 0, first_of.shape[0])]
+            ticks[i] = ticks[i] + 1
         copy_team(sheets, i, 0, b, i, v[0].me)
-    if fresh[i] and last >= 0:
+    if fresh[i] and first_of.shape[0] > 0:
         copy_team(trainers, trainer[i], 0, b, i, 1 - v[0].me)
 
 

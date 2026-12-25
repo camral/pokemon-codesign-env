@@ -428,6 +428,7 @@ POOLS = {
     "carried over": {},
     "carried formes": dict(species="shayminsky arceus arceusrock giratinaorigin castform", ability="multitype serenegrace forecast forewarn"),
     "random battles": {},
+    "older trainers": {},  # by the rules of Gen 9, as in random Leagues
     "mega": dict(stones=True, own=True, ability="illusion truant intimidate trace moldbreaker imposter quickdraw stall shadowtag airlock cloudnine",
                  item="leftovers whiteherb quickclaw redcard ejectbutton choicescarf laggingtail lifeorb",
                  move="dragonascent pursuit uturn batonpass tackle quickattack suckerpunch swordsdance transform skillswap trick knockoff earthquake surf fakeout "
@@ -720,7 +721,7 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
     alternate = [name for name in tables.species if name.startswith(("castform", "cherrim")) and name not in ("castform", "cherrim")]
     every = dict(species=[name for name in tables.species if name not in alternate], move=[name for name in tables.move_names if name != "struggle"],
                  ability=[name for name in tables.abilities if name != "noability"],
-                 item=list(tables.items))
+                 item=[name for name in tables.items if tables.gen != 9 or not name.endswith("iumz")])
     if "newer" in chosen:
         chosen = NEWER
     pools = {kind: chosen[kind].split() if chosen.get(kind) else names for kind, names in every.items()}
@@ -736,7 +737,7 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
     if chosen.get("giants"):
         pools["species"] = [name for name in every["species"] if tables.species[name].get("gMax")] * 9 + pools["species"] if tables.gen == 8 else []
     if chosen.get("crystals"):
-        crystals = {name: item for name, item in tables.items.items() if "zMove" in item}
+        crystals = {name: item for name, item in tables.items.items() if "zMove" in item and tables.gen == 7}
         own = {user: (name, item["zMoveFrom"]) for name, item in crystals.items() for user in item["users"] if user in tables.species}
         pools["crystals"] = {item["zMoveType"]: name for name, item in crystals.items() if item["zMoveType"]}, own
         pools["species"] = [name for name in every["species"] if name in own] * 9 + pools["species"] if crystals else []
@@ -772,13 +773,16 @@ def test_battles_match_showdown(gen, pool):
     rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(gen), gen in SEEN
     encoder = encoder_of(gen) if seen else None
     pools = pools_of(tables, POOLS[pool])
-    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals")) or (gen == 4 and ("newer" in pool or pool.startswith("previewed"))):
+    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals")) or (gen == 4 and ("newer" in pool or pool.startswith("previewed"))) or (gen != 9 and pool == "older trainers"):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]
     if pool == "random battles":
         made = random_battle_teams([seed() for _ in range(2 * BATTLES)], gen)
         teams = list(map(list, zip(made[::2], made[1::2])))
+    if pool == "older trainers":
+        trainers = [read_sheet(LeagueTeam(league, trainer).pack(), tables) for league in map(get_pokemon_league, range(1, 10)) for trainer in league.trainers]
+        teams = [[pair[0], rng.choice(trainers)] for pair in teams]
     if pool.startswith("carried"):
         teams = [[carry_over(rng, pair[0], tables), pair[1]] for pair in teams]
     if "ties" in POOLS[pool]:
@@ -804,6 +808,9 @@ def test_battles_match_showdown(gen, pool):
     offered = {to_id_str(name) for name in taught if taught[name]}
     clear = [seen and all(mon["species"] in offered for team in pair for mon in team) and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), gen) for team in pair) for pair in teams]
     players = [[PokeEnv(side, encoder, gen) for side in range(2)] if fine else None for fine in clear]
+    for pair, both in zip(players, teams):  # who holds a Z-Crystal in Gen 9 could use it, but nobody does: the engine does not offer it
+        if pair and gen == 9 and any(mon["item"].endswith("iumz") for mon in both[1]):
+            pair[1].stuck = True
     observers = [Observer(engine, encoder, side) for side in range(2)] if seen else []
     rules, rewards = play.rules_of(tables, encoder, engine.device) if seen else None, Rewards()
     values = [wp.zeros(BATTLES, dtype=wp.float64, device=engine.device) for _ in range(2)]
@@ -898,18 +905,21 @@ def play_episodes(match, first, steps: int, rng) -> list[dict]:
 
 @needs_showdown
 @pytest.mark.parametrize("gen, opponent, hard", [(4, "random", None), (4, "max_base_power", None), (6, "max_base_power", None), *(
-    (gen, "simple_heuristics", hard) for gen in SUPPORTED for hard in (None, False, True))])
+    (gen, "simple_heuristics", hard) for gen in SUPPORTED for hard in (None, False, True)), (0, "simple_heuristics", False), (0, "simple_heuristics", True)])
 def test_episodes_replay_in_showdown(gen, opponent, hard):
-    """Whole episodes of the environment, with restarts and Leagues, are battles that Showdown plays to the same end"""
+    """Whole episodes of the environment, with restarts and Leagues, are battles that Showdown plays to the same end. Generation 0 stands for random Leagues."""
+    old, gen = range(1, 10) if gen == 0 else [gen], gen or 9
     lanes, tables, encoder, preview = 48, Tables(gen), encoder_of(gen), gen > 4 and hard is None
     rng = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0)))
     seeds = [",".join(map(str, seed)) for seed in rng.integers(0, 65536, (lanes, 4)).tolist()]
-    teams, trainers = random_battle_teams(seeds, gen), None
+    teams, leagues = random_battle_teams(seeds, gen), []
     if hard is not None:
         teams = [[mon | dict(level=100) for mon in team] for team in teams]  # strong enough to win some battles
-        trainers = [read_sheet(LeagueTeam(get_pokemon_league(gen), trainer).pack(), tables) for trainer in get_pokemon_league(gen).trainers]
+        leagues = [[read_sheet(LeagueTeam(league, trainer).pack(), tables) for trainer in league.trainers] for league in map(get_pokemon_league, old)]
     engine, lane_seeds = Engine([[team, team] for team in teams], rng.integers(0, 65536, (lanes, 4)), gen, preview=preview), rng.integers(0, 2 ** 31, lanes)
-    match = play.Match(engine, encoder, opponent, lane_seeds, trainers, bool(hard))
+    match = play.Match(engine, encoder, opponent, lane_seeds, leagues, bool(hard))
+    trainers, last = sum(leagues, []), [k == len(x) - 1 for x in leagues for k in range(len(x))]
+    first = [k == 0 for x in leagues for k in range(len(x))]
     streams = np.array([np.random.SeedSequence(int(seed)).generate_state(13) for seed in lane_seeds]) & 0xFFFF
     battles = play_episodes(match, (streams[:, 5:9], streams[:, 1:5]), 400, rng)
     assert len(battles) >= lanes
@@ -925,7 +935,7 @@ def test_episodes_replay_in_showdown(gen, opponent, hard):
                 mon |= dict(hp=int(carried["start_hp"][slot]), status=statuses[carried["start_status"][slot]], item=item,
                             pp=carried["start_pp"][slot][:len(mon["moves"])].tolist())
             sheet.append(mon)
-        assert ("hp" in sheet[0]) == bool(hard and battle["trainer"])
+        assert ("hp" in sheet[0]) == bool(hard and not first[battle["trainer"]])
         records.append(dict(id=k, format=f"gen{gen}{'customgame' if preview else 'pokemonleague'}", orders=battle["orders"], seed=",".join(map(str, battle["seed"])), choices=battle["choices"],
                             teams=[packed(sheet, tables), packed(foe, tables)]))
     results = play_in_showdown(records)
@@ -942,6 +952,6 @@ def test_episodes_replay_in_showdown(gen, opponent, hard):
             assert battle["reward"] == pytest.approx(value, abs=1e-9)
         left = [any(mon["hp"] for mon in side["mons"]) for side in sides]
         assert battle["terminated"] == (left[0] != left[1])
-        assert battle["done"] == (not trainers or not battle["terminated"] or battle["winner"] != 0 or battle["trainer"] == len(trainers) - 1)
+        assert battle["done"] == (not trainers or not battle["terminated"] or battle["winner"] != 0 or last[battle["trainer"]])
     reached = [battle["trainer"] for battle in battles]
     print(f"{opponent}, hard={hard}: {len(battles)} battles, {sum(x['done'] for x in battles)} episodes, trainers {np.bincount(reached)}")

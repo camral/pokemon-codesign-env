@@ -16,7 +16,8 @@ import warp as wp
 
 from .messages import BY_CATEGORY, BY_TYPE, BY_Z, FULL_POWER, HINT, LOG, MISSED, NO_TARGET, STILL, T  # noqa: F401
 from .rng import Seed, below, draw, next_seed
-from .tables import (BOOSTS, COLUMN, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, FIELD_CONDITIONS, ITEM_BASE, ITEM_COLUMNS, MOVE_EFFECT, Z_POWER, Z_USERS,  # noqa: F401
+from .tables import (BOOSTS, COLUMN, CONDITION_BASE, CONDITION_IDS, CONDITIONS, CONFUSED, DRAIN, FIELD_CONDITIONS, ITEM_BASE, ITEM_COLUMNS,
+    MOVE_EFFECT, Z_POWER, Z_USERS,  # noqa: F401
                      RECOIL, SIDE_CONDITIONS, SLOT_CONDITIONS, STATUS, VOLATILES, A, I, M, S, V)
 
 TEAM, MOVES, QUEUE = 6, 4, 16
@@ -25,7 +26,8 @@ BRN, PSN, TOX, PAR, SLP, FRZ = (STATUS[name] for name in ("brn", "psn", "tox", "
 ATK, DEF, SPA, SPD, SPE, ACCURACY, EVASION = (BOOSTS.index(name) for name in ("atk", "def", "spa", "spd", "spe", "accuracy", "evasion"))
 C = type("C", (), COLUMN)  # C.power is the column of a move's power
 IC = type("IC", (), {name: k for k, name in enumerate(ITEM_COLUMNS)})  # columns of the item table
-AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain", "notransform",
+AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "failroleplay", "failskillswap", "cantsuppress", "noentrain",
+    "notransform",
                                                        "suppresses_weather", "answers"))})
 FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
 FIELD_COUNT, SLOT_COUNT = len(FIELD_CONDITIONS), len(SLOT_CONDITIONS)
@@ -39,7 +41,8 @@ IS_Z, STRONG, IS_MAX = 1, 2, 4  # bits of ``powered``: ``isZ``, ``isZOrMaxPowere
 UNDEF, NOT_FAIL, NULL, FALSE, TRUE = -5, -4, -3, -2, -1
 
 RULES = dict(move=2, effect=2, immune=2, condition_immune=2, hook=2, spec=2, listed=2, kinds=1, duration=1, no_copy=1, ability_table=2, item_table=2,
-             species_table=2, base_species=1, z_moves=2, z_by_type=1, z_users=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1, announced=1)
+             species_table=2, base_species=1, z_moves=2, z_by_type=1, z_users=2, species_stats=2, residual=2, plate_forme=1, metronome_pool=1,
+             announced=1)
 NUMBERS = ("fire", "ghost", "ground", "flying", "steel", "poison", "rock", "grass", "normal", "fighting", "dark", "psychic", "water", "ice",
            "electric", "dragon", "bug", "fairy", "stellar", "no_type")
 TEAMS = dict(size=(2,), level=(2, TEAM), hp_spread=(2, TEAM), start_gender=(2, TEAM), happiness=(2, TEAM), hidden_type=(2, TEAM),
@@ -52,7 +55,8 @@ TEAMS = dict(size=(2,), level=(2, TEAM), hp_spread=(2, TEAM), start_gender=(2, T
 STATE = dict(
     # Pokemon. ``carried`` marks a status from the battle before.
     carried=(2, TEAM),
-    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), max_hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), sleep_time=(2, TEAM), fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
+    species=(2, TEAM), gender=(2, TEAM), hp=(2, TEAM), max_hp=(2, TEAM), status=(2, TEAM), status_time=(2, TEAM), sleep_time=(2, TEAM),
+    fainted=(2, TEAM), item=(2, TEAM), base_ability=(2,
             TEAM), knocked_off=(2, TEAM), moves=(2, TEAM, MOVES), pp=(2, TEAM, MOVES), order=(2, TEAM),
     # The active Pokemon
     ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), seen_types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,
@@ -83,7 +87,8 @@ STATE = dict(
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
     # Conditions
     on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)), data=(2, len(CONDITIONS)), extra=(2, len(CONDITIONS)), by=(2,
-            len(CONDITIONS)), weather=(), terrain=(), priority_now=(), boosted_now=(), external_now=(), last_item=(2,), used_item=(2,), kept_item=(2, TEAM), left=(2,), request=(2,),
+            len(CONDITIONS)), weather=(), terrain=(), priority_now=(), boosted_now=(), external_now=(), last_item=(2,), used_item=(2,),
+            kept_item=(2, TEAM), left=(2,), request=(2,),
     # The move in use: a copy of its row, its user and target. ``moving`` is 0 when there is none
     # ``absent`` is 1 + the slot of a user that has left (Future Sight). ``call`` is a move that a move or condition calls: row, user, caller, how
     # the calling move goes on
@@ -102,7 +107,8 @@ STATE = dict(
 
 _ARRAYS = {1: wp.array(dtype=int), 2: wp.array2d(dtype=int), 3: wp.array3d(dtype=int), 4: wp.array4d(dtype=int)}
 Battles = wp.struct(type("Battles", (), {"__module__": __name__, "__annotations__": {
-    **{name: _ARRAYS[dims] for name, dims in RULES.items()}, **dict.fromkeys(("gen", "preview", *NUMBERS), int), **{name: _ARRAYS[len(shape) + 1] for name,
+    **{name: _ARRAYS[dims] for name, dims in RULES.items()}, **dict.fromkeys(("gen", "preview", *NUMBERS), int),
+    **{name: _ARRAYS[len(shape) + 1] for name,
             shape in (TEAMS | STATE).items()}, "seed": wp.array(dtype=Seed)}}))
 Batch = wp.array(dtype=Battles)  # one element: Warp copies a struct into every function it is passed to, and this one holds more than 100 arrays
 Stages = wp.types.vector(length=7, dtype=int)
@@ -369,7 +375,8 @@ def gassed(b: Batch, i: int, s: int) -> bool:
     if shielded or b[0].ability[s, i] == A.neutralizinggas:
         return False
     foe = 1 - s
-    return (b[0].ability[foe, i] == A.neutralizinggas and b[0].in_play[foe, i] != 0 and not has(b, i, foe, V.gastroacid) and b[0].transformed[foe, i] == 0
+    return (b[0].ability[foe, i] == A.neutralizinggas and b[0].in_play[foe, i] != 0 and not has(b, i, foe, V.gastroacid)
+        and b[0].transformed[foe, i] == 0
             and b[0].ability_data[foe, i] == 0)  # which is 1 while it ends
 
 
@@ -411,7 +418,8 @@ def ignores_item(b: Batch, i: int, s: int) -> bool:
         return False
     if b[0].gen > 4 and b[0].in_play[s, i] == 0:
         return True
-    return has(b, i, s, V.embargo) or has(b, i, 0, V.magicroom) or (b[0].item_table[held(b, i, s), IC.ignores_klutz] == 0 and has_ability(b, i, s, A.klutz))
+    return has(b, i, s, V.embargo) or has(b, i, 0, V.magicroom) or (b[0].item_table[held(b, i, s), IC.ignores_klutz] == 0
+        and has_ability(b, i, s, A.klutz))
 
 
 @wp.func
@@ -448,7 +456,8 @@ def keeps_item(b: Batch, i: int, item: int, s: int, source: int) -> bool:
     owner = b[0].item_table[item, IC.owner]
     if owner < 0 and b[0].species_table[b[0].species[s, active(b, i, s), i], 7] != 0:
         return True
-    return keeper < 0 or (keeper > 0 and (keeper == base_number(b, i, s) or keeper == base_number(b, i, source))) or (owner > 0 and owner == base_number(b, i, s))
+    return keeper < 0 or (keeper > 0 and (keeper == base_number(b, i, s) or keeper == base_number(b, i, source))) or (owner > 0
+        and owner == base_number(b, i, s))
 
 
 @wp.func
@@ -501,7 +510,8 @@ def sky_dropped(b: Batch, i: int, s: int) -> bool:
 
 @wp.func
 def semi_invulnerable(b: Batch, i: int, s: int) -> bool:
-    return sky_dropped(b, i, s) or has(b, i, s, V.fly) or has(b, i, s, V.bounce) or has(b, i, s, V.dig) or has(b, i, s, V.dive) or has(b, i, s, V.shadowforce) or has(
+    return sky_dropped(b, i, s) or has(b, i, s, V.fly) or has(b, i, s, V.bounce) or has(b, i, s, V.dig) or has(b, i, s, V.dive) or has(b, i, s,
+        V.shadowforce) or has(
         b, i, s, V.phantomforce)
 
 

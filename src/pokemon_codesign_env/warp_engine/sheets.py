@@ -21,6 +21,8 @@ def read_sheet(packed: str, tables: Tables) -> list[dict]:
                          moves=["hiddenpower" if move.startswith("hiddenpower") else move for move in moves], gender=gender, shiny=shiny == "S",
                          evs=dict(zip(ORDER, evs if any(evs) else [252] * 6)), ivs=dict(zip(ORDER, ivs)), level=int(level or 100),
                          happiness=int(rest[0] or 255), gigantamax=rest[3] == "G" or form.endswith("gmax"), teraType=rest[5]))
+        if not ability and tables.gen > 2 and team[-1]["species"] in tables.species:  # as Showdown reads a team, a League's of Gen 1 or 2 for one
+            team[-1]["ability"] = tables.species[team[-1]["species"]]["abilities"][0]
         unknown = [move for move in team[-1]["moves"] if move not in MOVE_IDS]
         unknown += [team[-1][key] for key, known in (("species", tables.species), ("item", ITEM_IDS), ("ability", ABILITY_IDS))
                     if team[-1][key] and team[-1][key] not in known]

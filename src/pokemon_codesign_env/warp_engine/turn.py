@@ -170,7 +170,8 @@ def lay_hazards(b: Batch, i: int, s: int):
         hazard = int(0)
         oldest = int(1 << 30)
         for k in range(5):
-            c = wp.where(k == 0, V.spikes, wp.where(k == 1, V.stealthrock, wp.where(k == 2, V.toxicspikes, wp.where(k == 3, V.stickyweb, V.gmaxsteelsurge))))
+            c = wp.where(k == 0, V.spikes, wp.where(k == 1, V.stealthrock, wp.where(k == 2, V.toxicspikes,
+                wp.where(k == 3, V.stickyweb, V.gmaxsteelsurge))))
             since = b[0].on[s, c - CB, i]
             if since > done and since < oldest:
                 oldest = since
@@ -240,8 +241,10 @@ def run_switch_modern(b: Batch, i: int, side: int):
                 elif status(b, i, s) == SLP and b[0].gen == 5:
                     b[0].status_time[s, active(b, i, s), i] = b[0].sleep_time[s, active(b, i, s), i]
                 # A Pokemon dragged in after the battle has ended still does the first thing on its list
-                last = status(b, i, s) == TOX or (status(b, i, s) == SLP and b[0].gen == 5) or has(b, i, s, V.healingwish) or has(b, i, s, V.lunardance)
-                last = last or has(b, i, s, V.spikes) or has(b, i, s, V.toxicspikes) or has(b, i, s, V.stealthrock) or has(b, i, s, V.stickyweb) or has(b, i, s, V.gmaxsteelsurge)
+                last = status(b, i, s) == TOX or (status(b, i, s) == SLP and b[0].gen == 5) or has(b, i, s, V.healingwish) or has(b, i, s,
+                    V.lunardance)
+                last = last or has(b, i, s, V.spikes) or has(b, i, s, V.toxicspikes) or has(b, i, s, V.stealthrock) or has(b, i, s,
+                    V.stickyweb) or has(b, i, s, V.gmaxsteelsurge)
                 heal_wishes(b, i, s)
                 lay_hazards(b, i, s)
                 if b[0].ended[i] != 0 and last:
@@ -849,7 +852,8 @@ def residual(b: Batch, i: int):
         if since < 0 and not is_terrain(effect):
             if b[0].on[s, c, i] != -since or fainted(b, i, s):
                 continue
-            safe = wp.where(effect == V.gmaxcannonade, b[0].water, wp.where(effect == V.gmaxvinelash, b[0].grass, wp.where(effect == V.gmaxvolcalith, b[0].rock, b[0].fire)))
+            safe = wp.where(effect == V.gmaxcannonade, b[0].water, wp.where(effect == V.gmaxvinelash, b[0].grass,
+                wp.where(effect == V.gmaxvolcalith, b[0].rock, b[0].fire)))
             if not has_type(b, i, s, safe):
                 damage(b, i, s, base_max_hp(b, i, s) // 6, -1, effect, False)
         elif since < 0:
@@ -870,7 +874,8 @@ def residual(b: Batch, i: int):
                 if b[0].turns[s, c, i] != 0:
                     b[0].turns[s, c, i] = b[0].turns[s, c, i] - 1
                     if b[0].turns[s, c, i] == 0:
-                        timed = effect == V.futuremove and b[0].gen == 5 and b[0].extra[s, c, i] == M.futuresight  # this one move ends by its duration, not by a handler
+                        timed = effect == V.futuremove and b[0].gen == 5 and b[0].extra[s, c,
+                            i] == M.futuresight  # this one move ends by its duration, not by a handler
                         expire(b, i, s, effect)
                         if (effect == V.futuremove or effect == V.wish) and b[0].gen > 4 and not timed:
                             faint_messages(b, i, False, True)
@@ -1059,7 +1064,8 @@ def end_turn(b: Batch, i: int):
         disable_moves(b, i, s)
         for k in range(MOVES):
             row = b[0].slot_move[s, k, i]
-            if (row == M.belch and b[0].ate_berry[s, active(b, i, s), i] == 0) or (row == M.stuffcheeks and b[0].item_table[held(b, i, s), IC.berry] == 0):
+            if (row == M.belch and b[0].ate_berry[s, active(b, i, s), i] == 0) or (row == M.stuffcheeks
+                    and b[0].item_table[held(b, i, s), IC.berry] == 0):
                 if b[0].slot_disabled[s, k, i] != 3:
                     b[0].slot_disabled[s, k, i] = 1
             if row >= 0 and row == b[0].last_move[s, i]:
@@ -1067,7 +1073,8 @@ def end_turn(b: Batch, i: int):
                     b[0].slot_disabled[s, k, i] = 1
             if has(b, i, s, V.dynamax):
                 b[0].slot_disabled[s, k, i] = int(b[0].slot_disabled[s, k, i] == 1 or max_disabled(b, i, s, k))
-        if b[0].gen > 6 and not fainted(b, i, s) and b[0].disguise[s, active(b, i, s), i] == 0 and tera_of(b, i, s) == 0:  # from Gen 7 both players see the types of every Pokemon
+        if b[0].gen > 6 and not fainted(b, i, s) and b[0].disguise[s, active(b, i, s), i] == 0 and tera_of(b, i,
+                s) == 0:  # from Gen 7 both players see the types of every Pokemon
             one = type_of(b, i, s, 0)
             two = type_of(b, i, s, 1)
             if one != b[0].seen_types[s, 0, i] or two != b[0].seen_types[s, 1, i]:
@@ -1452,7 +1459,8 @@ def way_on_offer(b: Batch, i: int, s: int) -> int:
     if b[0].can_mega[s, active(b, i, s), i] != 0:
         return MEGA_WAY
     if b[0].gen == 7:
-        return wp.where(z_ready(b, i, s) != 0, Z_WAY, 0)
+        able = usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3)
+        return wp.where(able and z_ready(b, i, s) != 0, Z_WAY, 0)
     if b[0].gen == 8 and b[0].dynamax_used[s, i] == 0:
         looks = seen_species(b, i, s, b[0].forme[s, i])
         barred = b[0].species_table[b[0].forme[s, i], 12] + b[0].species_table[b[0].forme[s, i], 13] + b[0].species_table[looks, 13]
@@ -1463,6 +1471,9 @@ def way_on_offer(b: Batch, i: int, s: int) -> int:
                 return DYNAMAX_WAY
         return 0
     if b[0].gen == 9 and b[0].tera_used[s, i] == 0:
+        slot = active(b, i, s)  # an older trainer's Mega Stone or Z-Crystal rules it out for good; nobody uses the Z-Move, so it is not offered
+        if b[0].item_table[b[0].start_item[s, slot, i], IC.crystal] != 0 or mega_forme(b, i, s, slot) != 0:
+            return 0
         number = b[0].species_table[b[0].forme[s, i], 0]
         if b[0].transformed[s, i] == 0 or (number != 1017 and number != 1024):
             return TERA_WAY

@@ -486,7 +486,8 @@ def change_move_type(b: Batch, i: int, ability: int):
         return
     if row == M.struggle or ((mv(b, i, C.powered) & IS_Z) != 0 and mv(b, i, C.category) != 2):
         return
-    kept = (mv(b, i, C.powered) & IS_MAX) == 0 and (row == M.hiddenpower or row == M.judgment or row == M.multiattack or row == M.naturalgift or row == M.revelationdance
+    kept = (mv(b, i, C.powered) & IS_MAX) == 0 and (row == M.hiddenpower or row == M.judgment or row == M.multiattack or row == M.naturalgift
+        or row == M.revelationdance
             or row == M.technoblast or row == M.terrainpulse or row == M.weatherball or (row == M.terablast and tera_of(b, i, b[0].user[i]) != 0))
     if ability != A.normalize:
         if not kept and mv(b, i, C.type) == b[0].normal:
@@ -839,7 +840,8 @@ def after_self(b: Batch, i: int, u: int, total: int):
         change_forme(b, i, u, wp.where(b[0].forme[u, i] == S.meloettapirouette, S.meloetta, S.meloettapirouette), T.forme_msg, 0)
     before = hp(b, i, u)
     stolen = False
-    if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and not has(b, i, u, V.gem) and b[0].switch_flag[u, i] != 1 and mv(b, i, C.row) != M.fling and mv(b, i, C.category) != 2 \
+    if has_ability(b, i, u, A.magician) and held(b, i, u) == 0 and not has(b, i, u, V.gem) and b[0].switch_flag[u, i] != 1 and mv(b, i,
+            C.row) != M.fling and mv(b, i, C.category) != 2 \
             and mv(b, i, C.target) != 1:
         t = 1 - u
         item = take_item(b, i, t, u)
@@ -850,7 +852,8 @@ def after_self(b: Batch, i: int, u: int, total: int):
             else:
                 b[0].item[t, active(b, i, t), i] = item
     if b[0].gen > 4:
-        orb = not stolen and has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and (b[0].gen < 7 or b[0].force_switch[u, i] == 0)
+        orb = not stolen and has_item(b, i, u, I.lifeorb) and mv(b, i, C.target) != 1 and mv(b, i, C.category) != 2 and (b[0].gen < 7
+            or b[0].force_switch[u, i] == 0)
         if orb and not (b[0].gen < 7 and mv(b, i, C.ohko) != 0):
             damage(b, i, u, base_max_hp(b, i, u) // 10, u, I.lifeorb, False)
     if has(b, i, u, V.lifeorb):
@@ -947,7 +950,8 @@ def type_step(b: Batch, i: int, t: int) -> bool:
     """``hitStepTypeImmunity``"""
     if not move_immune(b, i, t, mv(b, i, C.type), mv(b, i, C.ignores_immunity)):
         return True
-    floats = mv(b, i, C.type) == b[0].ground and (not has_type(b, i, t, b[0].flying) or has_item(b, i, t, I.ringtarget)) and has_ability(b, i, t, A.levitate)
+    floats = mv(b, i, C.type) == b[0].ground and (not has_type(b, i, t, b[0].flying) or has_item(b, i, t, I.ringtarget)) and has_ability(b, i, t,
+        A.levitate)
     say(b, i, T.immune, t, cause=wp.where(floats and not suppressed(b, i, t, A.levitate), A.levitate, 0))
     return False
 
@@ -1265,7 +1269,8 @@ def use_one(b: Batch, i: int, chosen: int, u: int, cause: int) -> int:
         no_target(b, i, u)
         return FALSE
     # Mirror Move names the foe as the target, even of a move for the whole field
-    write_move(b, i, wp.where(is_z, T.z_move, T.move), u, row, ref(b, i, wp.where(caller == M.mirrormove and target == 2 and b[0].gen > 4, foe, t)), caller_effect(caller))
+    write_move(b, i, wp.where(is_z, T.z_move, T.move), u, row, ref(b, i, wp.where(caller == M.mirrormove and target == 2 and b[0].gen > 4, foe, t)),
+        caller_effect(caller))
     if way == Z_WAY:
         if mv(b, i, C.category) != 2:
             note(b, i, BY_Z)
@@ -1445,7 +1450,8 @@ def run_move_once(b: Batch, i: int, u: int, chosen: int, caller: int, external: 
         t = u
     locked = locked_move(b, i, u) != -1
     # Metronome, aimed at its user, called Petal Dance: with Stalwart it goes on at that target
-    at_self = not external and locked and b[0].last_at_self[u, i] != 0 and row != M.rollout and row != M.iceball and not has(b, i, u, V.twoturnmove) and (
+    at_self = not external and locked and b[0].last_at_self[u, i] != 0 and row != M.rollout and row != M.iceball and not has(b, i, u,
+        V.twoturnmove) and (
         has_ability(b, i, u, A.stalwart) or has_ability(b, i, u, A.propellertail))
     if way == DYNAMAX_WAY and b[0].move[base, C.target] == 1 and (has_ability(b, i, u, A.stalwart) or has_ability(b, i, u, A.propellertail)):
         at_self = True  # as a Max Move, too, Bide goes on at its user

@@ -621,7 +621,8 @@ def attack_factor(b: Batch, i: int, event: int, effect: int, s: int, target: int
         return wp.where(3 * hp(b, i, s) <= max_hp(b, i, s), 6144, 0)
     if effect == V.flashfire:
         return wp.where(kind == b[0].fire and has_ability(b, i, s, A.flashfire), 6144, 0)
-    if (effect == A.dragonsmaw and kind == b[0].dragon) or (effect == A.rockypayload and kind == b[0].rock) or (effect == A.steelworker and kind == b[0].steel):
+    if (effect == A.dragonsmaw and kind == b[0].dragon) or (effect == A.rockypayload and kind == b[0].rock) or (effect == A.steelworker
+            and kind == b[0].steel):
         return 6144
     if effect == A.transistor:
         return wp.where(kind == b[0].electric, wp.where(b[0].gen == 8, 6144, 5325), 0)
@@ -874,7 +875,8 @@ def type_shields(b: Batch, i: int, s: int, condition: int) -> bool:
     c = condition - CB
     if condition == V.tox:
         c = V.psn - CB
-    return b[0].condition_immune[c, type_of(b, i, s, 0)] + b[0].condition_immune[c, type_of(b, i, s, 1)] + b[0].condition_immune[c, type_of(b, i, s, 2)] > 0
+    return b[0].condition_immune[c, type_of(b, i, s, 0)] + b[0].condition_immune[c, type_of(b, i, s, 1)] + b[0].condition_immune[c,
+        type_of(b, i, s, 2)] > 0
 
 
 @wp.func(inline=False)
@@ -897,7 +899,8 @@ def condition_immune(b: Batch, i: int, s: int, condition: int) -> bool:
             continue
         if immune == V.sandstorm and (effect == A.sandveil or effect == A.sandforce or effect == A.sandrush or effect == V.dig or effect == V.dive):
             return True
-        if (effect == A.overcoat or effect == I.safetygoggles) and (immune == V.sandstorm or immune == V.hail or (immune == V.powder and b[0].gen > 5)):
+        if (effect == A.overcoat or effect == I.safetygoggles) and (immune == V.sandstorm or immune == V.hail
+                or (immune == V.powder and b[0].gen > 5)):
             return True
         if immune == V.hail and (effect == A.snowcloak or effect == A.icebody or effect == V.dig or effect == V.dive):
             return True

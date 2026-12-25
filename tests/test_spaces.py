@@ -258,21 +258,15 @@ class TestTeamDesignSpace:
         extra["pokemon_0"]["unexpected"] = 1
         assert not gen9_space.contains(extra)
 
-    def test_uncompilable_species_are_excluded(self):
-        """Pokestar props are legal species with no legal moves, so no team can use them.
-
-        They are Generation 5 props, so a Generation 5 format is needed to see one at all.
-        """
+    def test_every_offered_species_can_be_used(self):
+        """The props of Pokestar Studios, which learn no move, were never obtainable: Generation 5 does not offer them"""
         format_config = FormatConfig.from_showdown("gen5customgame")
-        search_config = TeamSearchConfig(format=format_config, team_size=2, species=SelectionMode.OPTIMIZED)
-        space = TeamDesignSpace(search_config, seed=0)
-        uncompilable = [
-            species for species in space.spaces["pokemon_0"]["species"].values
-            if not space.species_is_compilable(species)
-        ]
-        assert uncompilable, "expected at least one species with an empty move pool"
+        space = TeamDesignSpace(TeamSearchConfig(format=format_config, team_size=2, species=SelectionMode.OPTIMIZED), seed=0)
+        values = space.spaces["pokemon_0"]["species"].values
+        assert all(space.species_is_compilable(species) for species in values)
+        assert not [species for species in values if species.startswith("Pokestar")]
         embodiment = space.sample()
-        embodiment["pokemon_0"]["species"] = uncompilable[0]
+        embodiment["pokemon_0"]["species"] = "Pokestar Giant"
         assert not space.contains(embodiment)
 
     def test_codec_order_is_numeric_not_alphabetical(self):
@@ -385,19 +379,14 @@ class TestCatalogLegality:
         assert "Pyroak" not in values         # CAP
         assert "Garchomp" in values
 
-    def test_species_from_an_earlier_game_are_still_offered(self):
-        """isNonstandard marks several unrelated things and only some disqualify a species.
-
-        Past means a real Pokemon that the current game dropped, which a Custom Game accepts and
-        poke-env represents, so Generation 9 must keep offering Caterpie. Excluding every
-        nonstandard species to be rid of MissingNo. would take 369 real Pokemon out of Theta.
-        """
+    def test_species_that_the_game_dropped_are_seen_but_not_offered(self):
+        """A trainer of an older League may bring Caterpie to a Generation 9 battle, so the observation keeps a number for it"""
         format_config = FormatConfig.from_showdown("gen9customgame")
         search_config = TeamSearchConfig(format=format_config, team_size=2, species=SelectionMode.OPTIMIZED)
         values = TeamDesignSpace(search_config, seed=0).spaces["pokemon_0"]["species"].values
-        assert "Caterpie" in values           # Past, absent from Scarlet/Violet
-        assert "Piplup" in values             # Past
-        assert "Great Tusk" in values         # standard
+        seen = get_parameter_values("gen9customgame", "seen_species", format_config.showdown_path)
+        assert "Great Tusk" in values and "Great Tusk" in seen
+        assert "Caterpie" not in values and "Caterpie" in seen
 
 
 class TestTeamDesignerRetries:
@@ -562,3 +551,14 @@ def test_items_belong_to_the_generation(generation, count, has, lacks):
     format_id = f"gen{generation}customgame"
     items = set(get_parameter_values(format_id, "item", FormatConfig.from_showdown(format_id).showdown_path)) - {None}
     assert len(items) == count and items >= set(has) and not items & set(lacks)
+
+
+@pytest.mark.parametrize("generation, species, moves", [(1, 151, 164), (2, 251, 250), (3, 389, 353), (4, 525, 466), (5, 689, 558), (6, 794, 617), (7, 926, 673),
+                                                        (8, 776, 643), (9, 888, 682)])
+def test_species_and_moves_belong_to_the_generation(generation, species, moves):
+    format_id = f"gen{generation}customgame"
+    path = FormatConfig.from_showdown(format_id).showdown_path
+    offered = {kind: set(get_parameter_values(format_id, kind, path)) for kind in ("species", "moves")}
+    assert (len(offered["species"]), len(offered["moves"])) == (species, moves)
+    assert all(offered[kind] <= set(get_parameter_values(format_id, f"seen_{kind}", path)) for kind in offered)
+    assert ("Abra" in offered["species"]) == (generation != 9) and ("Hidden Power" in offered["moves"]) == (generation in range(2, 8))

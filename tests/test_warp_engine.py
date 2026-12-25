@@ -726,7 +726,7 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
         chosen = NEWER
     pools = {kind: chosen[kind].split() if chosen.get(kind) else names for kind, names in every.items()}
     if tables.gen > 4:
-        learned = {to_id_str(move) for moves in designs_of(tables.gen)["catalog"]["moves"].values() for move in moves}
+        learned = {to_id_str(move) for move in designs_of(tables.gen)["catalog"]["seen"]["moves"]}  # a trainer of an older League may use them all
         pools = {kind: [name for name in names if name in every[kind] and (kind != "move" or name in learned)] for kind, names in pools.items()}
     if chosen.get("stones"):
         pools["stones"] = stones = {}
@@ -804,8 +804,7 @@ def test_battles_match_showdown(gen, pool):
         engine.reset()
         assert engine.previews() == [result["preview"]["told"][-len(lines):] for lines, result in zip(engine.previews(), results)]
     # poke-env mixes up Pokemon with the same name on a team and fails on some species that no design space offers
-    taught = designs_of(gen)["catalog"]["moves"]
-    offered = {to_id_str(name) for name in taught if taught[name]}
+    offered = {to_id_str(name) for name in designs_of(gen)["catalog"]["seen"]["species"] if not name.startswith("Pokestar")}
     clear = [seen and all(mon["species"] in offered for team in pair for mon in team) and all(species_are_trackable(tuple(tables.species[mon["species"]]["name"] for mon in team), gen) for team in pair) for pair in teams]
     players = [[PokeEnv(side, encoder, gen) for side in range(2)] if fine else None for fine in clear]
     for pair, both in zip(players, teams):  # who holds a Z-Crystal in Gen 9 could use it, but nobody does: the engine does not offer it

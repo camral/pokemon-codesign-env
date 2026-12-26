@@ -4,6 +4,7 @@ import dataclasses
 import collections
 import itertools
 import re
+import warnings
 
 import numpy as np
 import pytest
@@ -372,3 +373,23 @@ def test_bundled_answers_are_showdowns(gen, monkeypatch):
     monkeypatch.setattr(showdown.shutil, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="needs Node.js"):
         showdown.get_format_rules(f"gen{gen}ou", SHOWDOWN)
+
+
+def test_a_battle_past_a_limit_warns_once():
+    env = WarpVecEnv(4)
+    observation, _ = env.reset(seed=0)
+    act = lambda observation: observation["action_mask"].int().argmax(1)  # noqa: E731
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        observation, *_ = env.step(act(observation))
+    env.engine.battles.problem.assign(np.array([0, 6, 0, 0]))
+    env.match.opponent.view.problem.assign(np.array([0, 0, 0, 1]))
+    with pytest.warns(RuntimeWarning, match=r"2 battle.*messages between two choices, the moves known.*\[1, 3\]"):
+        observation, *_ = env.step(act(observation))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        env.step(act(observation))
+        env.reset(seed=1)
+    env.engine.battles.problem.assign(np.array([0, 1, 0, 0]))
+    with pytest.warns(RuntimeWarning, match="handlers of one event"):
+        env.step(act(env._observe()))

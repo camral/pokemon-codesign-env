@@ -2,6 +2,7 @@
 
 import functools
 import time
+import warnings
 
 import numpy as np
 import torch
@@ -22,6 +23,9 @@ from .tables import Tables
 
 # What each opponent's environment plays by default: ``PokEnv.default_battle_format``
 FORMATS = {"random": "gen4customgame", "max_base_power": "gen6customgame", "simple_heuristics": "gen9customgame"}
+# What ``problem`` says a battle had more of than the engine's arrays hold
+LIMITS = {1: "handlers of one event", 2: "secondary effects of a move", 3: "moves that call moves", 4: "actions waiting in a turn",
+          5: "effects at the end of a turn", 6: "messages between two choices"}
 SUPPORTED = (1, 2, 3, 4, 5, 6, 7, 8, 9)
 
 
@@ -99,7 +103,7 @@ class WarpVecEnv(VectorEnv):
         policy = "simple_heuristics" if opponent == "league" else opponent
         self.match = Match(self.engine, encoder, policy, self._entropy(), teams, bool(difficulty), self.designs)
         self.recorder = Recorder(self.match, format_config.format_name) if render_mode == "html" else None
-        self.embodiments, self.started = [None] * num_envs, False
+        self.embodiments, self.started, self.past_limit = [None] * num_envs, False, zeros(dtype=torch.bool)
         self.rejected = np.zeros(num_envs, dtype=bool)
 
     def _entropy(self) -> np.ndarray:
@@ -166,6 +170,7 @@ class WarpVecEnv(VectorEnv):
         if self.recorder:
             self.recorder.forget()
         self.started = True
+        self.past_limit.zero_()
         self.returns.zero_()
         self.lengths.zero_()
         self.began.fill_(time.perf_counter())
@@ -193,6 +198,7 @@ class WarpVecEnv(VectorEnv):
         match.play(wp.from_torch(actions.to(torch.int32).contiguous()))
         reward, terminated, truncated = (self._read_out(x) for x in (match.reward, match.terminated, match.truncated))
         over = terminated | truncated
+        self._warn_of_limits()
         self.returns += reward
         self.lengths += 1
         if self.recorder:
@@ -201,6 +207,7 @@ class WarpVecEnv(VectorEnv):
             return self._observe(), reward, terminated, truncated, self._league_info()
         won, last = self._read_out(self.engine.battles.winner) == 0, self._observe()
         match.restart()
+        self.past_limit[over] = False
         done = self._read_out(match.done)
         infos = self._ended_info(over, done, terminated, won, before)
         if done.any():
@@ -209,6 +216,20 @@ class WarpVecEnv(VectorEnv):
             if self.monitor:
                 infos |= self._episode(done)
         return self._observe(), reward, terminated & done, truncated, infos
+
+    def _warn_of_limits(self):
+        """Warn once per battle that needed more than the engine's arrays hold, which drops the rest"""
+        match = self.match
+        codes = torch.stack([self._read_out(x.problem) for x in (self.engine.battles, match.agent.view, match.opponent.view)])
+        past = (codes != 0).any(0)
+        new = past & ~self.past_limit
+        self.past_limit |= past
+        if new.any():
+            rules, *known = codes[:, new].cpu().numpy()
+            names = [LIMITS[code] for code in np.unique(rules) if code] + ["the moves known of a Pokemon"] * bool(np.any(known))
+            lanes = torch.nonzero(new).flatten().tolist()
+            warnings.warn(f"{len(lanes)} battle(s) went past a fixed limit of the Warp engine ({', '.join(names)}) and may differ from Showdown "
+                          f"until they end: environments {lanes[:10]}{'...' if len(lanes) > 10 else ''}", RuntimeWarning, stacklevel=4)
 
     @staticmethod
     def _read_out(array: wp.array) -> torch.Tensor:

@@ -37,7 +37,7 @@ A reset without a design uses `base_embodiment`.
 | Needs | The `warp` extra | Node.js and a built Showdown |
 | Formats | Custom Game and League formats, Gen 1–9 | Any format Showdown has |
 | Returns | Torch tensors on `device` | NumPy arrays |
-| A seed fixes | The whole battle | The teams, not the outcome |
+| A seed fixes | The teams and all luck in the battles, not your actions | The teams only |
 | Base designs of `make_vec` | One, shared by all envs | One per env |
 | Replays (`render_mode="html"`) | `render()` | `render()` of `make`; `info["replay_html"]` |
 
@@ -215,7 +215,9 @@ The team is fixed once a battle starts, so `PokEnv.SUPPORTS_TRANSITION_EMBODIMEN
 obs, info, rejected = env.reset(seed=42, embodiment=design)
 ```
 
-On the Warp backend the seed fixes the battles too, so the same seed and actions give the same episodes.
+On the Warp backend the seed also fixes the luck in the battles (accuracy, critical hits, damage rolls) and the opponent's random choices. It doesn't fix your actions: the same seed, design and actions give the same episodes, and other actions lead elsewhere.
+
+Both backends send random opponent teams through Showdown's validator rules and draw a refused team again. If a battle ever needs more than the Warp engine's fixed arrays hold, `step` gives a `RuntimeWarning` that names the environments.
 
 The seed starts a *stream*: battles within a run still face different opponents, and the whole sequence repeats with the same seed. On the Showdown backend it doesn't fix the outcome, though. Damage rolls, critical hits and speed ties come from the Showdown server, so a seed reproduces the match-up, not the result.
 

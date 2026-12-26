@@ -11,9 +11,10 @@ from importlib import import_module
 import numpy as np
 import warp as wp
 
+from ..showdown import _poke_env_can_represent
 from .rng import Seed, below, draw, next_seed
 from .state import MOVES, TEAM, Batch, old_hidden_power, old_hidden_type
-from .tables import ABILITY_IDS, CATEGORIES, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, STATS, Tables
+from .tables import ABILITY_IDS, CATEGORIES, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, STATS, M, Tables
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -52,6 +53,8 @@ MON = ("species", "base", "level", "first_set", "sets", "item", "cosmetic", "cos
        "spd", "spe", "gender", "one_hp", "wants_priority", "dry_skin")
 PHYSICAL, SPECIAL, STATUS_MOVE = (CATEGORIES[name] for name in ("Physical", "Special", "Status"))
 TYPES = ("Normal", *HIDDEN_TYPES)
+ATTEMPTS = 25  # ``max_attempts`` of ``ShowdownRandomTeam``
+GMAX = 14  # the column of ``species_table`` with a species' G-Max Move
 
 
 def _constants(name: str, values: dict):
@@ -869,14 +872,103 @@ def build(engine, seeds: np.ndarray, recovery: str = RECOVERY, setup: str = SETU
     return g
 
 
+# Showdown's validator
+
+
+@wp.struct
+class Known:
+    """What a team may hold. A species also has to be one that poke-env can show."""
+    species: wp.array(dtype=bool)
+    items: wp.array(dtype=bool)
+    abilities: wp.array(dtype=bool)
+    moves: wp.array(dtype=bool)
+    hidden_types: wp.array(dtype=bool)
+    types: int  # 0 without Tera types
+
+
+def known_by(tables, device) -> Known:
+    known = Known()
+
+    def flags(names, ids: dict, size: int, extra=()) -> wp.array:
+        out = np.zeros(size, dtype=bool)
+        out[[*(ids[name] for name in names), *extra]] = True
+        return wp.array(out, dtype=bool, device=device)
+    species = [name for name, mon in tables.species.items() if _poke_env_can_represent(mon["name"], tables.gen)]
+    known.species = flags(species, tables.species_id, max(tables.species_id.values()) + 1)
+    known.items = flags(tables.items, ITEM_IDS, max(ITEM_IDS.values()) + 1, [0])
+    known.abilities = flags(tables.abilities, ABILITY_IDS, max(ABILITY_IDS.values()) + 1, [0, ABILITY_IDS["noability"]])
+    known.moves = flags(tables.move_names, MOVE_IDS, len(MOVE_IDS))
+    known.hidden_types = flags([name for name in HIDDEN_TYPES if name in tables.type_id], tables.type_id, len(tables.type_id))
+    known.types = len(tables.type_id) if tables.gen == 9 else 0
+    return known
+
+
+@wp.func
+def has(known: wp.array(dtype=bool), k: int) -> bool:
+    if k < 0 or k >= known.shape[0]:
+        return False
+    return known[k]
+
+
+@wp.func(inline=False)
+def valid(b: Batch, known: Known, i: int, s: int) -> bool:
+    """``validateTeam`` of a Custom Game: the team has Pokemon, and all they are and hold exists. What can be obtained does not matter there."""
+    TEAM; MOVES; GMAX  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    hidden_power = int(M.hiddenpower)
+    size = b[0].size[s, i]
+    if size < 1 or size > TEAM:
+        return False
+    for slot in range(size):
+        if not (has(known.species, b[0].start_species[s, slot, i]) and has(known.items, b[0].start_item[s, slot, i])
+                and has(known.abilities, b[0].start_ability[s, slot, i])):
+            return False
+        if b[0].level[s, slot, i] < 1 or b[0].level[s, slot, i] > 9999:
+            return False
+        tera = b[0].tera_type[s, slot, i]
+        if known.types > 0 and (tera < 0 or tera >= known.types):
+            return False
+        if b[0].gigantamax[s, slot, i] != 0 and b[0].species_table[b[0].start_species[s, slot, i], GMAX] == 0:
+            return False
+        moves = int(0)
+        for k in range(MOVES):
+            move = b[0].start_moves[s, slot, k, i] + 0
+            if move != -1:
+                moves += 1
+                if not has(known.moves, move):
+                    return False
+                if move == hidden_power and not has(known.hidden_types, b[0].hidden_type[s, slot, i]):
+                    return False
+        if moves == 0:
+            return False
+    return True
+
+
+@wp.kernel
+def _refuse(b: Batch, known: Known, failed: wp.array(dtype=int), s: int, drawn: wp.array(dtype=bool), refused: wp.array(dtype=bool)):
+    i = wp.tid()
+    bad = bool(False)
+    if drawn[i]:
+        bad = failed[i] != 0 or not valid(b, known, i, s)
+    refused[i] = bad
+
+
 class RandomTeams:
-    """Fills one side of an engine's battles with teams of its generation's random battles. ``seeds`` are four 16-bit numbers per lane."""
+    """Fills one side of an engine's battles with teams of its generation's random battles. ``seeds`` are four 16-bit numbers per lane. As in the
+    Showdown backend, a team that Showdown's validator would refuse is drawn again."""
 
     def __init__(self, engine, seeds: np.ndarray):
         module = import_module(".random_teams" + ("" if engine.tables.gen == 4 else f"_{engine.tables.gen}"), __package__)
         self.engine, self.generator, self._generate = engine, module.build(engine, seeds), module.generate
         self._gen = wp.array([self.generator], dtype=module.Generator, device=engine.device)
+        self.known, self.refused = known_by(engine.tables, engine.device), wp.zeros(engine.lanes, dtype=bool, device=engine.device)
 
     def fill(self, side: int = 1, mask: wp.array | None = None):
         mask = wp.ones(self.engine.lanes, dtype=bool, device=self.engine.device) if mask is None else mask
-        wp.launch(self._generate, dim=self.engine.lanes, inputs=[self._gen, self.engine._batch, side, mask], device=self.engine.device)
+        for _ in range(ATTEMPTS):
+            wp.launch(self._generate, dim=self.engine.lanes, inputs=[self._gen, self.engine._batch, side, mask], device=self.engine.device)
+            wp.launch(_refuse, dim=self.engine.lanes, device=self.engine.device,
+                      inputs=[self.engine._batch, self.known, self.generator.failed, side, mask, self.refused])
+            if not self.refused.numpy().any():
+                return
+            mask = self.refused
+        raise ValueError(f"Could not generate a valid random team in {ATTEMPTS} attempts")

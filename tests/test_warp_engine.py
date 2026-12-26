@@ -29,7 +29,8 @@ from pokemon_codesign_env.envs.pokemon_league_env import _snapshot_team, get_pok
 from pokemon_codesign_env.observations import HumanVisibleBattleEncoder  # noqa: E402
 from pokemon_codesign_env.protocol import Gen4ProtocolAdapter  # noqa: E402
 from pokemon_codesign_env.spaces import species_are_trackable  # noqa: E402
-from pokemon_codesign_env.warp_engine import league, play  # noqa: E402
+from pokemon_codesign_env.team_pool import validate_team_batch  # noqa: E402
+from pokemon_codesign_env.warp_engine import league, play, random_teams  # noqa: E402
 from pokemon_codesign_env.bundled import designs_of  # noqa: E402
 from pokemon_codesign_env.warp_engine.random_teams import RandomTeams  # noqa: E402
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
@@ -104,14 +105,23 @@ GENERATE = """const { Teams } = require("./dist/sim/teams"), seeds = JSON.parse(
 process.stdout.write(JSON.stringify(seeds.map(seed => Teams.generate(process.argv[1], { seed }))))"""
 
 
-def random_battle_teams(seeds: list[str], gen: int = 4) -> list[list[dict]]:
+VALIDATED = """const { Teams } = require("./dist/sim/teams"), seeds = JSON.parse(require("fs").readFileSync(0));
+const validator = require("./dist/sim/team-validator").TeamValidator.get(process.argv[1].replace("randombattle", "customgame"));
+process.stdout.write(JSON.stringify(seeds.map(seed => {
+    const team = Teams.unpack(Teams.pack(Teams.generate(process.argv[1], { seed }))), problems = validator.validateTeam(team);
+    if (problems) throw new Error(problems.join("; "));
+    return team;
+})))"""  # as a battle gets them: the validator may also change a team
+
+
+def random_battle_teams(seeds: list[str], gen: int = 4, script: str = GENERATE) -> list[list[dict]]:
     """The teams that Showdown generates for its random battles"""
-    done = subprocess.run(["node", "-e", GENERATE, f"gen{gen}randombattle"], cwd=SHOWDOWN, input=json.dumps(seeds), capture_output=True,
+    done = subprocess.run(["node", "-e", script, f"gen{gen}randombattle"], cwd=SHOWDOWN, input=json.dumps(seeds), capture_output=True,
                           text=True, check=True)
     move = lambda name: "hiddenpower" if name.startswith("hiddenpower") else name  # noqa: E731
     kind = lambda mon: next((name[11:].capitalize() for name in mon["moves"] if name.startswith("hiddenpower")), None)  # noqa: E731
     return [[dict(species=to_id_str(mon["species"]), level=mon["level"], nature="serious", moves=[move(to_id_str(name)) for name in mon["moves"]],
-                  ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"], happiness=255, shiny=mon["shiny"],
+                  ability=to_id_str(mon["ability"]), item=to_id_str(mon["item"]), gender=mon["gender"], happiness=255, shiny=mon.get("shiny", False),
                   ivs=mon["ivs"], evs=mon["evs"], hpType=kind(mon), teraType=mon.get("teraType"),
                   gigantamax=mon.get("gigantamax", False)) for mon in team] for team in json.loads(done.stdout)]
 
@@ -776,6 +786,77 @@ def test_random_teams_match_showdown(gen):
     assert not generator.generator.failed.numpy().any()
     for name in TEAMS:
         assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
+
+
+@needs_showdown
+@pytest.mark.parametrize("gen", [4, 6, 9])
+def test_random_opponents_are_the_teams_that_the_validator_lets_through(gen):
+    """These are the generations with random opponents. The Showdown backend sends every team through the validator."""
+    seeds = np.random.default_rng(int(os.environ.get("WARP_PARITY_SEED", 0)) + 1).integers(0, 65536, (4000, 4))
+    teams = random_battle_teams([",".join(map(str, seed)) for seed in seeds.tolist()], gen, VALIDATED)
+    engine = Engine(None, seeds, gen)
+    expected = engine.team_arrays([[team, team] for team in teams])
+    RandomTeams(engine, seeds).fill(side=1)
+    for name in TEAMS:
+        assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
+
+
+# How to break a team for Showdown, for Warp, and in which generations that is possible
+BROKEN = dict(
+    fine=(dict(), dict(), GENERATIONS), species=(dict(species="nosuchthing"), dict(start_species=-1), GENERATIONS),
+    item=(dict(item="nosuchthing"), dict(start_item=1), GENERATIONS), ability=(dict(ability="nosuchthing"), dict(start_ability=-1), range(3, 10)),
+    move=(dict(moves=["nosuchthing"]), dict(start_moves=1 << 20), GENERATIONS), no_moves=(dict(moves=[]), dict(start_moves=-1), GENERATIONS),
+    no_item=(dict(item=""), dict(start_item=0), GENERATIONS), no_ability=(dict(ability="noability"), dict(start_ability=0), GENERATIONS),
+    level=(dict(level=10000), dict(level=10000), GENERATIONS), high=(dict(level=9999), dict(level=9999), GENERATIONS),
+    gigantamax=(dict(species="ditto", gigantamax=True), dict(start_species=SPECIES.index("ditto"), gigantamax=1), [8]),
+    tera=(dict(teraType="Nosuchthing"), dict(tera_type=99), [9]))
+
+
+@needs_showdown
+@pytest.mark.parametrize("gen", GENERATIONS)
+def test_teams_are_refused_as_by_showdowns_validator(gen):
+    kinds, tables = [name for name, (*_, gens) in BROKEN.items() if gen in gens], Tables(gen)
+    seeds = np.random.default_rng(2).integers(0, 65536, (20 * len(kinds), 4))
+    teams = random_battle_teams([",".join(map(str, seed)) for seed in seeds.tolist()], gen)
+    engine = Engine([[team, team] for team in teams], seeds, gen)
+    arrays = {name: getattr(engine.battles, name).numpy() for name in TEAMS}
+    for lane, team in enumerate(teams):
+        for_showdown, for_warp, _ = BROKEN[kinds[lane % len(kinds)]]
+        slot = lane % len(team)
+        for mon in team:
+            mon["species"] = tables.species[mon["species"]]["name"]  # the packed name, which may not be longer than 18 characters otherwise
+        team[slot].update(for_showdown)
+        for name, value in for_warp.items():
+            arrays[name][1, slot, ..., lane] = value
+    for name, value in arrays.items():
+        getattr(engine.battles, name).assign(value)
+    problems = validate_team_batch(SHOWDOWN, f"gen{gen}customgame", [packed(team, tables) for team in teams])
+    refused, every = wp.zeros(len(teams), dtype=bool, device=engine.device), wp.ones(len(teams), dtype=bool, device=engine.device)
+    failed = wp.zeros(len(teams), dtype=int, device=engine.device)
+    wp.launch(random_teams._refuse, dim=len(teams), inputs=[engine._batch, random_teams.known_by(tables, engine.device), failed, 1, every, refused],
+              device=engine.device)
+    got, want = refused.numpy(), np.array([bool(x) for x in problems])
+    assert (got == want).all(), {(kinds[k % len(kinds)], str(problems[k])) for k in np.flatnonzero(got != want)}
+    assert want.any() and not want.all()
+
+
+def test_refused_teams_are_drawn_again():
+    lanes = 500
+    engine = Engine(None, np.zeros((lanes, 4)), 4)
+    seeds = np.random.default_rng(3).integers(0, 65536, (lanes, 4))
+    RandomTeams(engine, seeds).fill(side=1)
+    before = engine.battles.start_species.numpy()[1]
+    generator, banned = RandomTeams(engine, seeds), np.unique(before)[::20]
+    known = generator.known.species.numpy()
+    known[banned] = False
+    generator.known.species.assign(known)
+    generator.fill(side=1)
+    after, bad = engine.battles.start_species.numpy()[1], np.isin(before, banned).any(0)
+    assert bad.any() and not bad.all() and not np.isin(after, banned).any()
+    assert (after[:, ~bad] == before[:, ~bad]).all() and (after[:, bad] != before[:, bad]).any(0).all()
+    generator.known.species.zero_()
+    with pytest.raises(ValueError, match="valid random team"):
+        generator.fill(side=1)
 
 
 GENS = [1, 2, 3, 4, 5, 6, 7, 8, 9]

@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 
 
-GEN4_SPORT_EFFECTS = {"Mud Sport", "Water Sport"}
+GEN4_SPORT_EFFECTS = ("Mud Sport", "Water Sport")  # in the order in which they end together
 GEN4_INFORMATIONAL_ABILITIES = {"Persistent"}
 CALLED_MOVE_SOURCES = {"Copycat", "Metronome", "Nature Power", "Round", "Sleep Talk"}
 

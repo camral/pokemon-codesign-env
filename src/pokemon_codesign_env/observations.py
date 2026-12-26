@@ -105,10 +105,10 @@ class HumanVisibleBattleEncoder:
             )
 
         return cls(
-            species=values("species"),
-            moves=values("moves"),
+            species=values("seen_species"),
+            moves=values("seen_moves"),
             items=values("item"),
-            abilities=values("ability"),
+            abilities=values("seen_ability"),
             natures=values("nature"),
             observation_config=observation_config,
         )

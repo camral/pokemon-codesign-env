@@ -1,13 +1,28 @@
 import json
+import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
 
 from poke_env.battle import Pokemon
 
+from pokemon_codesign_env import bundled
+
+
+def _asks_showdown(format_id: str, showdown_path: Path | str) -> bool:
+    """Whether to ask Showdown about a format: always if it is built, else the bundled answers serve the formats that have some."""
+    if shutil.which("node") is not None and (Path(showdown_path) / "dist" / "sim" / "dex.js").is_file():
+        return True
+    if format_id not in bundled.FORMATS:
+        raise RuntimeError(f"{format_id!r} needs Node.js and a built Pokemon Showdown at {showdown_path} (see pokemon-codesign-install-showdown); "
+                           "only the Custom Game and League formats do without")
+    return False
+
 
 def get_format_rules(format_id: str, showdown_path: Path) -> dict[str, object]:
     """Return the resolved rules for a Pokemon Showdown format."""
+    if not _asks_showdown(format_id, showdown_path):
+        return bundled.format_rules(format_id)
     script = """
         const { Dex } = require('./dist/sim/dex');
         const { TeamValidator } = require('./dist/sim/team-validator');
@@ -30,7 +45,8 @@ def get_format_rules(format_id: str, showdown_path: Path) -> dict[str, object]:
             min_team_size: ruleTable.minTeamSize,
             max_team_size: ruleTable.maxTeamSize,
             picked_team_size: ruleTable.pickedTeamSize,
-            max_move_count: ruleTable.maxMoveCount,
+            // Custom Game allows 24 moves; a Pokemon never has more than 4 here, as in the games.
+            max_move_count: Math.min(4, ruleTable.maxMoveCount),
             min_level: ruleTable.minLevel,
             max_level: ruleTable.maxLevel,
             default_level: ruleTable.defaultLevel,
@@ -84,6 +100,8 @@ def _get_parameter_catalog(
     cached = _CATALOG_CACHE.get(key)
     if cached is not None:
         return cached
+    if not _asks_showdown(format_id, showdown_path):
+        return _CATALOG_CACHE.setdefault(key, bundled.parameter_catalog(format_id, generations_allowed, types_allowed))
     script = """
         const { Dex } = require('./dist/sim/dex');
         const { TeamValidator } = require('./dist/sim/team-validator');
@@ -113,8 +131,9 @@ def _get_parameter_catalog(
         // neither is a Pokemon this benchmark should design with. Future ones belong to a later
         // game than this dex even though their generation number matches, such as the Hisui formes
         // in Generation 8, so excluding them is the same restriction species.gen already applies.
-        // Past, LGPE and Unobtainable species are real and a Custom Game accepts them, so a
-        // Generation 9 format keeps offering Caterpie: they stay.
+        // Past, LGPE and Unobtainable species are real and a Custom Game accepts them, so Caterpie can
+        // turn up in a Generation 9 battle, with a trainer of an older League for one. The observation
+        // therefore numbers them too (catalog.seen), but only what a generation's own games have is offered.
         const excludedKinds = ['CAP', 'Custom', 'Future'];
         const isEligibleSpecies = species => (
             species.exists &&
@@ -133,15 +152,20 @@ def _get_parameter_catalog(
         const supportsTera = (
             dex.gen === 9 && !dex.currentMod.startsWith('champions') && !validator.ruleTable.has('terastalclause')
         ) || validator.ruleTable.has('bonustypemod');
+        // Custom Game accepts any item that Showdown knows, so a Generation 4 team could hold an Ability Shield. Only the
+        // items that a generation's own games have are offered: Showdown marks the others Past, Future, Unobtainable, CAP
+        // or Custom. Generation 1 has no held items.
+        const isEligibleItem = item => dex.gen >= 2 && item.gen <= dex.gen && !item.isNonstandard;
         const catalog = {
-            species: speciesPool.map(species => species.name),
+            species: speciesPool.filter(species => !species.isNonstandard).map(species => species.name),
+            seen: { species: speciesPool.map(species => species.name) },
             aliases: {},
             moves: {},
             ability: {},
             gender: {},
             tera_type: {},
             item: dex.items.all()
-                .filter(item => item.exists && !validator.checkItem({ name: 'Pokemon' }, item, {}))
+                .filter(item => item.exists && isEligibleItem(item) && !validator.checkItem({ name: 'Pokemon' }, item, {}))
                 .map(item => item.name),
             nature: dex.gen <= 2 ? [null] : dex.natures.all()
                 .filter(nature => nature.exists && !validator.checkNature({ name: 'Pokemon' }, nature, {}))
@@ -218,6 +242,16 @@ def _get_parameter_catalog(
             }
         }
 
+        for (const param of ['moves', 'ability']) catalog.seen[param] = Array.from(new Set(Object.values(catalog[param]).flat()));
+        const offered = new Set(catalog.species);
+        for (const species of speciesPool) {
+            catalog.moves[species.name] = catalog.moves[species.name].filter(name => !dex.moves.get(name).isNonstandard);
+            if (offered.has(species.name)) continue;
+            for (const param of ['moves', 'ability', 'gender', 'tera_type']) delete catalog[param][species.name];
+            delete catalog.aliases[species.id];
+            delete catalog.aliases[species.name.toLowerCase()];
+        }
+
         for (const param of ['species', 'item', 'nature']) catalog[param].sort((left, right) => (left || '').localeCompare(right || ''));
         catalog.generation = dex.gen;
         console.log(JSON.stringify(catalog));
@@ -261,6 +295,7 @@ def _drop_unrepresentable_species(catalog: dict) -> dict:
     reaches a battle, since the design space and TeamDesigner's random teams read this one catalog.
     """
     generation = catalog["generation"]
+    catalog["seen"]["species"] = [species for species in catalog["seen"]["species"] if _poke_env_can_represent(species, generation)]
     usable = [species for species in catalog["species"] if _poke_env_can_represent(species, generation)]
     if len(usable) == len(catalog["species"]):
         return catalog
@@ -293,6 +328,8 @@ def get_parameter_values(
         return [] if canonical_species is None else [canonical_species]
     if param in {"species", "item", "nature"}:
         return list(catalog[param])
+    if param.startswith("seen_"):  # what battles can show, which is more than a design may use
+        return list(catalog["seen"][param.removeprefix("seen_")])
     if param not in {"moves", "ability", "gender", "tera_type"}:
         raise ValueError(f"Unsupported Pokemon parameter: {param}")
     if species is not None:

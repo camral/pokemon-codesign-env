@@ -5,11 +5,13 @@ Gymnasium's registry, so the extended `reset(embodiment=)` and `step(embodiment=
 not hidden behind `OrderEnforcing` or `PassiveEnvChecker`, and vectorization stays this project's
 own `ShardedVecEnv` rather than `SyncVectorEnv` or `AsyncVectorEnv`.
 
-Both constructors launch the Pokemon Showdown servers their environments need and shut them down
-again when the environment is closed. There is no option to attach to a server someone else
+Both play on the Warp engine by default, in this process and on the GPU if there is one. With
+`backend="showdown"` they instead launch the Pokemon Showdown servers their environments need and shut
+them down again when the environment is closed. There is no option to attach to a server someone else
 started: ports are claimed from the operating system, so concurrent runs never collide.
 """
 
+import inspect
 import random
 import socket
 import time
@@ -154,6 +156,29 @@ def _launch_cluster(
     return cluster
 
 
+BACKENDS = ("warp", "showdown")
+
+
+def _warp_env(name: str, options: dict):
+    """The class `name` of the Warp backend, after checking that it is installed and takes these options."""
+    try:
+        from pokemon_codesign_env.warp_engine import single_env, vector_env
+    except ModuleNotFoundError as error:
+        if error.name not in ("warp", "torch"):
+            raise
+        raise ModuleNotFoundError(f"the Warp backend needs {error.name!r}: pip install 'pokemon-codesign-env[warp]', or use backend='showdown', "
+                                  "which needs Node.js", name=error.name) from error
+    unknown = sorted(set(options) - set(inspect.signature(vector_env.WarpVecEnv).parameters))
+    if unknown:
+        raise TypeError(f"the Warp backend has no option {', '.join(unknown)}; use backend='showdown' if you need it")
+    return getattr(single_env if name == "WarpEnv" else vector_env, name)
+
+
+def _check_backend(backend: str) -> None:
+    if backend not in BACKENDS:
+        raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
+
+
 def make(
     opponent: str = "random",
     format_config: FormatConfig | None = None,
@@ -165,11 +190,10 @@ def make(
     host: str = DEFAULT_SHOWDOWN_HOST,
     base_port: int | None = None,
     verbose: bool = False,
+    backend: str = "warp",
     **env_kwargs,
-) -> tuple[PokEnv, dict]:
-    """Create one codesign environment on a Showdown server it owns, and its base design.
-
-    Closing the environment shuts the server down.
+):
+    """Create one codesign environment and its base design.
 
     :returns: the environment and its `base_embodiment`, the design it starts from and the one a
         reset falls back to when given none. Keeping it lets a caller return to a known state.
@@ -180,8 +204,20 @@ def make(
         environments whose action space depends on the embodiment, which Pokemon's does not: a
         format needing more actions raises, and one needing fewer is padded up to the bound with
         the padded actions masked illegal, so a policy can span formats of different generations.
+        Showdown backend only.
     :param base_port: launch on this port instead of one claimed from the operating system.
+        Showdown backend only, as are `host` and `verbose`.
+    :param backend: "warp" (default) or "showdown", see `make_vec`. The Warp environment returns
+        observations as Torch tensors on `device`, and rewards, flags and infos as Python values.
+        The Showdown one owns a server, which closing the environment shuts down.
     """
+    _check_backend(backend)
+    if backend == "warp":
+        if max_action_space_size is not None:
+            env_kwargs["max_action_space_size"] = max_action_space_size
+        env = _warp_env("WarpEnv", env_kwargs)(opponent, format_config=format_config, embodiment_config=embodiment_config,
+                                               observation_config=observation_config, is_eval_env=is_eval_env, showdown_path=showdown_path, **env_kwargs)
+        return env, env.base_embodiment
     if "server_configuration" in env_kwargs:
         raise ValueError("server_configuration cannot be set; make launches and owns its Showdown server")
 
@@ -306,7 +342,9 @@ class ServerOwningVecEnv(VectorWrapper):
             options = [{"embodiment": values} for values in self._embodiments_for_each_environment(embodiment)]
         observations, infos = self.env.reset(seed=seed, options=options)
         rejected = infos.get("embodiment_rejected")
-        self.embodiment_rejected = np.zeros(self.num_envs, dtype=bool) if rejected is None else np.asarray(rejected, dtype=bool)
+        if isinstance(rejected, (list, tuple, np.ndarray)):  # the Warp backend's is a Torch tensor and stays one
+            rejected = np.asarray(rejected, dtype=bool)
+        self.embodiment_rejected = np.zeros(self.num_envs, dtype=bool) if rejected is None else rejected
         return observations, infos, self.embodiment_rejected
 
     def step(self, actions):
@@ -317,7 +355,7 @@ class ServerOwningVecEnv(VectorWrapper):
         letting it surface as a failure inside a worker.
         """
         if self.embodiment_rejected.any():
-            rejected = np.flatnonzero(self.embodiment_rejected).tolist()
+            rejected = [index for index, flag in enumerate(self.embodiment_rejected.tolist()) if flag]
             raise RuntimeError(
                 f"environments {rejected} were given an embodiment that was rejected, so they have "
                 f"no battle to step; reset them with designs this environment accepts"
@@ -359,11 +397,10 @@ def make_vec(
     base_port: int | None = None,
     startup_timeout: float | None = None,
     verbose: bool = False,
+    backend: str = "warp",
     **env_kwargs,
 ):
-    """Create `num_envs` codesign environments on a Showdown cluster they own, and their base designs.
-
-    Closing the vector environment shuts every launched server down.
+    """Create `num_envs` codesign environments and their base designs.
 
     :returns: the vector environment and one `base_embodiment` per environment, in order.
 
@@ -378,7 +415,20 @@ def make_vec(
         are reconstructed.
     :param worker_startup_timeout: maximum time for a new or reconstructed worker to build its
         environments and report ready.
+    :param backend: "warp" (default) plays the battles in this process, on the GPU if there is one,
+        without Node or servers. It takes `device`, returns Torch tensors on it, gives every
+        environment the same base design, and writes replays on `render()` instead of putting them
+        in the infos. It covers the Custom Game and League formats of every generation and raises
+        NotImplementedError for others. "showdown" plays on Pokemon Showdown servers that the vector
+        environment owns, in worker processes, and returns NumPy arrays; closing it shuts them down.
+        The options about shards, ports, workers, retries and timeouts only concern "showdown".
     """
+    _check_backend(backend)
+    if backend == "warp":
+        if num_envs < 1:
+            raise ValueError(f"num_envs must be at least one, got {num_envs}")
+        warp_env = _warp_env("WarpVecEnv", env_kwargs)(num_envs, opponent, showdown_path=showdown_path, monitor=monitor, **env_kwargs)
+        return ServerOwningVecEnv(warp_env, None, None), [warp_env.base_embodiment] * num_envs
     if "server_configuration" in env_kwargs:
         raise ValueError("server_configuration cannot be set; make_vec launches and owns its Showdown servers")
     if shards is None:

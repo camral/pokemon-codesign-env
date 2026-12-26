@@ -5,11 +5,10 @@ This is a Gymnasium environment with one extra space, the **embodiment space** &
 ```python
 import pokemon_codesign_env as pce
 
-if __name__ == "__main__":
-    env, base_embodiment = pce.make("random", embodiment_config=config)   # starts its own Showdown server
-    design = env.embodiment_space.sample()
-    obs, info, embodiment_rejected = env.reset(seed=0, embodiment=design)
-    env.close()                                                           # stops the server
+env, base_embodiment = pce.make("random", embodiment_config=config)
+design = env.embodiment_space.sample()
+obs, info, embodiment_rejected = env.reset(seed=0, embodiment=design)
+env.close()
 ```
 
 `config` is defined in the [README quick start](../README.md#quick-start).
@@ -21,13 +20,30 @@ if __name__ == "__main__":
 | `env.embodiment_space` | The design space &Theta;, a `gymnasium.Space`. |
 | `make(...)` | Returns `(env, base_embodiment)`; `make_vec` returns one base design per env. |
 | `make(..., is_eval_env=True)` | Marks an evaluation env, whose design must not change. |
-| `make(..., max_action_space_size=N)` | Pads the action space to `N` (see [Action space](#action-space)). |
+| `make(..., backend=)` | `"warp"` (default) or `"showdown"` (see [Backends](#backends)). |
+| `make(..., max_action_space_size=N)` | Showdown backend: pads the action space to `N` (see [Action space](#action-space)). |
 | `env.reset(..., embodiment=)` | Returns `(obs, info, embodiment_rejected)`. |
 | `env.step(action, embodiment=)` | Ignores the design with a warning (see [Design changes in step](#design-changes-in-step)). |
-| `env.validate_embodiment(e)` | Returns whether Showdown can build the design. |
+| `env.validate_embodiment(e)` | Returns whether the design can be battled with. |
 | `env.validate_embodiments([...])` | The same check for a batch, returning one reason (or `None`) per design. |
 
 A reset without a design uses `base_embodiment`.
+
+## Backends
+
+| | `"warp"` (default) | `"showdown"` |
+|---|---|---|
+| Runs | In this process, on the GPU if there is one | Showdown servers and worker processes |
+| Needs | The `warp` extra | Node.js and a built Showdown |
+| Formats | Custom Game and League formats, Gen 1–9 | Any format Showdown has |
+| Returns | Torch tensors on `device` | NumPy arrays |
+| A seed fixes | The teams and all luck in the battles, not your actions | The teams only |
+| Base designs of `make_vec` | One, shared by all envs | One per env |
+| Replays (`render_mode="html"`) | `render()` | `render()` of `make`; `info["replay_html"]` |
+
+Spaces, observations, rewards, infos and autoreset are otherwise the same. A format that Warp doesn't play raises `NotImplementedError`, and an option that only Showdown has raises `TypeError`; the options about shards, ports, workers and timeouts are ignored.
+
+`FormatConfig.from_showdown` and the design space ask Showdown when it is built. Otherwise they use bundled copies of its answers, which exist for the Custom Game and League formats.
 
 ## The design space
 
@@ -73,7 +89,9 @@ env.validate_embodiment(design)         # ~236 ms  Can Showdown build it?   -> b
 env.validate_embodiments(population)    # ~18 ms each, in a batch          -> reasons
 ```
 
-Passing `contains` doesn't guarantee passing `validate_embodiment`, because `contains` checks each parameter on its own. Two moves can each be legal for a species but not together; Showdown rejects Arbok with both Body Slam and Disable, for example. Screen candidates with `validate_embodiments` before spending episodes on them.
+On the Warp backend both checks are the same: every member of the space can be played, because the Custom Game and League formats don't restrict which moves go together. The costs above are the Showdown backend's.
+
+In other formats, passing `contains` doesn't guarantee passing `validate_embodiment`, because `contains` checks each parameter on its own. Two moves can each be legal for a species but not together; Showdown rejects Arbok with both Body Slam and Disable, for example. Screen candidates with `validate_embodiments` before spending episodes on them.
 
 ## Flat vectors
 
@@ -179,6 +197,8 @@ The generation fixes the action space size, and since a team always has six swit
 
 `max_action_space_size` is optional and pads nothing when unset. A format that needs more actions than the limit raises; one that needs fewer is padded up to it, with the extra actions masked illegal. This lets one policy play several generations. Padded indices mean the same thing everywhere: 10–13 Mega Evolution, 14–17 Z-moves, 18–21 Dynamax, 22–25 Terastallize.
 
+With `backend="warp"` there is no `max_action_space_size`: pad the mask yourself if a policy has to span generations.
+
 ## Stepping
 
 `step(action, embodiment=None)` plays one battle action and returns the usual five values. It raises before the first `reset`, after a rejected reset, and for a padded action (which only happens if you ignore the mask).
@@ -195,10 +215,14 @@ The team is fixed once a battle starts, so `PokEnv.SUPPORTS_TRANSITION_EMBODIMEN
 obs, info, rejected = env.reset(seed=42, embodiment=design)
 ```
 
-The seed starts a *stream*: battles within a run still face different opponents, and the whole sequence repeats with the same seed. It doesn't fix the outcome, though. Damage rolls, critical hits and speed ties come from the Showdown server, so a seed reproduces the match-up, not the result.
+On the Warp backend the seed also fixes the luck in the battles (accuracy, critical hits, damage rolls) and the opponent's random choices. It doesn't fix your actions: the same seed, design and actions give the same episodes, and other actions lead elsewhere.
+
+Both backends send random opponent teams through Showdown's validator rules and draw a refused team again. If a battle ever needs more than the Warp engine's fixed arrays hold, `step` gives a `RuntimeWarning` that names the environments.
+
+The seed starts a *stream*: battles within a run still face different opponents, and the whole sequence repeats with the same seed. On the Showdown backend it doesn't fix the outcome, though. Damage rolls, critical hits and speed ties come from the Showdown server, so a seed reproduces the match-up, not the result.
 
 ## Servers
 
-`make` and `make_vec` start the Showdown servers they need, and `close()` stops them. There is no option to attach to your own server: ports come from the operating system so concurrent runs never collide, and a forced `base_port` that is already taken raises.
+With `backend="showdown"`, `make` and `make_vec` start the Showdown servers they need, and `close()` stops them. There is no option to attach to your own server: ports come from the operating system so concurrent runs never collide, and a forced `base_port` that is already taken raises.
 
 `make_vec` starts one shard per `envs_per_shard` envs (default 32) and spreads workers across them round-robin.

@@ -35,7 +35,7 @@ def species_are_trackable(species: tuple[str, ...], generation: int) -> bool:
     base_species = [to_id_str(pokedex.get(to_id_str(name), {}).get("baseSpecies", name)) for name in species]
     for index, base_name in enumerate(base_species):
         for other_index, other_name in enumerate(species):
-            if index != other_index and (base_name == to_id_str(other_name) or base_name in {to_id_str(part) for part in other_name.split("-")}):
+            if index != other_index and (base_name in (to_id_str(other_name), base_species[other_index]) or base_name in {to_id_str(part) for part in other_name.split("-")}):
                 return False
     return True
 

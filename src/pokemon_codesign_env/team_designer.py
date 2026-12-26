@@ -290,6 +290,8 @@ class TeamDesigner(Teambuilder):
                         species = None
                         for _ in range(100):
                             candidate = self.get_parameter_value(pokemon_name, param)
+                            if not self.get_parameter_space("moves", candidate)["values"]:
+                                continue  # Pokestar Studios props learn nothing, so Showdown refuses them
                             if (
                                 generation is None
                                 or not chosen_species

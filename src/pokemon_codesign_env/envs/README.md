@@ -1,6 +1,6 @@
 # Environment classes
 
-These are the environment classes behind `pce.make` and `pce.make_vec`, which also start a Showdown server for you. Use them directly only when you need more control.
+These are the environment classes behind `pce.make` and `pce.make_vec` with `backend="showdown"`, which also start a Showdown server for you. The default Warp backend plays the same tasks without them. Use them directly only when you need more control.
 
 ## Baseline environments
 

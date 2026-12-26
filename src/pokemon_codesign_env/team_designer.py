@@ -10,10 +10,13 @@ class TeamDesigner(Teambuilder):
     """
     This class expresses the team design process as a search problem.
     """
-    def __init__(self, search_config: TeamSearchConfig, validate_teams: bool = True):
+    def __init__(self, search_config: TeamSearchConfig, validate_teams: bool = True, max_attempts: int = 1):
         super().__init__()
+        if max_attempts < 1:
+            raise ValueError(f"max_attempts must be at least one, got {max_attempts}")
         self.search_config = search_config
         self.validate_teams = validate_teams
+        self.max_attempts = max_attempts
         self.team: list[PokemonParameters] = []
         self.optimizable_attributes = {}
         self.optimizable_parameter_values = {}
@@ -262,6 +265,8 @@ class TeamDesigner(Teambuilder):
 
     def sample_observations(self) -> dict:
         """Sample species-independent default and random attributes for the next team."""
+        from pokemon_codesign_env.spaces import species_are_trackable
+
         observable_parameters = {
             "species": "species",
             "evs": "evs",
@@ -271,6 +276,8 @@ class TeamDesigner(Teambuilder):
             "happiness": "happiness",
         }
         observations = {}
+        chosen_species: list[str] = []
+        generation = getattr(self.search_config.format, "generation", None)
 
         for idx in range(self.search_config.team_size):
             pokemon_name = f"pokemon_{idx}"
@@ -279,7 +286,24 @@ class TeamDesigner(Teambuilder):
             for param, config_name in observable_parameters.items():
                 mode = getattr(self.search_config, config_name)
                 if mode.value in {"default", "random"}:
-                    pokemon_observations[param] = self.get_parameter_value(pokemon_name, param)
+                    if param == "species" and mode.value == "random":
+                        species = None
+                        for _ in range(100):
+                            candidate = self.get_parameter_value(pokemon_name, param)
+                            if not self.get_parameter_space("moves", candidate)["values"]:
+                                continue  # Pokestar Studios props learn nothing, so Showdown refuses them
+                            if (
+                                generation is None
+                                or not chosen_species
+                                or species_are_trackable(tuple(chosen_species) + (candidate,), generation)
+                            ):
+                                species = candidate
+                                break
+                            species = candidate
+                        chosen_species.append(species)
+                        pokemon_observations[param] = species
+                    else:
+                        pokemon_observations[param] = self.get_parameter_value(pokemon_name, param)
 
             level = round(self.rng.normal(self.search_config.level_mean, self.search_config.level_std))
             pokemon_observations["level"] = min(max(level, self.search_config.format.min_level), self.search_config.format.max_level)
@@ -295,6 +319,25 @@ class TeamDesigner(Teambuilder):
         return self.get_parameter_value(pokemon, param, species)
 
     def yield_team(self) -> str:
+        """Compile a team, retrying the randomly resolved attributes Showdown rejects.
+
+        Whether a set of moves is legal together cannot be read off a per-move legal pool: Showdown
+        rejects combinations such as Blastoise's Block and Flail that are each legal alone. Those
+        randomly resolved attributes are simply drawn again, which is why max_attempts exists.
+        """
+        if self.max_attempts == 1:
+            # Report Showdown's own reason rather than burying it in a retry summary.
+            return self._yield_team_once()
+
+        last_error = None
+        for _ in range(self.max_attempts):
+            try:
+                return self._yield_team_once()
+            except ValueError as error:
+                last_error = error
+        raise ValueError(f"Could not generate a valid team after {self.max_attempts} attempts: {last_error}") from last_error
+
+    def _yield_team_once(self) -> str:
         """
         This function is what is called before each battle starts to define the team that is used.
         Therefore, this is the "generate" or "compile" function.

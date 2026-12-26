@@ -82,6 +82,8 @@ class HumanVisibleBattleEncoder:
             for idx, name in enumerate(names)
         }
         self.observation_space = self._build_observation_space()
+        self._unknown_items: dict[int, str] = {}
+        self._build_fast_index_tables()
 
     @classmethod
     def from_showdown(
@@ -103,10 +105,10 @@ class HumanVisibleBattleEncoder:
             )
 
         return cls(
-            species=values("species"),
-            moves=values("moves"),
+            species=values("seen_species"),
+            moves=values("seen_moves"),
             items=values("item"),
-            abilities=values("ability"),
+            abilities=values("seen_ability"),
             natures=values("nature"),
             observation_config=observation_config,
         )
@@ -168,7 +170,7 @@ class HumanVisibleBattleEncoder:
                 prefix = f"available_move.{slot}"
                 self._categorical(f"{prefix}.move_id", len(self.moves))
                 self._continuous(f"{prefix}.base_power")
-                self._continuous(f"{prefix}.accuracy")
+                self._continuous(f"{prefix}.accuracy", low=0.0, high=np.inf)
                 self._continuous(f"{prefix}.pp_fraction")
                 self._continuous(f"{prefix}.priority", low=-1.0)
                 self._categorical(f"{prefix}.category_id", len(self.move_categories))
@@ -196,7 +198,7 @@ class HumanVisibleBattleEncoder:
         if self.config.include_health:
             self._binary(f"{prefix}.active")
             self._binary(f"{prefix}.fainted")
-            self._continuous(f"{prefix}.hp_fraction")
+            self._continuous(f"{prefix}.hp_fraction", low=0.0, high=np.inf)
         if self.config.include_status:
             self._categorical(f"{prefix}.status_id", len(self.statuses))
             self._continuous(f"{prefix}.status_counter")
@@ -245,9 +247,97 @@ class HumanVisibleBattleEncoder:
             )
         return spaces.Dict(observation_spaces)
 
+    def _idx(self, name: str) -> int | None:
+        entry = self.feature_indices.get(name)
+        return entry[1] if entry is not None else None
+
+    def _build_pokemon_index_slot(self, prefix: str) -> dict:
+        idx = self._idx
+        return {
+            "present": idx(f"{prefix}.present"),
+            "revealed": idx(f"{prefix}.revealed"),
+            "level": idx(f"{prefix}.level"),
+            "shiny": idx(f"{prefix}.shiny"),
+            "species_id": idx(f"{prefix}.species_id"),
+            "type_0": idx(f"{prefix}.type_id.0"),
+            "type_1": idx(f"{prefix}.type_id.1"),
+            "gender_id": idx(f"{prefix}.gender_id"),
+            "active": idx(f"{prefix}.active"),
+            "fainted": idx(f"{prefix}.fainted"),
+            "hp_fraction": idx(f"{prefix}.hp_fraction"),
+            "status_id": idx(f"{prefix}.status_id"),
+            "status_counter": idx(f"{prefix}.status_counter"),
+            "item_id": idx(f"{prefix}.item_id"),
+            "ability_id": idx(f"{prefix}.ability_id"),
+            "nature_id": idx(f"{prefix}.nature_id"),
+            "last_move_id": idx(f"{prefix}.last_move_id"),
+            "move_ids": tuple(idx(f"{prefix}.move_id.{s}") for s in range(self.config.move_slots)),
+            "move_pps": tuple(idx(f"{prefix}.move_pp.{s}") for s in range(self.config.move_slots)),
+            "first_turn": idx(f"{prefix}.first_turn"),
+            "must_recharge": idx(f"{prefix}.must_recharge"),
+            "preparing": idx(f"{prefix}.preparing"),
+            "boosts": tuple((boost, idx(f"{prefix}.boost.{boost}")) for boost in BOOSTS),
+            "stats": tuple((stat, idx(f"{prefix}.stats.{stat}")) for stat in STATS),
+            "effects": tuple(idx(f"{prefix}.effect_id.{s}") for s in range(self.config.max_effects)),
+        }
+
+    def _build_fast_index_tables(self) -> None:
+        idx = self._idx
+        self._n_cat = len(self._feature_names["categorical"])
+        self._n_cont = len(self._feature_names["continuous"])
+        self._n_bin = len(self._feature_names["binary"])
+        self._idx_turn = idx("battle.turn")
+        self._idx_mechanics = (
+            idx("battle.force_switch"),
+            idx("battle.trapped"),
+            idx("battle.wait"),
+            idx("battle.team_preview"),
+            idx("battle.can_mega_evolve"),
+            idx("battle.can_z_move"),
+            idx("battle.can_dynamax"),
+            idx("battle.can_terastallize"),
+        )
+        self._idx_weather = idx("battle.weather_id")
+        self._idx_fields = tuple(idx(f"battle.field_id.{s}") for s in range(self.config.max_fields))
+        self._idx_own_side = tuple(
+            (idx(f"battle.own_side.condition_id.{s}"), idx(f"battle.own_side.condition_value.{s}"))
+            for s in range(self.config.max_side_conditions)
+        )
+        self._idx_opp_side = tuple(
+            (idx(f"battle.opponent_side.condition_id.{s}"), idx(f"battle.opponent_side.condition_value.{s}"))
+            for s in range(self.config.max_side_conditions)
+        )
+        self._idx_avail_moves = tuple(
+            (
+                idx(f"available_move.{s}.move_id"),
+                idx(f"available_move.{s}.base_power"),
+                idx(f"available_move.{s}.accuracy"),
+                idx(f"available_move.{s}.pp_fraction"),
+                idx(f"available_move.{s}.priority"),
+                idx(f"available_move.{s}.category_id"),
+                idx(f"available_move.{s}.type_id"),
+            )
+            for s in range(self.config.move_slots)
+        )
+        self._idx_own_team = (
+            tuple(self._build_pokemon_index_slot(f"own_team.{s}") for s in range(self.config.team_size))
+            if self.config.include_own_team
+            else ()
+        )
+        self._idx_opp_team = (
+            tuple(self._build_pokemon_index_slot(f"opponent_team.{s}") for s in range(self.config.team_size))
+            if self.config.include_opponent_team
+            else ()
+        )
+
     @staticmethod
     def _normalized(value: float, scale: float) -> float:
-        return float(np.clip(value / scale, -1.0, 1.0))
+        scaled = value / scale
+        if scaled < -1.0:
+            return -1.0
+        if scaled > 1.0:
+            return 1.0
+        return float(scaled)
 
     @staticmethod
     def _enum_id(value, ids: dict[str, int]) -> int:
@@ -257,204 +347,109 @@ class HumanVisibleBattleEncoder:
     def _string_id(value: str | None, ids: dict[str, int]) -> int:
         return ids.get(to_id_str(value), 0) if value is not None else 0
 
-    @staticmethod
-    def _padded(values: Sequence, size: int, padding=0) -> list:
-        values = list(values)[:size]
-        return values + [padding] * (size - len(values))
+    def _unknown_item(self, gen: int) -> str:
+        unknown = self._unknown_items.get(gen)
+        if unknown is None:
+            unknown = GenData.from_gen(gen).UNKNOWN_ITEM
+            self._unknown_items[gen] = unknown
+        return unknown
 
-    def _set(self, state: dict[str, float], name: str, value) -> None:
-        if name in self.feature_indices:
-            state[name] = value
-
-    def _encode_available_move(self, move, slot: int, state: dict[str, float]) -> None:
+    def _encode_available_move_fast(self, move, slot_idx, cat, cont) -> None:
         if move is None:
             return
-        prefix = f"available_move.{slot}"
-        self._set(state, f"{prefix}.move_id", self._string_id(move.id, self.move_ids))
-        self._set(state, f"{prefix}.base_power", self._normalized(move.base_power, 300))
-        self._set(state, f"{prefix}.accuracy", float(move.accuracy))
-        self._set(
-            state,
-            f"{prefix}.pp_fraction",
-            self._normalized(move.current_pp, max(1, move.max_pp)),
-        )
+        i_id, i_bp, i_acc, i_pp, i_pri, i_cat, i_typ = slot_idx
+        cat[i_id] = self._string_id(move.id, self.move_ids)
+        cont[i_bp] = self._normalized(move.base_power, 300.0)
+        cont[i_acc] = float(move.accuracy)
+        cont[i_pp] = self._normalized(move.current_pp, max(1, move.max_pp))
         move_entry = getattr(move, "entry", None)
         priority = move_entry.get("priority", 0) if move_entry is not None else move.priority
-        self._set(state, f"{prefix}.priority", self._normalized(priority, 7))
-        self._set(
-            state,
-            f"{prefix}.category_id",
-            self._enum_id(move.category, self.move_category_ids),
-        )
-        self._set(state, f"{prefix}.type_id", self._enum_id(move.type, self.type_ids))
+        cont[i_pri] = self._normalized(priority, 7.0)
+        cat[i_cat] = self._enum_id(move.category, self.move_category_ids)
+        cat[i_typ] = self._enum_id(move.type, self.type_ids)
 
-    def _encode_pokemon(
-        self,
-        pokemon,
-        own: bool,
-        prefix: str,
-        state: dict[str, float],
-    ) -> None:
+    def _encode_pokemon_fast(self, pokemon, own: bool, slot: dict, cat, cont, bin_) -> None:
         if pokemon is None:
             return
+        cfg = self.config
         details_visible = own or pokemon.revealed
 
-        if self.config.include_presence:
-            self._set(state, f"{prefix}.present", 1)
-            self._set(state, f"{prefix}.revealed", int(details_visible))
-        if self.config.include_identity:
-            self._set(state, f"{prefix}.level", self._normalized(pokemon.level, 100))
-            self._set(state, f"{prefix}.shiny", int(pokemon.shiny))
-            self._set(
-                state,
-                f"{prefix}.species_id",
-                self._string_id(pokemon.species, self.species_ids),
-            )
-            for slot, type_ in enumerate(self._padded(pokemon.types, 2, None)):
-                self._set(
-                    state,
-                    f"{prefix}.type_id.{slot}",
-                    self._enum_id(type_, self.type_ids),
-                )
-            self._set(
-                state,
-                f"{prefix}.gender_id",
-                self._enum_id(pokemon.gender, self.gender_ids),
-            )
+        if cfg.include_presence:
+            bin_[slot["present"]] = 1
+            bin_[slot["revealed"]] = 1 if details_visible else 0
+        if cfg.include_identity:
+            cont[slot["level"]] = self._normalized(pokemon.level, 100.0)
+            bin_[slot["shiny"]] = 1 if pokemon.shiny else 0
+            cat[slot["species_id"]] = self._string_id(pokemon.species, self.species_ids)
+            types = pokemon.types
+            n_types = len(types)
+            if n_types > 0:
+                cat[slot["type_0"]] = self._enum_id(types[0], self.type_ids)
+            if n_types > 1:
+                cat[slot["type_1"]] = self._enum_id(types[1], self.type_ids)
+            cat[slot["gender_id"]] = self._enum_id(pokemon.gender, self.gender_ids)
 
         if details_visible:
-            if self.config.include_health:
-                self._set(state, f"{prefix}.active", int(bool(pokemon.active)))
-                self._set(state, f"{prefix}.fainted", int(pokemon.fainted))
-                self._set(
-                    state,
-                    f"{prefix}.hp_fraction",
-                    float(pokemon.current_hp_fraction),
-                )
-            if self.config.include_status:
-                self._set(
-                    state,
-                    f"{prefix}.status_id",
-                    self._enum_id(pokemon.status, self.status_ids),
-                )
-                self._set(
-                    state,
-                    f"{prefix}.status_counter",
-                    self._normalized(pokemon.status_counter, 16),
-                )
-            if self.config.include_item:
+            if cfg.include_health:
+                bin_[slot["active"]] = 1 if pokemon.active else 0
+                bin_[slot["fainted"]] = 1 if pokemon.fainted else 0
+                cont[slot["hp_fraction"]] = float(pokemon.current_hp_fraction)
+            if cfg.include_status:
+                cat[slot["status_id"]] = self._enum_id(pokemon.status, self.status_ids)
+                cont[slot["status_counter"]] = self._normalized(pokemon.status_counter, 16.0)
+            if cfg.include_item:
                 item = pokemon.item
-                if item == GenData.from_gen(pokemon.gen).UNKNOWN_ITEM:
+                if item == self._unknown_item(pokemon.gen):
                     item = None
-                self._set(
-                    state,
-                    f"{prefix}.item_id",
-                    self._string_id(item, self.item_ids),
-                )
-            if self.config.include_ability:
-                self._set(
-                    state,
-                    f"{prefix}.ability_id",
-                    self._string_id(pokemon.ability, self.ability_ids),
-                )
-            if self.config.include_moves:
+                cat[slot["item_id"]] = self._string_id(item, self.item_ids)
+            if cfg.include_ability:
+                cat[slot["ability_id"]] = self._string_id(pokemon.ability, self.ability_ids)
+            if cfg.include_moves:
                 last_move = pokemon.last_move
-                self._set(
-                    state,
-                    f"{prefix}.last_move_id",
-                    self._string_id(last_move.id, self.move_ids)
-                    if last_move is not None
-                    else 0,
-                )
-                moves = self._padded(
-                    list(pokemon.moves.values()), self.config.move_slots, None
-                )
-                for slot, move in enumerate(moves):
+                cat[slot["last_move_id"]] = self._string_id(last_move.id, self.move_ids) if last_move is not None else 0
+                move_ids = slot["move_ids"]
+                move_pps = slot["move_pps"]
+                for m_idx, move in enumerate(pokemon.moves.values()):
+                    if m_idx >= cfg.move_slots:
+                        break
                     if move is not None:
-                        self._set(
-                            state,
-                            f"{prefix}.move_id.{slot}",
-                            self._string_id(move.id, self.move_ids),
-                        )
-                        self._set(
-                            state,
-                            f"{prefix}.move_pp.{slot}",
-                            self._normalized(move.current_pp, max(1, move.max_pp)),
-                        )
-            if self.config.include_action_state:
-                self._set(state, f"{prefix}.first_turn", int(pokemon.first_turn))
-                self._set(
-                    state,
-                    f"{prefix}.must_recharge",
-                    int(pokemon.must_recharge),
-                )
-                self._set(state, f"{prefix}.preparing", int(pokemon.preparing))
-            if self.config.include_boosts:
-                for boost in BOOSTS:
-                    self._set(
-                        state,
-                        f"{prefix}.boost.{boost}",
-                        self._normalized(pokemon.boosts.get(boost, 0), 6),
-                    )
-            if self.config.include_effects:
-                effects = sorted(
-                    self._enum_id(effect, self.effect_ids) for effect in pokemon.effects
-                )
-                padded_effects = self._padded(effects, self.config.max_effects)
-                for slot, effect_id in enumerate(padded_effects):
-                    self._set(state, f"{prefix}.effect_id.{slot}", effect_id)
+                        cat[move_ids[m_idx]] = self._string_id(move.id, self.move_ids)
+                        cont[move_pps[m_idx]] = self._normalized(move.current_pp, max(1, move.max_pp))
+            if cfg.include_action_state:
+                bin_[slot["first_turn"]] = 1 if pokemon.first_turn else 0
+                bin_[slot["must_recharge"]] = 1 if pokemon.must_recharge else 0
+                bin_[slot["preparing"]] = 1 if pokemon.preparing else 0
+            if cfg.include_boosts:
+                boosts = pokemon.boosts
+                for boost, b_idx in slot["boosts"]:
+                    val = boosts.get(boost, 0)
+                    if val:
+                        cont[b_idx] = self._normalized(val, 6.0)
+            if cfg.include_effects and pokemon.effects:
+                effects = sorted(self._enum_id(effect, self.effect_ids) for effect in pokemon.effects)
+                eff_slots = slot["effects"]
+                for e_idx, effect_id in enumerate(effects[: cfg.max_effects]):
+                    cat[eff_slots[e_idx]] = effect_id
 
-        if own and self.config.include_nature:
-            self._set(
-                state,
-                f"{prefix}.nature_id",
-                self._string_id(pokemon.nature, self.nature_ids),
-            )
-        if own and self.config.include_stats:
-            for stat in STATS:
-                self._set(
-                    state,
-                    f"{prefix}.stats.{stat}",
-                    self._normalized(pokemon.stats.get(stat) or 0, 1000),
-                )
+        if own:
+            if cfg.include_nature:
+                cat[slot["nature_id"]] = self._string_id(pokemon.nature, self.nature_ids)
+            if cfg.include_stats:
+                stats = pokemon.stats
+                for stat, s_idx in slot["stats"]:
+                    val = stats.get(stat)
+                    if val:
+                        cont[s_idx] = self._normalized(val, 1000.0)
 
-    def _encode_side_conditions(
-        self,
-        conditions: dict,
-        side: str,
-        state: dict[str, float],
-    ) -> None:
+    def _encode_side_conditions_fast(self, conditions: dict, side_slots, cat, cont) -> None:
+        if not conditions:
+            return
         ordered = sorted(conditions, key=lambda condition: condition.name)
-        for slot, condition in enumerate(ordered[: self.config.max_side_conditions]):
+        for slot_i, condition in enumerate(ordered[: self.config.max_side_conditions]):
+            i_id, i_val = side_slots[slot_i]
             maximum = STACKABLE_CONDITIONS.get(condition)
-            value = (
-                self._normalized(conditions[condition], maximum) if maximum is not None else 1.0
-            )
-            self._set(
-                state,
-                f"battle.{side}.condition_id.{slot}",
-                self._enum_id(condition, self.side_condition_ids),
-            )
-            self._set(state, f"battle.{side}.condition_value.{slot}", value)
-
-    def _assemble(self, state: dict[str, float]) -> dict[str, np.ndarray]:
-        observation = {}
-        if self._feature_names["categorical"]:
-            observation["categorical"] = np.array(
-                [state.get(name, 0) for name in self._feature_names["categorical"]],
-                dtype=np.int64,
-            )
-        if self._feature_names["continuous"]:
-            observation["continuous"] = np.array(
-                [state.get(name, 0.0) for name in self._feature_names["continuous"]],
-                dtype=np.float32,
-            )
-        if self._feature_names["binary"]:
-            observation["binary"] = np.array(
-                [state.get(name, 0) for name in self._feature_names["binary"]],
-                dtype=np.int8,
-            )
-        return observation
+            cat[i_id] = self._enum_id(condition, self.side_condition_ids)
+            cont[i_val] = self._normalized(conditions[condition], maximum) if maximum is not None else 1.0
 
     def get_feature(self, observation: dict[str, np.ndarray], name: str):
         """Return one named feature from a structured observation."""
@@ -490,61 +485,54 @@ class HumanVisibleBattleEncoder:
 
     def encode(self, battle) -> dict[str, np.ndarray]:
         """Return configured state without simulator-private opponent information."""
-        state: dict[str, float] = {}
-        if self.config.include_turn:
-            self._set(state, "battle.turn", self._normalized(battle.turn, 100))
-        if self.config.include_mechanics:
-            for name, value in (
-                ("force_switch", battle.force_switch),
-                ("trapped", battle.trapped),
-                ("wait", battle.wait),
-                ("team_preview", battle.teampreview),
-                ("can_mega_evolve", battle.can_mega_evolve),
-                ("can_z_move", battle.can_z_move),
-                ("can_dynamax", battle.can_dynamax),
-                ("can_terastallize", battle.can_tera),
-            ):
-                self._set(state, f"battle.{name}", int(bool(value)))
-        if self.config.include_weather:
-            weather = next(iter(battle.weather), None)
-            self._set(
-                state,
-                "battle.weather_id",
-                self._enum_id(weather, self.weather_ids),
-            )
-        if self.config.include_fields:
-            fields = sorted(
-                self._enum_id(field, self.field_ids) for field in battle.fields
-            )
-            for slot, field_id in enumerate(
-                self._padded(fields, self.config.max_fields)
-            ):
-                self._set(state, f"battle.field_id.{slot}", field_id)
-        if self.config.include_side_conditions:
-            self._encode_side_conditions(battle.side_conditions, "own_side", state)
-            self._encode_side_conditions(
-                battle.opponent_side_conditions, "opponent_side", state
-            )
-        if self.config.include_available_moves:
-            moves = self._padded(
-                list(battle.available_moves), self.config.move_slots, None
-            )
-            for slot, move in enumerate(moves):
-                self._encode_available_move(move, slot, state)
-        if self.config.include_own_team:
-            own_team = self._padded(
-                list(battle.team.values()), self.config.team_size, None
-            )
-            for slot, pokemon in enumerate(own_team):
-                self._encode_pokemon(pokemon, True, f"own_team.{slot}", state)
-        if self.config.include_opponent_team:
-            opponent_team = self._padded(
-                list(battle.opponent_team.values()), self.config.team_size, None
-            )
-            for slot, pokemon in enumerate(opponent_team):
-                self._encode_pokemon(pokemon, False, f"opponent_team.{slot}", state)
+        cfg = self.config
+        cat = np.zeros(self._n_cat, dtype=np.int64) if self._n_cat else None
+        cont = np.zeros(self._n_cont, dtype=np.float32) if self._n_cont else None
+        bin_ = np.zeros(self._n_bin, dtype=np.int8) if self._n_bin else None
 
-        observation = self._assemble(state)
-        if not self.observation_space.contains(observation):
-            raise RuntimeError("Encoded observation does not match its configured Gym space.")
+        if cfg.include_turn:
+            cont[self._idx_turn] = self._normalized(battle.turn, 100.0)
+        if cfg.include_mechanics:
+            m0, m1, m2, m3, m4, m5, m6, m7 = self._idx_mechanics
+            bin_[m0] = 1 if battle.force_switch else 0
+            bin_[m1] = 1 if battle.trapped else 0
+            bin_[m2] = 1 if battle.wait else 0
+            bin_[m3] = 1 if battle.teampreview else 0
+            bin_[m4] = 1 if battle.can_mega_evolve else 0
+            bin_[m5] = 1 if battle.can_z_move else 0
+            bin_[m6] = 1 if battle.can_dynamax else 0
+            bin_[m7] = 1 if battle.can_tera else 0
+        if cfg.include_weather and battle.weather:
+            weather = next(iter(battle.weather), None)
+            cat[self._idx_weather] = self._enum_id(weather, self.weather_ids)
+        if cfg.include_fields and battle.fields:
+            fields = sorted(self._enum_id(field, self.field_ids) for field in battle.fields)
+            for slot_i, field_id in enumerate(fields[: cfg.max_fields]):
+                cat[self._idx_fields[slot_i]] = field_id
+        if cfg.include_side_conditions:
+            self._encode_side_conditions_fast(battle.side_conditions, self._idx_own_side, cat, cont)
+            self._encode_side_conditions_fast(battle.opponent_side_conditions, self._idx_opp_side, cat, cont)
+        if cfg.include_available_moves:
+            for slot_i, move in enumerate(battle.available_moves):
+                if slot_i >= cfg.move_slots:
+                    break
+                self._encode_available_move_fast(move, self._idx_avail_moves[slot_i], cat, cont)
+        if cfg.include_own_team:
+            for slot_i, pokemon in enumerate(battle.team.values()):
+                if slot_i >= cfg.team_size:
+                    break
+                self._encode_pokemon_fast(pokemon, True, self._idx_own_team[slot_i], cat, cont, bin_)
+        if cfg.include_opponent_team:
+            for slot_i, pokemon in enumerate(battle.opponent_team.values()):
+                if slot_i >= cfg.team_size:
+                    break
+                self._encode_pokemon_fast(pokemon, False, self._idx_opp_team[slot_i], cat, cont, bin_)
+
+        observation = {}
+        if cat is not None:
+            observation["categorical"] = cat
+        if cont is not None:
+            observation["continuous"] = cont
+        if bin_ is not None:
+            observation["binary"] = bin_
         return observation

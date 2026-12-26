@@ -146,7 +146,7 @@ def _load_moves(gen: int) -> dict:
     return _load(gen)["moves"]
 
 
-GENERATIONS = (4, 5, 6, 7, 8, 9)
+GENERATIONS = (4, 5, 6, 7, 8, 9, 3)
 _NAMES = {kind: list(dict.fromkeys(name for data in map(_load, GENERATIONS) for name in data[kind]))
           for kind in ("species", "moves", "abilities", "items")}
 ABILITY_IDS = {name: k + 1 for k, name in enumerate(_NAMES["abilities"])}
@@ -349,7 +349,7 @@ class Tables:
 
     def _heals(self, name: str) -> int:
         """What a Berry heals: a fraction of the maximum HP, or a fixed amount if negative"""
-        return {7: 2, 8: 3, 9: 3}.get(self.gen, 8) if name in DISLIKES else dict(sitrusberry=4, oranberry=-10).get(name, 0)
+        return {7: 2, 8: 3, 9: 3}.get(self.gen, 8) if name in DISLIKES else dict(sitrusberry=4 if self.gen > 3 else -30, oranberry=-10).get(name, 0)
 
     def _move_row(self, name: str, move: dict) -> list[int]:
         row = dict.fromkeys(MOVE_COLUMNS, 0)

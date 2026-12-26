@@ -17,7 +17,7 @@ LOG = 128  # the most messages between two choices
 TEXT = dict(
     none="",  # a line that was taken back
     phase="|",
-    move="|move|{who}|{what}|{target}{from_}{notes}", anim="|-anim|{who}|{what}|{target}{notes}",
+    move="|move|{who}|{what}|{target}{called_by}{notes}", anim="|-anim|{who}|{what}|{target}{notes}",
     z_move="|move|{who}|Z-{what}|{target}|[anim]{what}{from_}{notes}", zpower="|-zpower|{who}", zbroken="|-zbroken|{who}",
     replaced="|-heal|{who}|{hp}|[from] move: {move}|[zeffect]", restored_z="|-clearnegativeboost|{who}|[zeffect]",
     switch="|switch|{who}|{details}|{hp}{by_}", drag="|drag|{who}|{details}|{hp}", turn="|turn|{value}", upkeep="|upkeep", win="|win|{winner}",
@@ -92,7 +92,7 @@ TEXT = dict(
     details_silent="|detailschange|{who}|{details}|[silent]", forme_msg="|-formechange|{who}|{species}|[msg]",
     forme_by="|-formechange|{who}|{species}|{from_}",
     forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}", mega="|-mega|{who}|{species}|{stone}",
-    tera="|-terastallize|{who}|{type}")
+    tera="|-terastallize|{who}|{type}", pressure="|-ability|{who}|Pressure|[silent]", cant_call="|cant|{who}|nopp|{move_id}")
 MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
@@ -122,12 +122,13 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "In Gen 8, Court Change Sticky Web counts as lowering your own Speed, and {what} only affects stats lowered by foes.",
          "Transform Mimicry changes you to your original un-transformed types.",
          "If Ogerpon Terastallizes into a type other than Fire, Grass, Rock, or Water, the game crashes.",
-         "If a Terastallized Pokemon uses Roost, it remains Flying-type.", "Dynamaxed Pok\u00e9mon are immune to Destiny Bond.")
+         "If a Terastallized Pokemon uses Roost, it remains Flying-type.", "Dynamaxed Pok\u00e9mon are immune to Destiny Bond.",
+         "In Gen 3, Intimidate does not activate if every target has a Substitute.")
 HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow",
     "stockpile", "leaving", "wish", "darkvoid",
                                                                      "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled",
                                                                      "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry",
-                                                                     "ogerpon", "roost", "bond"))})
+                                                                     "ogerpon", "roost", "bond", "doll"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", dynamax="Dynamax|{gigantamax}", embargo="Embargo",
@@ -224,7 +225,9 @@ class Script:
 
     def __init__(self, tables: Tables, facts, players=("Player 1", "Player 2")):
         self.tables, self.facts, self.players = tables, facts, players
-        self.text = TEXT if tables.gen == 4 else TEXT | MODERN
+        self.text = TEXT if tables.gen < 5 else TEXT | MODERN
+        if tables.gen == 3:
+            self.text = self.text | dict(spite="|-activate|{who}|{full}|{move_id}|{number}")
         if tables.gen == 5:
             self.text = self.text | dict(sub_hit="|-activate|{who}|Substitute|[damage]")
         self.types, self.species = list(tables.type_id), [tables.species.get(name) for name in SPECIES]
@@ -297,6 +300,9 @@ class _Fields(dict):
     def get_move(self):
         return self._name(MOVE_EFFECT + self.number_)
 
+    def get_move_id(self):
+        return list(MOVE_IDS)[self.number_]
+
     def get_slot(self):
         return self.get_move() + (f" {self.script.types[self.b]}" if self.b >= 0 else "")
 
@@ -310,6 +316,9 @@ class _Fields(dict):
         if self.reason_ == Z_POWER:
             return "|[zeffect]"
         return f"|[from] {self._full(self.reason_)}" if self.reason_ else ""
+
+    def get_called_by(self):
+        return self.get_by() if self.tables.gen == 3 and self.reason_ >= MOVE_EFFECT else self.get_from()
 
     def get_because(self):
         return f"|{self._full(self.reason_)}"
@@ -391,7 +400,7 @@ class _Fields(dict):
         cause, new = self.reason_, _STATUS[self.ill]
         if self.tables.gen > 4 and cause == A.synchronize:
             return ""
-        if new == "slp" and (self.tables.gen == 4 or cause >= MOVE_EFFECT):
+        if new == "slp" and (self.tables.gen < 5 or cause >= MOVE_EFFECT):
             return self.get_from() if cause >= MOVE_EFFECT else ""
         if 0 < cause < ITEM_BASE:
             return self.get_from() + self.get_of()
@@ -404,7 +413,7 @@ class _Fields(dict):
         return self._condition(STARTS)
 
     def get_end(self):
-        return self._condition(ENDS)
+        return self._condition(ENDS) + ("|[silent]" if self.effect == V.taunt and self.tables.gen == 3 else "")
 
     def get_fatigue(self):
         if 0 < self.reason_ < ITEM_BASE:

@@ -33,7 +33,7 @@ from .turn import MOVE, SWITCH, WAIT, Z_WAY, way_on_offer
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
-KNOWN = 16  # the most moves kept per Pokemon; more than four are seen when it calls others
+KNOWN = 32  # the most moves kept per Pokemon (16 but in Gen 3); more than four are seen when it calls others
 MIMIC, OTHER = 32 * (TEAM + 2), 512
 UNKNOWN, EMPTY = -1, -2  # items: not known, and the empty string of a request (0 is None)
 FAINTED = 7  # after the engine's statuses
@@ -71,8 +71,8 @@ _RULES = dict(  # number of dimensions
     species_id=1, species_types=2, one_ability=1, base_species=1, type_id=1, gender_id=1, status_id=1, weather_id=1, field_id=1, side_id=1, most=1,
     battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, mega=1, z_crystal=2, fallen=1, boosted=2, variants=2)
 _NUMBERS = ("me", "typed", "recharge", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
-            "attract", "protect", "substitute", "magnitude", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
-            "pulse", "poltergeist", "dynamax", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "move_slots",
+            "attract", "protect", "substitute", "magnitude", "beatup", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
+            "pulse", "poltergeist", "dynamax", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "gen", "move_slots",
             "max_effects", "max_fields", "max_sides",
             "team_size",
             "pp_step", "move_step", "category_step", "actions")
@@ -199,7 +199,7 @@ def most_pp(v: Views, code: int) -> int:
 def full_pp(v: Views, i: int, s: int, ref: int) -> int:
     """``max_pp`` of a known move, which from Gen 5 on is 5 at most for one that came with a Transform"""
     most = most_pp(v, code_of(v, i, s, ref))
-    return wp.where(v[0].adapter == 0 and ref >= 32 * TEAM and ref < MIMIC, wp.min(most, 5), most)
+    return wp.where(v[0].gen > 4 and ref >= 32 * TEAM and ref < MIMIC, wp.min(most, 5), most)
 
 
 @wp.func
@@ -235,7 +235,7 @@ def use_pp(v: Views, i: int, s: int, ref: int, amount: int):
 @wp.func(inline=False)
 def append_move(v: Views, i: int, s: int, at: int, key: int, code: int, pp: int) -> int:
     n = v[0].moves_known[s, at, i] + 0
-    if n >= KNOWN:
+    if n >= v[0].key.shape[2]:
         v[0].problem[i] = 1
         return -1
     v[0].key[s, at, n, i] = key
@@ -737,6 +737,10 @@ def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int
             reveal = False
         elif cause >= MOVE_EFFECT and cause != MOVE_EFFECT + M.pursuit:
             caller = cause - MOVE_EFFECT
+            if v[0].gen == 3 and caller != M.sleeptalk:  # named without "move:", which poke-env knows of three moves only
+                use = caller != M.mirrormove and caller != M.magiccoat
+                reveal = use
+                caller = -1
             reveal = reveal and not calls_unowned(caller) and caller != M.round
             if calls_pledge(caller):
                 caller = -1
@@ -994,6 +998,9 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
         read_ability(v, i, s, k, AS_ONE, 0)
     elif kind == T.ability_boost or kind == T.ability or kind == T.weather_kept:
         read_ability(v, i, s, k, what, 0)
+    elif kind == T.pressure:
+        if s == v[0].me:  # nobody else is told
+            read_ability(v, i, s, k, A.pressure, 0)
     elif kind == T.new_ability:
         read_ability(v, i, s, k, what, cause)
     elif kind == T.restored or kind == T.restored_z:
@@ -1105,7 +1112,7 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
     elif kind == T.immune:
         if cause > 0 and cause < ITEM_BASE:
             set_ability_of(v, i, s, k, cause)
-    elif kind == T.cant or kind == T.damp:
+    elif kind == T.cant or kind == T.cant_call or kind == T.damp:
         v[0].dancing[s, k, i] = 0
         if v[0].status[s, k, i] == SLP:
             v[0].counter[s, k, i] = v[0].counter[s, k, i] + 1
@@ -1125,6 +1132,8 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
         start_effect(v, i, s, k, v[0].protect)
     elif kind == T.sub_hit:
         start_effect(v, i, s, k, v[0].substitute)
+    elif kind == T.beat_up:
+        start_effect(v, i, s, k, v[0].beatup)
     elif kind == T.magnitude:
         start_effect(v, i, s, k, v[0].magnitude)
     elif kind == T.skill_swap:
@@ -1657,6 +1666,7 @@ class Observer:
             else:
                 setattr(v, f"r_{name}", wp.array(np.ascontiguousarray(value), dtype=wp.float32 if name == "move_values" else int, device=device))
         for name, shape in _STATE.items():
+            shape = tuple(KNOWN // 2 if size == KNOWN and engine.tables.gen != 3 else size for size in shape)
             setattr(v, name, wp.zeros((*shape, lanes), dtype=int, device=device))
         v.effects = wp.zeros((2, TEAM, lanes), dtype=Bits, device=device)
         self.view, self._views = v, wp.array([v], dtype=View, device=device)
@@ -1695,7 +1705,7 @@ class Observer:
             ENDS))
         fixed = dict(minimize="MINIMIZE", charge="Charge", yawn="yawn", nightmare="Nightmare", disable="Disable", uproar="Uproar",
         typechange="typechange", slowstart="Slow Start", bide="move: Bide", leechseed="Leech Seed", attract="move: Attract", protect="Protect",
-                     substitute="Substitute", magnitude="move: Magnitude", skillswap="Skill Swap", **{f"perish{n}": f"perish{n}" for n in range(4)},
+                     substitute="Substitute", magnitude="move: Magnitude", beatup="move: Beat Up", skillswap="Skill Swap", **{f"perish{n}": f"perish{n}" for n in range(4)},
                      **{f"stockpile{n}": f"stockpile{n}" for n in range(1, 4)}, typeadd="typeadd", glaiverush="Glaive Rush",
                      protosynthesis="Protosynthesis", quarkdrive="Quark Drive", quickguard="Quick Guard", pulse="Orichalcum Pulse",
                      poltergeist="move: Poltergeist", dynamax="Dynamax", instruct="Instruct", skydrop="Sky Drop", octolock="Octolock",
@@ -1792,7 +1802,7 @@ class Observer:
             fallen=[bit["fallenundefined"], *(bit[f"fallen{n}"] for n in range(1, 6))],
             boosted=[[bit[ability + stat] for stat in BOOSTS[:5]] for ability in ("protosynthesis", "quarkdrive")],
             variants=np.array([words(sum(1 << bit[ability + stat] for stat in BOOSTS[:5])) for ability in ("protosynthesis", "quarkdrive")]),
-            ignored=ignored, normal=type_id[types.index("Normal")], unnamed=type_id[-1], adapter=int(t.gen == 4), type_id=type_id,
+            ignored=ignored, normal=type_id[types.index("Normal")], unnamed=type_id[-1], adapter=int(t.gen == 4), gen=t.gen, type_id=type_id,
             gender_id=[enum(gender, encoder.gender_ids) for gender in (PokemonGender.NEUTRAL, PokemonGender.MALE, PokemonGender.FEMALE)],
             status_id=[0, *(enum(Status[statuses[k].upper()], encoder.status_ids) for k in range(1, FAINTED)), enum(Status.FNT, encoder.status_ids)],
             weather_id=[enum(Weather[name.upper()], encoder.weather_ids) if name in WEATHERS else 0 for name in CONDITIONS],

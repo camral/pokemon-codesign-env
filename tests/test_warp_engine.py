@@ -175,12 +175,13 @@ def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
     return out
 
 
-def joined(lines: list[str]) -> list[str]:
-    """Showdown's lines without the second copy of a line made for one side"""
+def joined(lines: list[str], side: int | None = None) -> list[str]:
+    """Showdown's lines without the second copy of a line made for one side, nor a line that only the other side gets"""
     kept, k = [], 0
     while k < len(lines):
         if lines[k].startswith("|split|"):
-            kept.append(lines[k + 1])
+            if lines[k + 2] or side is None or lines[k] == f"|split|p{side + 1}":
+                kept.append(lines[k + 1])
             k += 3
         else:
             kept.append(lines[k])
@@ -262,7 +263,7 @@ class PokeEnv:
 
     def update(self, lines: list[str], request: str | None):
         try:
-            for message in self.adapter.adapt([[">battle-1"], *(line.split("|") for line in joined(lines))])[1:]:
+            for message in self.adapter.adapt([[">battle-1"], *(line.split("|") for line in joined(lines, self.side))])[1:]:
                 if len(message) < 2 or message[1] == "bigerror" or message[1] in Player.MESSAGES_TO_IGNORE:
                     continue
                 if message[1] == "win":
@@ -725,7 +726,7 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
     if "newer" in chosen:
         chosen = NEWER
     pools = {kind: chosen[kind].split() if chosen.get(kind) else names for kind, names in every.items()}
-    if tables.gen > 4:
+    if tables.gen != 4:
         learned = {to_id_str(move) for move in designs_of(tables.gen)["catalog"]["seen"]["moves"]}  # a trainer of an older League may use them all
         pools = {kind: [name for name in names if name in every[kind] and (kind != "move" or name in learned)] for kind, names in pools.items()}
     if chosen.get("stones"):
@@ -763,8 +764,8 @@ def test_random_teams_match_showdown(gen):
         assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
 
 
-GENS = [4, 5, 6, 7, 8, 9]
-SEEN = (4, 5, 6, 7, 8, 9)  # the generations whose observations the engine makes
+GENS = [3, 4, 5, 6, 7, 8, 9]
+SEEN = (3, 4, 5, 6, 7, 8, 9)  # the generations whose observations the engine makes
 
 
 @needs_showdown
@@ -773,7 +774,7 @@ def test_battles_match_showdown(gen, pool):
     rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(gen), gen in SEEN
     encoder = encoder_of(gen) if seen else None
     pools = pools_of(tables, POOLS[pool])
-    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals")) or (gen == 4 and ("newer" in pool or pool.startswith("previewed"))) or (gen != 9 and pool == "older trainers"):
+    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals")) or (gen < 5 and ("newer" in pool or pool.startswith("previewed"))) or (gen != 9 and pool == "older trainers"):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]

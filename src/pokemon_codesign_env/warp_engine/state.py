@@ -32,7 +32,8 @@ AC = type("AC", (), {name: k for k, name in enumerate(("breakable", "notrace", "
 FIRST_SIDE, SIDE_COUNT, FIRST_FIELD = CONDITION_IDS[SIDE_CONDITIONS[0]], len(SIDE_CONDITIONS), CONDITION_IDS[FIELD_CONDITIONS[0]]  # effect ids
 FIELD_COUNT, SLOT_COUNT = len(FIELD_CONDITIONS), len(SLOT_CONDITIONS)
 FX = type("FX", (), dict(confused=CONFUSED, recoil=RECOIL, drain=DRAIN, z_power=Z_POWER, move=MOVE_EFFECT))
-REGRESSES, BONDED, HERO_TOLD = 1, 2, 4  # marks: the set's species comes back when it faints; Battle Bond has worked; Zero to Hero was told
+REGRESSES, BONDED, HERO_TOLD, LOAFS = 1, 2, 4, 8  # LOAFS: Truant's turn in Gen 3.
+# marks: the set's species comes back when it faints; Battle Bond has worked; Zero to Hero was told
 LOCKS = wp.types.vector(length=7, dtype=int)(V.lockedmove, V.twoturnmove, V.mustrecharge, V.bide, V.uproar, V.rollout, V.iceball)
 
 IS_Z, STRONG, IS_MAX = 1, 2, 4  # bits of ``powered``: ``isZ``, ``isZOrMaxPowered``, ``isMax``
@@ -79,7 +80,7 @@ STATE = dict(
     z_used=(2,), dynamax_used=(2,), way=(2,), way_now=(), last_powered=(2,), battle_last_powered=(),
     tera=(2,), tera_used=(2,), stellar_used=(2,), tera_shown=(2,),
     left_speed=(2, TEAM),  # the speed that a Pokemon left the field with
-    marks=(2, TEAM),  # REGRESSES, BONDED and HERO_TOLD
+    marks=(2, TEAM),  # REGRESSES, BONDED, HERO_TOLD and LOAFS
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
@@ -95,6 +96,7 @@ STATE = dict(
     mv=(len(COLUMN),), moving=(), at_self=(), user=(), aim=(), battle_last_move=(), absent=(), call=(4,), frames=(3,
             6),  # moves waiting for the move they called: row, user, how they go on
     # Battle
+    claw=(),  # Gen 3 draws once per turn whether Quick Claw works, for everybody
     turn=(), mid_turn=(), ended=(), winner=(), clock=(), bench_source=(), problem=(), faints=(), faint_side=(4,), faint_source=(4,),
     faint_effect=(4,),
     exit_hp=(2,),  # the HP before the end of the turn or before entering, for Emergency Exit
@@ -604,7 +606,7 @@ def see_types(b: Batch, i: int, s: int):
 @wp.func
 def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
     """``setType``"""
-    if b[0].gen == 4 and has_ability(b, i, s, A.multitype):
+    if b[0].gen < 5 and has_ability(b, i, s, A.multitype):
         return False
     number = b[0].species_table[b[0].forme[s, i], 0]
     if b[0].gen > 4 and (number == 493 or number == 773):  # Arceus, Silvally
@@ -621,7 +623,7 @@ def set_type(b: Batch, i: int, s: int, kind: int) -> bool:
 @wp.func(inline=False)
 def grounded(b: Batch, i: int, s: int, ignore_flying: bool) -> bool:
     """``isGrounded``"""
-    if has(b, i, 0, V.gravity) or has(b, i, s, V.ingrain) or has(b, i, s, V.smackdown):
+    if has(b, i, 0, V.gravity) or (has(b, i, s, V.ingrain) and b[0].gen > 3) or has(b, i, s, V.smackdown):
         return True
     if held(b, i, s) == I.ironball and not ignores_item(b, i, s):
         return True

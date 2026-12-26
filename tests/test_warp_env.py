@@ -232,7 +232,7 @@ def test_tensors_are_kept_and_moved_safely():
 
 
 def test_what_the_engine_does_not_play():
-    for kind in (dict(opponent="league", generation=3), dict(opponent="league", generation=1)):
+    for kind in (dict(opponent="league", generation=2), dict(opponent="league", generation=1)):
         with pytest.raises(NotImplementedError, match="backend='showdown'"):
             WarpVecEnv(2, **kind)
     with pytest.raises(ValueError, match="at most 6"):
@@ -240,7 +240,7 @@ def test_what_the_engine_does_not_play():
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen, difficulty", [(4, None), (4, 1), (5, 1), (6, None), (6, 1), (7, 1), (8, 1), (9, None), (9, 1)])
+@pytest.mark.parametrize("gen, difficulty", [(3, 1), (4, None), (4, 1), (5, 1), (6, None), (6, 1), (7, 1), (8, 1), (9, None), (9, 1)])
 def test_replays_are_showdowns_logs(gen, difficulty):
     kind = dict(opponent={4: "random", 6: "max_base_power", 9: "simple_heuristics"}[gen]) if difficulty is None else dict(opponent="league", generation=gen, difficulty=difficulty)
     env, battles = WarpVecEnv(24, render_mode="html", **kind), []

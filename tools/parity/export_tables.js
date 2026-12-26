@@ -74,7 +74,7 @@ for (const move of dex.moves.all().filter(entry => offered(entry) && !entry.plac
 		if (value !== false || key === 'ignoreImmunity' && 'ignoreImmunity' in dex.data.Moves[move.id]
       || key === 'willCrit') facts[key] = value; // false is not the default here
 	}
-	const lists = { ...(gen === 4 && flinches.has(move.id) && { kingsrock: 1 }), ...(gen === 4 && unmirrored.has(move.id) && { nomirror: 1 }) };
+	const lists = { ...(gen < 5 && flinches.has(move.id) && { kingsrock: 1 }), ...(gen < 5 && unmirrored.has(move.id) && { nomirror: 1 }) };
 	const flags = { ...move.flags, ...lists };
 	if (!real(move)) delete flags.metronome; // it does not call these
 	if (gen === 7) Object.assign(facts, move.isZ && { isZ: true }, move.zMove && { zMove: move.zMove });
@@ -176,4 +176,4 @@ for (const id of named) {
 }
 const types = Object.fromEntries(dex.types.all().filter(real).map(type => [type.name, type.damageTaken]));
 const natures = Object.fromEntries(dex.natures.all().map(nature => [nature.id, [nature.plus || null, nature.minus || null]]));
-process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures, random: gen === 4 ? randomTeams() : modernRandomTeams() }) + '\n');
+process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures, random: gen < 5 ? randomTeams() : modernRandomTeams() }) + '\n');

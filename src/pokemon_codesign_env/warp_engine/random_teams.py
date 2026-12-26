@@ -1,5 +1,6 @@
 """Showdown's generators of random teams as kernels: the same seed gives the same team. This file has ``RandomTeams`` for every generation, and the
-Gen 4 generator (data/random-battles/gen4/teams.ts); those of Gens 5 to 9 are in ``random_teams_5`` to ``random_teams_9``.
+Gen 4 generator (data/random-battles/gen4/teams.ts); that of Gen 3 is in ``random_teams_3``, those of Gens 5 to 9 are in ``random_teams_5`` to
+``random_teams_9``.
 
 Its data is the ``random`` part of the generation's JSON. The code keeps the names and the order of the original, because every draw and the order
 of every list decide what comes next. A list that ``fastPop`` shortens moves its last member into the gap.
@@ -16,8 +17,8 @@ from .tables import ABILITY_IDS, CATEGORIES, GENDERS, HIDDEN_TYPES, ITEM_IDS, MO
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
-ROLES = ("Fast Attacker", "Setup Sweeper", "Wallbreaker", "Bulky Attacker", "Bulky Setup", "Bulky Support", "Fast Support", "Staller")
-FAST_ATTACKER, SETUP_SWEEPER, WALLBREAKER, BULKY_ATTACKER, BULKY_SETUP, BULKY_SUPPORT, FAST_SUPPORT, STALLER = range(len(ROLES))
+ROLES = ("Fast Attacker", "Setup Sweeper", "Wallbreaker", "Bulky Attacker", "Bulky Setup", "Bulky Support", "Fast Support", "Staller", "Berry Sweeper", "Generalist")
+FAST_ATTACKER, SETUP_SWEEPER, WALLBREAKER, BULKY_ATTACKER, BULKY_SETUP, BULKY_SUPPORT, FAST_SUPPORT, STALLER, BERRY_SWEEPER, GENERALIST = range(len(ROLES))
 POOL, ABILITIES = 16, 3  # the most moves in a pool and abilities in a set
 
 # The lists of the original
@@ -39,9 +40,11 @@ INCOMPATIBLE = (  # "status" stands for every status move
 NAMED = ("aromatherapy bellydrum calmmind counter explosion facade fakeout focuspunch gyroball hail healbell healingwish judgment "
          "leafstorm lightscreen megahorn metalburst outrage protect pursuit raindance rapidspin reflect rest seismictoss selfdestruct "
          "sleeptalk solarbeam spikes spore stealthrock substitute suckerpunch sunnyday switcheroo toxic toxicspikes transform trick "
-         "trickroom uturn volttackle waterspout wish").split()
+         "trickroom uturn volttackle waterspout wish batonpass bulkup dragondance endure flail hypnosis reversal swordsdance").split()
 MONS = ("aerodactyl cloyster delibird dewgong ditto farfetchd giratinaorigin groudon honchkrow jirachi latias latios marowak metagross "
-         "palkia parasect pikachu rampardos shedinja shuckle smeargle toxicroak tyranitar hippowdon abomasnow wobbuffet yanmega").split()
+         "palkia parasect pikachu rampardos shedinja shuckle smeargle toxicroak tyranitar hippowdon abomasnow wobbuffet yanmega "
+        "armaldo blaziken crobat deoxys deoxysattack dodrio forretress furret heracross hitmonlee linoone medicham primeape raticate unown "
+        "yanma").split()
 FACTS = ("row", "hidden", "type", "category", "power", "priority", "no_stab", "damaging", "in_recovery", "in_setup",
          "skilllink", "recoil", "setup", "hazards", "recovery")  # the last five as ``MoveCounter`` counts them
 MON = ("species", "base", "level", "first_set", "sets", "item", "cosmetic", "cosmetics", "type_1", "type_2", "hp", "atk", "def_", "spa",
@@ -75,7 +78,7 @@ class Generator:
     bases: wp.array2d(dtype=int)  # [base species, first mon and number of mons]
     formes: wp.array(dtype=int)  # the mons by base species
     start: wp.array(dtype=int)  # the base species to draw from
-    sets: wp.array2d(dtype=int)  # [set, (role, preferred type, number of abilities, number of moves)]
+    sets: wp.array2d(dtype=int)  # [set, (role, preferred type, number of abilities, number of moves, second preferred type)]
     set_moves: wp.array2d(dtype=int)
     set_abilities: wp.array2d(dtype=int)
     pairs: wp.array2d(dtype=int)
@@ -655,6 +658,14 @@ def random_set(g: Gen, b: Batch, i: int, s: int, slot: int, mon: int, team: Team
             if hit_points(g[0].mon[mon, N.hp], hp_iv, hp_ev, level) % part == 0:
                 break
             hp_ev -= 4
+    write_set(g, b, i, s, slot, mon, species, ability, item, hidden, hp_ev, c)
+
+
+@wp.func(inline=False)
+def write_set(g: Gen, b: Batch, i: int, s: int, slot: int, mon: int, species: int, ability: int, item: int, hidden: int, hp_ev: int, c: Count):
+    """The end of ``randomSet``: the spreads, the order of the moves and the rest. ``hidden`` is the type of a Hidden Power, or -1."""
+    size = g[0].size[i] + 0
+    level = g[0].mon[mon, N.level]
     kind_bits = int(0)
     power_bits = int(0)
     for stat in range(6):  # HP, then STATS
@@ -711,6 +722,32 @@ def clash(first: int, second: int) -> bool:
 
 
 @wp.func(inline=False)
+def crowded(g: Gen, b: Batch, i: int, s: int, mon: int, chosen: Slots, size: int, level_100: int) -> bool:
+    """Whether the team has too many of its types, weaknesses or Pokemon of level 100 already"""
+    skip = bool(False)
+    for kind in range(g[0].types.shape[0]):
+        alike = int(0)
+        weak = int(0)
+        doubly = int(0)
+        for k in range(size):
+            other = chosen[k]
+            alike += int(has_type(g, other, kind))
+            weak += int(g[0].weak[other, kind] > 0)
+            doubly += int(g[0].weak[other, kind] > 1)
+            if kind == T.fire and g[0].weak[other, kind] == 0 and b[0].start_ability[s, k, i] == A.dryskin:
+                weak += 1
+        if has_type(g, mon, kind) and alike >= 2:
+            skip = True
+        if g[0].weak[mon, kind] > 0 and weak >= 3:
+            skip = True
+        if g[0].weak[mon, kind] > 1 and doubly >= 1:
+            skip = True
+        if kind == T.fire and g[0].weak[mon, kind] == 0 and g[0].mon[mon, N.dry_skin] != 0 and weak >= 3:
+            skip = True
+    return skip or (g[0].mon[mon, N.level] == 100 and level_100 >= 1)
+
+
+@wp.func(inline=False)
 def random_team(g: Gen, b: Batch, i: int, s: int):
     """``randomTeam``"""
     random(g, i, g[0].types.shape[0])  # the type of a Monotype team
@@ -733,28 +770,7 @@ def random_team(g: Gen, b: Batch, i: int, s: int):
             other = chosen[k]
             if g[0].mon[other, N.base] == base or clash(g[0].named[mon], g[0].named[other]) or clash(g[0].named[other], g[0].named[mon]):
                 skip = True
-        for kind in range(g[0].types.shape[0]):
-            alike = int(0)
-            weak = int(0)
-            doubly = int(0)
-            for k in range(size):
-                other = chosen[k]
-                alike += int(has_type(g, other, kind))
-                weak += int(g[0].weak[other, kind] > 0)
-                doubly += int(g[0].weak[other, kind] > 1)
-                if kind == T.fire and g[0].weak[other, kind] == 0 and b[0].start_ability[s, k, i] == A.dryskin:
-                    weak += 1
-            if has_type(g, mon, kind) and alike >= 2:
-                skip = True
-            if g[0].weak[mon, kind] > 0 and weak >= 3:
-                skip = True
-            if g[0].weak[mon, kind] > 1 and doubly >= 1:
-                skip = True
-            if kind == T.fire and g[0].weak[mon, kind] == 0 and g[0].mon[mon, N.dry_skin] != 0 and weak >= 3:
-                skip = True
-        if g[0].mon[mon, N.level] == 100 and level_100 >= 1:
-            skip = True
-        if skip:
+        if skip or crowded(g, b, i, s, mon, chosen, size, level_100):
             continue
         random_set(g, b, i, s, size, mon, team)
         chosen[size] = mon
@@ -780,8 +796,8 @@ def generate(g: Gen, b: Batch, side: int, mask: wp.array(dtype=bool)):
         random_team(g, b, i, side)
 
 
-def build(engine, seeds: np.ndarray) -> Generator:
-    """The data of the Gen 4 generator"""
+def build(engine, seeds: np.ndarray, recovery: str = RECOVERY, setup: str = SETUP, pairs=MOVE_PAIRS, incompatible=INCOMPATIBLE) -> Generator:
+    """The data of the Gen 4 generator, or of an older one with its own lists"""
     t, lanes, device = engine.tables, engine.lanes, engine.device
     g, data = Generator(), t.random
     moves = [*NAMED, *(name for name in data["moves"] if name not in NAMED)]
@@ -797,7 +813,7 @@ def build(engine, seeds: np.ndarray) -> Generator:
         row = dict(row=MOVE_IDS["hiddenpower" if hidden else name], hidden=hidden,
                    type=TYPES.index(move["type"]) if move["type"] in TYPES else -1,
                    category=CATEGORIES[move["category"]], power=move["power"], priority=move["priority"], no_stab=name in data["noStab"],
-                   damaging=move["damaging"], in_recovery=name in RECOVERY.split(), in_setup=name in SETUP.split()) | move["counts"]
+                   damaging=move["damaging"], in_recovery=name in recovery.split(), in_setup=name in setup.split()) | move["counts"]
         return [int(row.get(column, 0)) for column in FACTS]
     g.move = number([facts(name) for name in moves])
     bases = list(dict.fromkeys(t.species[name]["baseSpecies"] for name in mons))
@@ -820,14 +836,14 @@ def build(engine, seeds: np.ndarray) -> Generator:
     g.types = number([t.type_id[name] for name in TYPES])
     g.weak = number([[sum(t.effect[t.type_id[attack], t.type_id[kind]] for kind in t.species[name]["types"]) for attack in TYPES]
                      for name in mons])
-    g.sets = number([[ROLES.index(x["role"]), TYPES.index(x["preferredTypes"][0]) if x.get("preferredTypes") else -1, len(x["abilities"]),
-                      len(x["movepool"])] for x in sets])
-    assert all(len(x.get("preferredTypes", ())) <= 1 for x in sets)
+    preferred = [[*(TYPES.index(kind) for kind in x.get("preferredTypes", ())), -1, -1] for x in sets]
+    g.sets = number([[ROLES.index(x["role"]), kinds[0], len(x["abilities"]), len(x["movepool"]), kinds[1]] for x, kinds in zip(sets, preferred)])
+    assert all(len(kinds) <= (4 if t.gen < 4 else 3) for kinds in preferred)
     g.set_moves = number([padded([at[move] for move in x["movepool"]], POOL) for x in sets])
     g.set_abilities = number([padded([ABILITY_IDS[ability] for ability in x["abilities"]], ABILITIES) for x in sets])
-    g.pairs = number([[at[name] if name in at else -2 for name in pair.split()] for pair in MOVE_PAIRS])
+    g.pairs = number([[at[name] if name in at else -2 for name in pair.split()] for pair in pairs])
     lists = [[at[name] for name in (data["statusMoves"] if side == "status" else side.split()) if name in data["moves"]]
-             for rule in INCOMPATIBLE for side in rule]
+             for rule in incompatible for side in rule]
     g.rules = number([padded([len(x), *x], 1 + max(map(len, lists))) for x in lists])
     g.listed = number([[int(k in x) for k in range(len(moves))] for x in lists])
     g.hidden_ivs = number([[data["hiddenIvs"].get(name, {}).get(stat, 31) for stat in ("hp", *STATS)] for name in TYPES])
@@ -841,7 +857,7 @@ class RandomTeams:
     """Fills one side of an engine's battles with teams of its generation's random battles. ``seeds`` are four 16-bit numbers per lane."""
 
     def __init__(self, engine, seeds: np.ndarray):
-        module = import_module(".random_teams" + (f"_{engine.tables.gen}" if engine.tables.gen > 4 else ""), __package__)
+        module = import_module(".random_teams" + ("" if engine.tables.gen == 4 else f"_{engine.tables.gen}"), __package__)
         self.engine, self.generator, self._generate = engine, module.build(engine, seeds), module.generate
         self._gen = wp.array([self.generator], dtype=module.Generator, device=engine.device)
 

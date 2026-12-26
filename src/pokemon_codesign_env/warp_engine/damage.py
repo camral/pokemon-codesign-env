@@ -164,10 +164,20 @@ def accuracy_factor(b: Batch, i: int, u: int, t: int, effect: int, holder: int) 
 
 
 @wp.func
+def special_type(b: Batch, i: int, kind: int) -> int:
+    """Whether moves of a type are special before Gen 4: 0 physical, 1 special, 2 no type at all"""
+    if kind == b[0].no_type:
+        return 2
+    if kind == b[0].fire or kind == b[0].water or kind == b[0].grass or kind == b[0].ice or kind == b[0].electric or kind == b[0].dark:
+        return 1
+    return wp.where(kind == b[0].psychic or kind == b[0].dragon, 1, 0)
+
+
+@wp.func
 def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure: bool) -> wp.float64:
     """The ``ModifyAccuracy`` event. With ``sure`` the accuracy is ``true``, which no handler changes."""
     h = collect(b, i, EV.ModifyAccuracy, t, u)
-    if b[0].absent[i] != 0 and b[0].gen == 4:
+    if b[0].absent[i] != 0 and b[0].gen < 5:
         slot = b[0].absent[i] - 1
         ability = b[0].base_ability[u, slot, i]
         item = b[0].item[u, slot, i]
@@ -205,7 +215,9 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
         elif effect == A.compoundeyes:
             modifier = chain(modifier, 5324)
         elif effect == A.hustle:
-            if mv(b, i, C.category) == 0:
+            if b[0].gen == 3 and special_type(b, i, mv(b, i, C.type)) == 0:
+                modifier = chain(modifier, 3277)
+            elif b[0].gen > 3 and mv(b, i, C.category) == 0:
                 modifier = chain(modifier, 3276)
         elif effect == A.sandveil:
             if weather(b, i) == V.sandstorm:
@@ -216,6 +228,8 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
         elif effect == A.tangledfeet:
             if has(b, i, t, V.confusion):
                 modifier = chain(modifier, 2048)
+        elif effect == I.laxincense and b[0].gen == 3:
+            value = value * wp.float64(0.95)
         elif effect == I.brightpowder or effect == I.laxincense:
             value = tenths(value, 9)
         elif effect == I.widelens:
@@ -342,6 +356,8 @@ def hits(b: Batch, i: int, u: int, t: int) -> bool:
             if lead < 0:
                 return False
             accuracy = wp.float64(30 + lead)
+        elif b[0].gen == 3:
+            accuracy = stage_accuracy(b, i, u, t)
     else:
         if not sure:
             accuracy = stage_accuracy(b, i, u, t)
@@ -527,7 +543,7 @@ def move_power(b: Batch, i: int, u: int, t: int) -> int:
         return 5 + beat_up_attack(b, i, u) // 10
     if (row == M.crushgrip or row == M.wringout) and b[0].gen > 4:
         return wp.max((120 * (100 * (hp(b, i, t) * 4096 // max_hp(b, i, t))) + 2047) // 4096 // 100, 1)
-    if (row == M.flail or row == M.reversal) and b[0].gen > 4:
+    if (row == M.flail or row == M.reversal) and b[0].gen != 4:
         return flail_modern(wp.max(hp(b, i, u) * 48 // max_hp(b, i, u), 1))
     if row == M.beatup:
         return wp.where(mv(b, i, C.allies) == 0, NULL, 10)
@@ -536,7 +552,7 @@ def move_power(b: Batch, i: int, u: int, t: int) -> int:
     if row == M.flail or row == M.reversal:
         return flail_power(wp.max(hp(b, i, u) * 64 // max_hp(b, i, u), 1))
     if row == M.furycutter:
-        if not has(b, i, u, V.furycutter) or mv(b, i, C.hit) == 1:
+        if not has(b, i, u, V.furycutter) or (mv(b, i, C.hit) == 1 and b[0].gen > 3):
             add_volatile(b, i, u, V.furycutter, u, FX.move + M.furycutter)
         return wp.clamp(power * data(b, i, u, V.furycutter), 1, 160)
     if row == M.payback and b[0].gen > 4:
@@ -783,7 +799,7 @@ def final_phase(b: Batch, i: int, u: int, t: int, value: int) -> int:
         elif effect == V.fly or (effect == V.bounce and b[0].gen > 4):
             factor = wp.where(row == M.gust or row == M.twister, 8192, 0)
         elif effect < CB:  # a Berry that weakens one type
-            if b[0].gen == 4 and effect == I.chopleberry and mv(b, i, C.crashing) != 0:
+            if b[0].gen < 5 and effect == I.chopleberry and mv(b, i, C.crashing) != 0:
                 continue
             kind = b[0].item_table[effect, IC.resists]
             reached = not has(b, i, t, V.substitute) or mv(b, i, C.bypasssub) != 0 or (mv(b, i, C.infiltrates) != 0 and b[0].gen > 5)
@@ -830,11 +846,15 @@ def formula(b: Batch, i: int, u: int, t: int, power: int) -> int:
     if status(b, i, u) == BRN and value != 0 and physical and not has_ability(b, i, u, A.guts):
         value = modify(value, 2048)
     value = power_event(b, i, EV.ModifyDamagePhase1, u, t, value)
-    value = power_event(b, i, EV.WeatherModifyDamage, u, t, value) + 2
+    value = power_event(b, i, EV.WeatherModifyDamage, u, t, value)
+    if b[0].gen == 3 and physical:
+        value = wp.max(value, 1)
+    value += 2
     if critical:
         value *= 2
     value = second_phase(b, i, u, t, value)
-    value = value * (100 - roll(b, i, 16)) // 100
+    if b[0].gen > 3:
+        value = value * (100 - roll(b, i, 16)) // 100
     if kind != b[0].no_type:
         stab = 4096
         if has_type(b, i, u, kind):
@@ -848,6 +868,8 @@ def formula(b: Batch, i: int, u: int, t: int, power: int) -> int:
         if critical:
             say(b, i, T.crit, t)
     value = final_phase(b, i, u, t, halved(value, strong))
+    if b[0].gen == 3:
+        value = value * (100 - roll(b, i, 16)) // 100
     return wp.max(value, 1)
 
 
@@ -978,7 +1000,7 @@ def get_damage(b: Batch, i: int, u: int, t: int, may_crit: bool) -> int:
     if move_immune(b, i, t, mv(b, i, C.type), mv(b, i, C.ignores_immunity)):
         return FALSE
     if mv(b, i, C.ohko) != 0:
-        return max_hp(b, i, t)
+        return wp.where(b[0].gen > 3, max_hp(b, i, t), hp(b, i, t))
     fixed = mv(b, i, C.fixed_damage)
     if fixed == 0:
         amount = callback_damage(b, i, u, t)

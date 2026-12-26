@@ -43,7 +43,8 @@ VOLATILES = ("allyswitch", "aquaring", "followme", "attract", "autotomize", "ban
              "rollout", "rolloutstorage", "roost",
              "shadowforce", "skullbash", "skyattack", "snatch", "solarbeam", "stall", "stockpile", "substitute", "substitutebroken", "taunt",
              "torment", "trapped", "trapper", "truant",
-             "twoturnmove", "unburden", "uproar", "watersport", "whitemist", "yawn", "zenmode")  # whitemist: Mist as Gen 2 has it, a volatile
+             "twoturnmove", "unburden", "uproar", "watersport", "whitemist", "yawn", "zenmode", "fakepartiallytrapped", "invulnerability",
+             "partialtrappinglock")  # whitemist: Mist as Gen 2 has it, a volatile
 SIDE_CONDITIONS = ("auroraveil", "craftyshield", "gmaxcannonade", "gmaxsteelsurge", "gmaxvinelash", "gmaxvolcalith", "gmaxwildfire", "lightscreen",
     "luckychant",
                    "matblock", "mist", "quickguard", "reflect", "safeguard", "spikes", "stealthrock", "stickyweb", "tailwind", "toxicspikes",
@@ -146,7 +147,7 @@ def _load_moves(gen: int) -> dict:
     return _load(gen)["moves"]
 
 
-GENERATIONS = (4, 5, 6, 7, 8, 9, 3, 2)
+GENERATIONS = (4, 5, 6, 7, 8, 9, 3, 2, 1)
 _NAMES = {kind: list(dict.fromkeys(name for data in map(_load, GENERATIONS) for name in data[kind]))
           for kind in ("species", "moves", "abilities", "items")}
 ABILITY_IDS = {name: k + 1 for k, name in enumerate(_NAMES["abilities"])}

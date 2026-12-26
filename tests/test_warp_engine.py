@@ -55,14 +55,14 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
         name = rng.choice(pools["species"])
         if tables.species[name]["num"] in pools.get("stones", ()) and rng.random() < 0.8:
             item = rng.choice(pools["stones"][tables.species[name]["num"]])
-        moves = rng.sample(pools["move"], rng.randint(1, 4))
+        moves = rng.sample(pools["move"], min(rng.randint(1, 4), len(pools["move"])))
         if pools.get("crystals") and rng.random() < 0.9:
             by_type, own = pools["crystals"]
             if name in own and rng.random() < 0.7:
                 item, moves[0] = own[name][0], own[name][1] if own[name][1] not in moves else moves[0]
             else:
                 item = by_type.get(list(tables.type_id)[tables.moves[MOVE_IDS[rng.choice(moves)], COLUMN["type"]]], item)
-        return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)) if tables.gen > 2 else "serious",
+        return dict(species=name, level=rng.choice(pools["level"]), nature=rng.choice(sorted(tables.natures)) if tables.gen > 2 else "serious",
                     moves=moves,
                     ability="noability" if tables.gen < 3 else rng.choice(pools["ability"] if not pools.get("own") or rng.random() < 0.1 else tables.species[name]["abilities"]),
                     item=item, happiness=rng.choice([255, 255, 0, 100]), shiny=rng.random() < 0.1,
@@ -90,7 +90,7 @@ def packed(team: list[dict], tables: Tables) -> str:
     def one(mon):
         spread = [",".join(str(mon[key][stat]) for stat in STATS) for key in ("evs", "ivs")]
         ability = mon["ability"] or "noability" * (tables.gen < 3)  # as the validator does: an empty one would become the species' first
-        return "|".join([mon["species"], "", mon["item"], ability, ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"],
+        return "|".join([mon["species"], "", mon["item"], ability, ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"] or "",
                          spread[1], "S" if mon.get("shiny") else "", str(mon["level"]),
                          f"{mon['happiness']},{mon.get('hpType') or ''},{state(mon) if 'hp' in mon else ''},{'G' if mon.get('gigantamax') else ''},,{mon.get('teraType') or ''}"])
 
@@ -131,7 +131,8 @@ def play_in_showdown(records: list[dict]) -> list[dict]:
 SHAPES = dict(hp=(2, 6), max_hp=(2, 6), status=(2, 6), status_time=(2, 6), item=(2, 6), pp=(2, 6, 4), order=(2, 6), boosts=(2, 7), request=(2,),
               on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)),
               data=(2, len(CONDITIONS)), ability=(2,), forme=(2,), types=(2, 2), extra_type=(2,), stat=(2, 5), speed=(2,), slot_move=(2,
-                      4), last_move=(2,), last_item=(2,), legal=(2, 26))
+                      4), last_move=(2,), last_item=(2,), legal=(2, 26),
+              modified=(2, 5), last_damage=())  # these two only in Gen 1
 KEPT = {"confusion", "stall", "substitute", "stockpile", "furycutter", "rollout", "iceball", "metronome", "bide", "spikes", "toxicspikes", "encore",
         "disable", "choicelock", "twoturnmove", "lockedmove", "gmaxchistrike", "residualdmg"}
 UNKEPT = [k for k, name in enumerate(CONDITIONS) if name not in KEPT]
@@ -149,6 +150,7 @@ def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
     out = dict(seed=np.array([int(x) for x in state["seed"].split(",")]), turn=np.array(state["turn"]), ended=np.array(int(state["ended"])))
     out |= {name: np.zeros(shape, dtype=int) for name, shape in SHAPES.items()}
     out["slot_move"][:] = -1
+    out["last_damage"] = np.array(state["lastDamage"])
 
     def put(s, conditions):
         for name, (duration, value) in conditions.items():
@@ -170,6 +172,7 @@ def flat(state: dict, tables: Tables) -> dict[str, np.ndarray]:
         out["types"][s] = [*(tables.type_id.get(kind, tables.no_type + (kind == "???")) for kind in side["types"]), tables.no_type][:2]
         out["extra_type"][s] = 1 + tables.type_id[side["added"]] if side["added"] else 0
         out["stat"][s] = side["stats"]
+        out["modified"][s] = side["modified"] or 0
         out["slot_move"][s, :len(side["moves"])] = [MOVE_IDS[name] for name in side["moves"]]
         out["last_move"][s] = {"": -1, "recharge": -2}.get(side["lastMove"], MOVE_IDS.get(side["lastMove"], 0))
         out["last_item"][s] = ITEM_IDS.get(side["lastItem"], 0)
@@ -243,7 +246,7 @@ def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
             pairs = [(got, expected)]
             if name in ("order", "max_hp"):  # empty places have no meaning
                 pairs = [(got[s][:len(side["mons"])], expected[s][:len(side["mons"])]) for s, side in enumerate(state["sides"])]
-            elif name in ("ability", "forme", "types", "extra_type", "stat", "speed", "last_move", "boosts"):  # nor has the place of a fainted Pokemon
+            elif name in ("ability", "forme", "types", "extra_type", "stat", "modified", "speed", "last_move", "boosts"):  # nor has the place of a fainted Pokemon
                 pairs = [(got[s], expected[s]) for s in range(2) if in_play[lane, s]]
             if not all(np.array_equal(x, y) for x, y in pairs):
                 where = [f"{index if name not in ('on', 'turns', 'data') else [index[0], CONDITIONS[index[1]]]}: warp {x[tuple(index)] if x.ndim else x} showdown {y[tuple(index)] if y.ndim else y}" for x, y in pairs
@@ -428,6 +431,16 @@ POOLS = {
                    item=" ".join(["leftovers", "stickybarb", *(f"{name}plate" for name in PLATES)]),
                    move="judgment stealthrock transform conversion uturn trick thief skillswap hiddenpower toxicspikes knockoff"),
     "carried over": {},
+    # Only for Gen 1
+    "first locks": dict(move="wrap bind clamp firespin bide rage thrash petaldance hyperbeam dig fly skyattack metronome mirrormove haze rest hypnosis thunderwave "
+                             "icebeam disable swift counter"),
+    "first dolls": dict(move="substitute counter bide superfang seismictoss confuseray supersonic jumpkick highjumpkick explosion selfdestruct rest toxic leechseed "
+                             "haze psywave absorb megadrain doublekick twineedle transform mimic dreameater psybeam rage recover"),
+    "first stages": dict(move="agility amnesia swordsdance growl screech stringshot smokescreen sandattack doubleteam minimize thunderwave flamethrower lick haze "
+                              "thrash rage reflect lightscreen slash focusenergy bodyslam psychic fissure guillotine"),
+    "first walls": dict(species="cloyster mewtwo omastar", move="reflect lightscreen amnesia withdraw acidarmor barrier surf psychic tackle", level="100"),
+    "first guesses": dict(move="counter tackle bodyslam hypnosis lovelykiss rest psywave dig", level="1 100 100"),
+    "first copies": dict(species="ditto gastly gengar pidgey", move="transform splash icebeam nightshade tackle"),
     "carried formes": dict(species="shayminsky arceus arceusrock giratinaorigin castform", ability="multitype serenegrace forecast forewarn"),
     "random battles": {},
     "older trainers": {},  # by the rules of Gen 9, as in random Leagues
@@ -743,7 +756,7 @@ def pools_of(tables: Tables, chosen: dict) -> dict:
         own = {user: (name, item["zMoveFrom"]) for name, item in crystals.items() for user in item["users"] if user in tables.species}
         pools["crystals"] = {item["zMoveType"]: name for name, item in crystals.items() if item["zMoveType"]}, own
         pools["species"] = [name for name in every["species"] if name in own] * 9 + pools["species"] if crystals else []
-    return pools | dict(own=chosen.get("own"), tera=(chosen.get("tera") or "").split())
+    return pools | dict(level=[int(level) for level in chosen.get("level", "100 100 50 5").split()], own=chosen.get("own"), tera=(chosen.get("tera") or "").split())
 
 
 needs_showdown = pytest.mark.skipif(shutil.which("node") is None or not (SHOWDOWN / "dist/sim/battle.js").exists(),
@@ -765,8 +778,8 @@ def test_random_teams_match_showdown(gen):
         assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
 
 
-GENS = [2, 3, 4, 5, 6, 7, 8, 9]
-SEEN = (2, 3, 4, 5, 6, 7, 8, 9)  # the generations whose observations the engine makes
+GENS = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+SEEN = (1, 2, 3, 4, 5, 6, 7, 8, 9)  # the generations whose observations the engine makes
 
 
 @needs_showdown
@@ -775,7 +788,7 @@ def test_battles_match_showdown(gen, pool):
     rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(gen), gen in SEEN
     encoder = encoder_of(gen) if seen else None
     pools = pools_of(tables, POOLS[pool])
-    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals", *["ability"] * (gen < 3))) or (gen < 5 and ("newer" in pool or pool.startswith("previewed"))) or (gen != 9 and pool == "older trainers"):
+    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals", *["ability"] * (gen < 3))) or (gen < 5 and ("newer" in pool or pool.startswith("previewed"))) or (gen != 9 and pool == "older trainers") or (gen > 1 and pool.startswith("first")):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]
@@ -795,6 +808,12 @@ def test_battles_match_showdown(gen, pool):
     results = play_in_showdown([dict(id=i, format=battle_format, seed=seed(), policySeed=seed(), withRequests=True,
                                      teams=[packed(team, tables) for team in pair])
                                 for i, pair in enumerate(teams)])
+    # Showdown itself fails on a Pokemon of Gen 1 that falls asleep or freezes after a Transform left it without the slot of the move chosen last: play another
+    crashed = [k for k, result in enumerate(results) if gen == 1 and "moveSlot is null" in result.get("error", "")]
+    assert len(crashed) < BATTLES / 20
+    fine = next(k for k in range(BATTLES) if k not in crashed)
+    for k in crashed:
+        teams[k], results[k] = teams[fine], results[fine]
     assert not [result["error"] for result in results if "error" in result]
     assert all(result["ended"] for result in results)
 
@@ -827,7 +846,7 @@ def test_battles_match_showdown(gen, pool):
             if preview and decision == 0:
                 player.update(result["preview"]["told"], result["preview"]["requests"][side])
             player.update(result["told"][decision], result["requests"][decision][side])
-            if decision == 0:
+            if decision == 0 and result["requests"][0][side]:  # else the Endless Battle Clause of Gen 1 ended it at once
                 player.carry(result["requests"][0][side], teams[lane][side])
         problems += compare_views(players, observers, results, decision)
         problems = problems or compare_orders(players, observers, results, decision, rules)
@@ -851,6 +870,8 @@ def test_battles_match_showdown(gen, pool):
     for lane, result in enumerate(results):
         if players[lane] is None or players[lane][0].stuck or not players[lane][0].battle.finished:
             continue
+        if not result["requests"][0][0]:
+            continue
         order = [(asked["ident"], tuple(mon["moves"])) for asked, mon in zip(json.loads(result["requests"][0][0])["side"]["pokemon"], teams[lane][0])]
         states = _snapshot_team(players[lane][0].battle, order)
         ranked = sorted(zip(teams[lane][0], states), key=lambda pair: pair[1].hp == 0)
@@ -865,6 +886,18 @@ def test_battles_match_showdown(gen, pool):
                for slot in range(len(want))]
         got = [(*mon[:5], mon[5].tolist()[:len(other[5])]) for mon, other in zip(got, want)]
         assert got == want, f"battle {lane} carries {got}, the League {want}"
+
+
+def seen_reward(result: dict, gen: int) -> float:
+    """The total reward of a battle that Showdown played, as the Showdown backend's player sees it"""
+    player, rewards, total = PokeEnv(0, encoder_of(gen), gen), Rewards(), 0.0
+    if result.get("preview"):
+        player.update(result["preview"]["told"], result["preview"]["requests"][0])
+    for decision, (lines, requests) in enumerate(zip(result["told"], result["requests"])):
+        player.update(lines, requests[0])
+        reward = rewards.calc_reward(player.battle)
+        total += reward if decision else 0  # the first one only sets the start
+    return total
 
 
 def play_episodes(match, first, steps: int, rng) -> list[dict]:
@@ -937,7 +970,7 @@ def test_episodes_replay_in_showdown(gen, opponent, hard):
                             pp=carried["start_pp"][slot][:len(mon["moves"])].tolist())
             sheet.append(mon)
         assert ("hp" in sheet[0]) == bool(hard and not first[battle["trainer"]])
-        records.append(dict(id=k, format=f"gen{gen}{'customgame' if preview else 'pokemonleague'}", orders=battle["orders"], seed=",".join(map(str, battle["seed"])), choices=battle["choices"],
+        records.append(dict(id=k, format=f"gen{gen}{'customgame' if preview else 'pokemonleague'}", orders=battle["orders"], seed=",".join(map(str, battle["seed"])), choices=battle["choices"], withRequests=True,
                             teams=[packed(sheet, tables), packed(foe, tables)]))
     results = play_in_showdown(records)
     for battle, result in zip(battles, results):
@@ -949,10 +982,24 @@ def test_episodes_replay_in_showdown(gen, opponent, hard):
             assert battle["hp"][s][:len(hp)].tolist() == hp
             value += (1 - 2 * s) * sum(mon["hp"] / mon["maxhp"] - 2 * (mon["hp"] == 0) for mon in side["mons"])
         value += {0: 10, 1: -10, -1: 0}[battle["winner"]]
-        if not {"illusion", "regenerator"} & {mon.split("|")[3] for mon in result["teams"][1].split("]")}:  # poke-env does not see their HP
-            assert battle["reward"] == pytest.approx(value, abs=1e-9)
+        if battle["reward"] != pytest.approx(value, abs=1e-9):  # poke-env does not see all HP, those that Regenerator brings back for one
+            assert battle["reward"] == pytest.approx(seen_reward(result, gen), abs=1e-9)
         left = [any(mon["hp"] for mon in side["mons"]) for side in sides]
         assert battle["terminated"] == (left[0] != left[1])
         assert battle["done"] == (not trainers or not battle["terminated"] or battle["winner"] != 0 or last[battle["trainer"]])
     reached = [battle["trainer"] for battle in battles]
     print(f"{opponent}, hard={hard}: {len(battles)} battles, {sum(x['done'] for x in battles)} episodes, trainers {np.bincount(reached)}")
+
+
+@pytest.mark.parametrize("gen", [1, 2])
+def test_a_battle_can_end_as_it_starts(gen):
+    """Poison hurts a Pokemon as it enters in these generations, so the last one of a hard League's team can faint before anybody is asked anything"""
+    mon = dict(species="pidgey", level=50, nature="serious", moves=["tackle"], ivs=dict.fromkeys(STATS, 30), evs=dict.fromkeys(STATS, 0), item="", gender="M")
+    engine = Engine([[[mon | dict(hp=1, status="psn", pp=[35])], [mon]]] * 4, np.arange(16).reshape(4, 4), gen)
+    match = play.Match(engine, encoder_of(gen), "random", np.arange(4))
+    assert engine.battles.ended.numpy().all() and (engine.battles.winner.numpy() == 1).all()
+    assert (match.agent.encode()["action_mask"].numpy() == [1] + [0] * 9).all()  # there is nothing to choose, and the next step ends the episode
+    match.play(wp.zeros(4, dtype=int, device=engine.device))
+    assert match.terminated.numpy().all() and (match.reward.numpy() < -10).all()
+    match.restart()
+    assert match.done.numpy().all()

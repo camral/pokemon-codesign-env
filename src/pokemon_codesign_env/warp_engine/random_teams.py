@@ -1,5 +1,5 @@
 """Showdown's generators of random teams as kernels: the same seed gives the same team. This file has ``RandomTeams`` for every generation, and the
-Gen 4 generator (data/random-battles/gen4/teams.ts); those of Gens 2 and 3 are in ``random_teams_2`` and ``random_teams_3``, those of Gens 5 to 9 are in ``random_teams_5`` to
+Gen 4 generator (data/random-battles/gen4/teams.ts); those of Gens 1 to 3 are in ``random_teams_1`` to ``random_teams_3``, those of Gens 5 to 9 are in ``random_teams_5`` to
 ``random_teams_9``.
 
 Its data is the ``random`` part of the generation's JSON. The code keeps the names and the order of the original, because every draw and the order

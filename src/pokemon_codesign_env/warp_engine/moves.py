@@ -8,6 +8,7 @@ from .effects import *  # noqa: F403
 from .events import *  # noqa: F403
 from .hits import *  # noqa: F403
 from .hits_2 import *  # noqa: F403
+from .moves_1 import *  # noqa: F403
 from .state import *  # noqa: F403
 from .tables import EV
 
@@ -1711,6 +1712,9 @@ def run_move_2(b: Batch, i: int, u: int, chosen: int, caller: int):
 @wp.func(inline=False)
 def run_move(b: Batch, i: int, u: int, chosen: int, caller: int):
     """``runMove``, and Dancer's copy of a dance"""
+    if b[0].gen == 1:
+        run_move_1(b, i, u, chosen)
+        return
     if b[0].gen < 3:
         run_move_2(b, i, u, chosen, caller)
         return

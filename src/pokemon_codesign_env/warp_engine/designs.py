@@ -274,7 +274,7 @@ class TeamDesigns:
         places = {stat: k + 1 for k, stat in enumerate(STATS)}
         pairs = [t.natures[(name or "serious").lower()] for name in catalog["nature"]]  # Gens 1 and 2 have none
         d.natures = number([(places[up], places[down]) if up != down else (0, 0) for up, down in pairs])
-        d.hidden_types = number([t.type_id[name] for name in HIDDEN_TYPES])
+        d.hidden_types = number([t.type_id.get(name, 0) for name in HIDDEN_TYPES])
         mon, learned, known, tera_types = np.zeros((len(SPECIES), 11), np.int32), [], [], []
         bases, parts = {}, {}
         for name in catalog["species"]:

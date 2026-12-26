@@ -130,7 +130,7 @@ class Engine:
                     kind, power = t.hidden_power(mon["ivs"])
                     row = dict(level=mon["level"], hp_spread=mon["ivs"]["hp"] + mon["evs"]["hp"] // 4,
                                start_gender=GENDERS.get(mon.get("gender") or species["gender"], -1),
-                               happiness=mon.get("happiness", 255), shiny=bool(mon.get("shiny")), hidden_type=t.type_id[mon.get("hpType") or kind],
+                               happiness=mon.get("happiness", 255), shiny=bool(mon.get("shiny")), hidden_type=t.type_id.get(mon.get("hpType") or kind, 0),
                                hidden_power=power, start_ability=ABILITY_IDS[mon.get("ability")
                                        or "noability"], raised=STATS.index(plus) + 1 if plus != minus else 0,
                                lowered=STATS.index(minus) + 1 if plus != minus else 0, start_species=t.species_id[mon["species"]],

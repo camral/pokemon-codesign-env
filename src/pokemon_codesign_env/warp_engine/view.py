@@ -8,7 +8,8 @@ of that update. Names in quotes are poke-env's.
 Sides and Pokemon are numbered as in the engine; ``me`` is the player's side. A known move is a ``code``: its row, or ``typed`` + a type for a
 Hidden Power whose type is known. A ``ref`` points to a known move: 32 * its list + its place, where lists 6 and 7 are those of a transformed Pokemon
 (each Transform takes the other one, as the last request may still offer moves of the one before),
-MIMIC + Pokemon (+ 8 if it is transformed) a move from Mimic, and OTHER + code a move that is in no list.
+MIMIC + Pokemon (+ 8 if it is transformed) a move from Mimic (+ 16: one that it
+has replaced since the last request), and OTHER + code a move that is in no list.
 """
 
 import logging
@@ -24,12 +25,12 @@ from poke_env.battle.z_crystal import Z_CRYSTAL
 from poke_env.data import GenData, to_id_str
 from poke_env.environment import SinglesEnv
 
-from .messages import BY_CATEGORY, BY_TYPE, BY_Z, ENDS, FULL_POWER, MISSED, NO_TARGET, STARTS, STILL, TEXT, T
+from .messages import BY_CATEGORY, BY_TYPE, BY_Z, ENDS, ENDS_1, FULL_POWER, HAZED, MISSED, NO_TARGET, STARTS, STARTS_1, STILL, TEXT, T
 from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, only_move, spread_stat
 from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS,
     STATUS, TERRAINS, WEATHERS,
                      A, I, M, Tables, V, rows)
-from .turn import MOVE, SWITCH, WAIT, Z_WAY, way_on_offer
+from .turn import MOVE, SWITCH, WAIT, Z_WAY, must_fight, way_on_offer
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
@@ -69,8 +70,8 @@ N_FIELDS, N_SIDES, N_MON = len(FIELDS), len(SIDE_CONDITIONS), len(MON)
 _RULES = dict(  # number of dimensions
     begin=2, finish=2, named=1, layers=1, perish=1, effect_id=1, ends_with_turn=1, moves=2, move_values=2, item_id=1, keeps_item=1, ability_id=1,
     species_id=1, species_types=2, one_ability=1, base_species=1, type_id=1, gender_id=1, status_id=1, weather_id=1, field_id=1, side_id=1, most=1,
-    battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, calyrex=1, primal=1, mega=1, z_crystal=2, fallen=1, boosted=2, variants=2)
-_NUMBERS = ("me", "typed", "recharge", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
+    battle_at=1, mon_at=2, step=1, ignored=1, forme_ability=1, named_as=1, hazed=1, calyrex=1, primal=1, mega=1, z_crystal=2, fallen=1, boosted=2, variants=2)
+_NUMBERS = ("me", "typed", "recharge", "fight", "minimize", "charge", "yawn", "nightmare", "disable", "uproar", "typechange", "slowstart", "bide", "leechseed",
             "attract", "protect", "substitute", "magnitude", "beatup", "skillswap", "typeadd", "glaiverush", "protosynthesis", "quarkdrive", "quickguard",
             "pulse", "poltergeist", "dynamax", "instruct", "skydrop", "octolock", "mimicry", "normal", "unnamed", "adapter", "gen", "move_slots",
             "max_effects", "max_fields", "max_sides",
@@ -89,7 +90,7 @@ _STATE = dict(
     known=(2, TEAM), detail=(2, TEAM), look=(2, TEAM), shape=(2, TEAM), hp=(2, TEAM), status=(2, TEAM), counter=(2, TEAM), item=(2, TEAM),
     ability=(2, TEAM), extra_ability=(2, TEAM), extra_type=(2, TEAM, 3), stats_of=(2, TEAM),
     active_turns=(2, TEAM), recharging=(2, TEAM), preparing=(2, TEAM),
-    boosts=(2, TEAM, 7), stat=(TEAM, 5), transformed=(2, TEAM), mimic=(2, TEAM, 2), mimic_pp=(2, TEAM, 2), mimic_used=(2, TEAM, 2),
+    boosts=(2, TEAM, 7), stat=(TEAM, 5), transformed=(2, TEAM), mimic=(2, TEAM, 3), mimic_pp=(2, TEAM, 3), mimic_used=(2, TEAM, 2),
     # Moves
     key=(2, TEAM + 2, KNOWN), code=(2, TEAM + 2, KNOWN), pp=(2, TEAM + 2, KNOWN), used=(2, TEAM + 2, KNOWN), moves_known=(2, TEAM + 2), copied=(2,))
 _ARRAYS = {1: wp.array(dtype=int), 2: wp.array2d(dtype=int), 3: wp.array3d(dtype=int), 4: wp.array4d(dtype=int)}
@@ -737,8 +738,8 @@ def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int
             reveal = False
         elif cause >= MOVE_EFFECT and cause != MOVE_EFFECT + M.pursuit:
             caller = cause - MOVE_EFFECT
-            if v[0].gen < 4 and caller != M.sleeptalk:  # named without "move:", which poke-env knows of three moves only
-                use = caller != M.mirrormove and caller != M.magiccoat
+            if v[0].gen < 4 and caller != M.sleeptalk:  # named without "move:", which poke-env knows of four moves only
+                use = caller != M.mirrormove and caller != M.magiccoat and caller != M.skyattack
                 reveal = use
                 caller = -1
             reveal = reveal and not calls_unowned(caller) and caller != M.round
@@ -963,7 +964,7 @@ def end_turn(v: Views, i: int, turn: int):
 def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int, other: int, value: int, hp: int, most: int, ill: int,
                cause: int) -> bool:
     """Every line about one Pokemon but its moves and switches"""
-    ITEM_BASE; MOVE_EFFECT  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    ITEM_BASE; MOVE_EFFECT; CB  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     meet(v, i, s, k)
     t = wp.max(other, 0) >> 4
     n = wp.max(other, 0) & 7
@@ -1037,7 +1038,7 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
         start_effect(v, i, s, k, v[0].uproar)
     elif kind == T.typechange:
         change_types(v, i, s, k, value, b[0].no_type, b[0].no_type)
-    elif kind == T.types_shown or kind == T.types_burned or kind == T.mimicry:
+    elif kind == T.types_shown or kind == T.types_burned or kind == T.mimicry or kind == T.types_taken:
         third = b[0].no_type + 0
         if cause >= 32:
             third = cause // 32 - 1
@@ -1045,6 +1046,10 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
     elif kind == T.types_copied:
         meet(v, i, t, n)
         copy_types(v, i, s, k, t, n)
+    elif kind == T.hazed:
+        end_effect(v, i, s, k, v[0].r_hazed[what - CB])
+    elif kind == T.bides:
+        start_effect(v, i, s, k, v[0].bide)
     elif kind == T.mimicry_end:
         end_effect(v, i, s, k, v[0].typechange)
     elif kind == T.type_added or kind == T.type_added_shown:
@@ -1086,6 +1091,12 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
             or kind == T.mimic:
         if what == MOVE_EFFECT + M.mimic or kind == T.mimic:
             deep = level_of(v, i, s, k)
+            if s == v[0].me:  # the last request may still offer the move that goes: a Mimic that copied another one, at the end of a battle
+                for n in range(MOVES):
+                    if v[0].available[n, i] == MIMIC + 8 * deep + k:
+                        v[0].mimic[s, k, 2, i] = v[0].mimic[s, k, deep, i]
+                        v[0].mimic_pp[s, k, 2, i] = v[0].mimic_pp[s, k, deep, i]
+                        v[0].available[n, i] = MIMIC + 16 + k
             v[0].mimic[s, k, deep, i] = value + 1
             v[0].mimic_pp[s, k, deep, i] = most_pp(v, value)
             v[0].mimic_used[s, k, deep, i] = 0
@@ -1246,7 +1257,7 @@ def read(v: Views, b: Batch, i: int):
             v[0].weather[i] = v[0].r_weather_id[what - CB]
         elif kind == T.weather_end:
             v[0].weather[i] = 0
-        elif kind == T.clear_all:
+        elif kind == T.clear_all or kind == T.clear_all_silent:
             for side in range(2):
                 if v[0].active[side, i] >= 0:
                     clear_boosts(v, i, side, v[0].active[side, i])
@@ -1344,8 +1355,15 @@ def request(v: Views, b: Batch, i: int):
         v[0].available[slot, i] = -1
     if asked == MOVE:
         locked = only_move(b, i, me)
+        if b[0].gen == 1:  # the player does not always know of a trapping move or Bide, and is asked to "Fight" with a Pokemon that cannot move
+            if locked_move(b, i, me) == -1 and b[0].maybe_locked[me, i] != 0:
+                locked = -1
+            if locked == -1 and must_fight(b, i, me):
+                locked = -3
         count = int(0)
-        if locked == -2:
+        if locked == -3:
+            v[0].available[0, i] = OTHER + v[0].fight
+        elif locked == -2:
             v[0].available[0, i] = OTHER + v[0].recharge
         elif locked >= 0:
             v[0].available[0, i] = offer(v, i, now, locked)
@@ -1395,6 +1413,14 @@ def begin(v: Views, b: Batch, i: int):
     v[0].weather[i] = 0
     v[0].lost[i] = 0
     v[0].problem[i] = 0
+    v[0].wait[i] = 0  # nothing is asked yet, and never will be if the battle ends as it starts
+    v[0].force_switch[i] = 0
+    v[0].trapped[i] = 0
+    v[0].way[i] = 0
+    v[0].max_moves[i] = 0
+    v[0].switches[i] = 0
+    for slot in range(MOVES):
+        v[0].available[slot, i] = -1
     for k in range(N_FIELDS):
         v[0].field[k, i] = 0
     for s in range(2):
@@ -1469,7 +1495,7 @@ def _follow(v: Views, b: Batch, fresh: wp.array(dtype=bool), started: bool):
         read(v, b, i)
         if b[0].ended[i] == 0:
             request(v, b, i)
-    if fresh[i]:
+    if fresh[i] and b[0].ended[i] == 0:
         carried_pp(v, b, i)
 
 
@@ -1637,7 +1663,7 @@ def _encode(v: Views, b: Batch, categorical: wp.array2d(dtype=wp.int64), continu
             if offered[j] == code:
                 mask[i, TEAM + n] = wp.int8(1)
                 usable = 1
-    special = choices == 1 and v[0].available[0, i] >= OTHER and (offered[0] == M.struggle or offered[0] == v[0].recharge)
+    special = choices == 1 and v[0].available[0, i] >= OTHER and (offered[0] == M.struggle or offered[0] == v[0].recharge or offered[0] == v[0].fight)
     only = usable == 0 and choices == 1
     if only and not special:
         mask[i, TEAM] = wp.int8(1)
@@ -1703,8 +1729,8 @@ class Observer:
         effect_names = [t.effect_name(effect)[1] if 0 < effect < CB + len(CONDITIONS) else "" for effect in range(MOVE_EFFECT)]
         effect_names += [t.effect_name(MOVE_EFFECT + row)[1] for row in MOVE_IDS.values()]
         logger, texts = logging.getLogger("poke-env"), lambda texts: {name: text.split("|") for name, text in texts.items()}
-        starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions or name == "autotomize"}) for lines in (STARTS,
-            ENDS))
+        starts, ends = (texts({name: text for name, text in lines.items() if name in t.conditions or name == "autotomize"}) for lines in
+                        ((STARTS | STARTS_1, ENDS | ENDS_1) if t.gen == 1 else (STARTS, ENDS)))
         fixed = dict(minimize="MINIMIZE", charge="Charge", yawn="yawn", nightmare="Nightmare", disable="Disable", uproar="Uproar",
         typechange="typechange", slowstart="Slow Start", bide="move: Bide", leechseed="Leech Seed", attract="move: Attract", protect="Protect",
                      substitute="Substitute", magnitude="move: Magnitude", beatup="move: Beat Up", skillswap="Skill Swap", **{f"perish{n}": f"perish{n}" for n in range(4)},
@@ -1717,7 +1743,7 @@ class Observer:
         was, logger.disabled = logger.disabled, True  # it reports every name it does not know
         try:
             effects = {name: Effect.from_showdown_message(name) for name in {
-                *effect_names, *fixed.values(), *(part[3].split("{")[0] for part in (*starts.values(), *ends.values()) if len(part) > 3)}}
+                *effect_names, *fixed.values(), *HAZED.values(), *(part[3].split("{")[0] for part in (*starts.values(), *ends.values()) if len(part) > 3)}}
         finally:
             logger.disabled = was
         members = sorted(set(effects.values()), key=lambda effect: enum(effect, encoder.effect_ids))
@@ -1740,12 +1766,12 @@ class Observer:
                 return BY_MOVE, 0
             return (BY_VALUE, 0) if "{value}" in parts[3] else (EFFECT, bit[parts[3].split("{")[0]])
 
-        # Moves: the rows, a Hidden Power of each type, and the turn of recharging
-        names = [*MOVE_IDS, *(f"hiddenpower{name.lower()}" for name in types), "recharge"]
+        # Moves: the rows, a Hidden Power of each type, the turn of recharging, and "Fight" of Gen 1
+        names = [*MOVE_IDS, *(f"hiddenpower{name.lower()}" for name in types), "recharge", "fight"]
         pressed_targets = {"all", "allAdjacent", "allAdjacentFoes", "any", "normal", "randomNormal", "scripted"}
         moves, values = np.zeros((len(names), 8), np.int32), np.zeros((len(names), 5), np.float32)
         for code, name in enumerate(names):
-            if name != "recharge" and name not in dex.moves:  # Hidden Power is never Normal
+            if name not in ("recharge", "fight") and name not in dex.moves:  # Hidden Power is never Normal
                 continue
             move, entry = Move(name, gen=t.gen), Move(name, gen=t.gen).entry
             target = entry.get("target", "")
@@ -1775,13 +1801,13 @@ class Observer:
         words = lambda some: np.array([(some >> 32 * word) & 0xFFFFFFFF for word in range(WORDS)], np.uint32).astype(np.int32)  # noqa: E731
         statuses = {number: name for name, number in STATUS.items()}
         return dict(
-            me=self.side, typed=len(MOVE_IDS), recharge=len(names) - 1, move_slots=config.move_slots, max_effects=config.max_effects,
+            me=self.side, typed=len(MOVE_IDS), recharge=len(names) - 2, fight=len(names) - 1, move_slots=config.move_slots, max_effects=config.max_effects,
             max_fields=config.max_fields, max_sides=config.max_side_conditions, team_size=min(config.team_size, TEAM),
             actions=SinglesEnv.get_action_space_size(t.gen),
             category_step=second(BATTLE["move"]), move_step=second(BATTLE["power"]),
             **{name: bit[text] for name, text in fixed.items() if name in _NUMBERS},
             begin=[does(name, starts.get(name)) for name in CONDITIONS], finish=[does(name, ends.get(name)) for name in CONDITIONS],
-            named=[bit[name] for name in effect_names], layers=[0, *(bit[f"stockpile{n}"] for n in range(1, 4))],
+            named=[bit[name] for name in effect_names], hazed=[bit[HAZED.get(name, "")] for name in CONDITIONS], layers=[0, *(bit[f"stockpile{n}"] for n in range(1, 4))],
             perish=[bit[f"perish{n}"] for n in range(4)], effect_id=[enum(effect, encoder.effect_ids) for effect in members],
             ends_with_turn=words(ends_with_turn), moves=moves, move_values=values,
             item_id=np.array([0] * ITEM_BASE + ids(ITEM_IDS, encoder.item_ids)),

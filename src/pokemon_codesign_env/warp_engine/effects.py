@@ -575,6 +575,9 @@ def clear_volatile(b: Batch, i: int, s: int, flags: bool, passed: bool):
     for c in range(FIRST_VOLATILE, FIRST_VOLATILE + VOLATILE_COUNT):
         if not passed or b[0].no_copy[c] != 0:
             b[0].on[s, c, i] = 0
+    if b[0].gen == 1:  # which has them on the Pokemon
+        drop(b, i, s, V.reflect)
+        drop(b, i, s, V.lightscreen)
     if flags:
         b[0].switch_flag[s, i] = 0
         b[0].force_switch[s, i] = 0
@@ -716,7 +719,9 @@ def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
             b[0].marks[s, slot, i] = b[0].marks[s, slot, i] - REGRESSES
         if b[0].faints[i] > left:
             must_check = 1
-    if b[0].gen < 4:  # a Pokemon that faints ends everybody's turn, in Gen 2 only their moves
+    if b[0].gen == 1:
+        b[0].queue_length[i] = 0
+    elif b[0].gen < 4:  # a Pokemon that faints ends everybody's turn, in Gen 2 only their moves
         for s in range(2):
             if fainted(b, i, s):
                 continue
@@ -2225,6 +2230,13 @@ def thaw_shaymin(b: Batch, i: int, s: int):
     say(b, i, T.forme, s, value=S.shaymin)
 
 
+@wp.func
+def sleep_turns(b: Batch, i: int) -> int:
+    if b[0].gen == 1:
+        return 1 + roll(b, i, 7)
+    return 2 + roll(b, i, wp.where(b[0].gen < 3, 6, wp.where(b[0].gen < 5, 4, 3)))
+
+
 @wp.func(inline=False)
 def begin_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -> int:
     """``setStatus`` up to its ``AfterSetStatus`` event"""
@@ -2247,7 +2259,7 @@ def begin_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -
     b[0].status_time[s, slot, i] = 0
     say(b, i, T.status, s, by=source, cause=wp.where(effect == FX.move + M.direclaw or effect == FX.move + M.gmaxbefuddle, 0, effect))
     if new == SLP:
-        b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen < 3, 6, wp.where(b[0].gen < 5, 4, 3)))
+        b[0].status_time[s, slot, i] = sleep_turns(b, i)
         b[0].sleep_time[s, slot, i] = wp.where(b[0].gen < 4, 0, b[0].status_time[s, slot, i])
         if has(b, i, s, V.nightmare):
             drop(b, i, s, V.nightmare)

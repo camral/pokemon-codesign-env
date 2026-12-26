@@ -869,6 +869,8 @@ def beat_up_member(b: Batch, i: int, s: int) -> int:
 @wp.func(inline=False)
 def speed_stat(b: Batch, i: int, s: int) -> int:
     """``getStat('spe')``"""
+    if b[0].gen == 1:
+        return b[0].modified[s, SPE, i] + 0
     if b[0].gen < 3:
         return old_stat(b, i, s, SPE, False, False, False)
     speed = staged(b[0].stat[s, SPE, i], boost_event(b, i, s, SPE, b[0].boosts[s, SPE, i]))

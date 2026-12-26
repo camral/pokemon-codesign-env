@@ -59,7 +59,7 @@ const VALUES = {
 	confusion: state => state.time, stall: state => state.counter, substitute: state => Math.round(state.hp * 100),
  lockedmove: state => state.trueDuration || 0, stockpile: state => state.layers, gmaxchistrike: state => state.layers,
 	furycutter: state => state.multiplier, rollout: state => state.hitCount, iceball: state => state.hitCount, metronome: state => state.numConsecutive,
- bide: state => state.totalDamage, residualdmg: state => state.counter,
+ bide: state => state.totalDamage ?? state.damage, residualdmg: state => state.counter,
 	spikes: state => state.layers, toxicspikes: state => state.layers, encore: state => state.move, disable: state => state.move,
  choicelock: state => state.move, twoturnmove: state => state.move,
 };
@@ -75,6 +75,9 @@ function legal(side) {
 	if (request.forceSwitch && side.slotConditions[0].revivalblessing) return side.pokemon.map((mon, i) => [mon, i + 4]).filter(([mon]) => mon.fainted).map(([, i]) => i);
 	const bench = side.pokemon.map((mon, i) => [mon, i + 4]).filter(([mon, i]) => i > 4 && !mon.fainted && mon.hp).map(([, i]) => i);
 	if (request.forceSwitch) return bench;
+	if (side.battle.gen === 1) { // a move that cannot be chosen is not hidden here, but "Fight" can stand for all of them
+		return [...request.active[0].moves.map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i), ...active.trapped ? [] : bench];
+	}
 	const moves = active.getLockedMove() || active.getSemiLockedMove() ? [] : active.getMoves().map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i);
 	const usable = moves.length ? moves : [0];
 	const way = active.getLockedMove() || !moves.length ? 0 : active.canMegaEvo ? 10 : active.canTerastallize ? 22 : 0;
@@ -85,7 +88,7 @@ function legal(side) {
 
 function snapshot(battle, rosters) {
 	return {
-		seed: battle.prng.getSeed(), turn: battle.turn, ended: battle.ended,
+		seed: battle.prng.getSeed(), turn: battle.turn, ended: battle.ended, lastDamage: battle.gen === 1 ? battle.lastDamage : 0,
 		field: { ...conditions(battle.field.pseudoWeather), ...(battle.field.weather && { [battle.field.weather]: [battle.field.weatherState.duration || 0, 0] }),
 			...(battle.field.terrain && { [battle.field.terrain]: [battle.field.terrainState.duration || 0, 0] }) },
 		sides: battle.sides.map((side, s) => {
@@ -97,7 +100,7 @@ function snapshot(battle, rosters) {
 				order: side.pokemon.map(mon => rosters[s].indexOf(mon)),
 				boosts: VOLATILE_BOOSTS.map(stat => active.boosts[stat]),
 				conditions: { ...conditions(battle.gen > 2 || !active.volatiles.mist ? active.volatiles : { ...active.volatiles, mist: undefined, whitemist: active.volatiles.mist }), ...conditions(side.sideConditions), ...conditions(side.slotConditions[0]) },
-				ability: active.ability, species: active.species.id, types: active.types, added: active.addedType || '', stats: Object.values(active.storedStats), speed: active.speed,
+				ability: active.ability, species: active.species.id, types: active.types, added: active.addedType || '', stats: Object.values(active.storedStats), modified: battle.gen === 1 ? Object.values(active.modifiedStats) : [], speed: active.speed,
 				moves: active.moveSlots.map(slot => slot.id), lastMove: active.lastMove ? active.lastMove.isMax && active.lastMove.baseMove || active.lastMove.id : '', lastItem: active.lastItem, legal: legal(side),
 				mons: rosters[s].map(mon => ({
 					hp: mon.hp, maxhp: mon.maxhp, item: mon.item, status: mon.fainted ? '' : mon.status,

@@ -92,7 +92,11 @@ TEXT = dict(
     details_silent="|detailschange|{who}|{details}|[silent]", forme_msg="|-formechange|{who}|{species}|[msg]",
     forme_by="|-formechange|{who}|{species}|{from_}",
     forme_silent="|-formechange|{who}|{species}|[silent]{from_}", primal="|-primal|{who}|{what}", mega="|-mega|{who}|{species}|{stone}",
-    tera="|-terastallize|{who}|{type}", pressure="|-ability|{who}|Pressure|[silent]", cant_call="|cant|{who}|nopp|{move_id}")
+    tera="|-terastallize|{who}|{type}", pressure="|-ability|{who}|Pressure|[silent]", cant_call="|cant|{who}|nopp|{move_id}",
+    clear_all_silent="|-clearallboost|[silent]", hazed="|-end|{who}|{hazed}|[silent]", bides="|-activate|{who}|Bide",
+    types_taken="|-start|{who}|typechange|{types}|[from] move: Conversion|[of] {other}",
+    invulnerable="|-message|The foe {name} can't be hit while invulnerable!",
+    endless="|-message|This battle cannot progress. Endless Battle Clause activated!")
 MODERN = dict(future="|-start|{who}|{future}", protected="|-activate|{who}|move: Protect", sub_hit="|-activate|{who}|move: Substitute|[damage]",
               skill_swap="|-activate|{who}|Skill Swap|{what}|{old}|[of] {other}")  # from Gen 5 in other words
 T = type("T", (), {name: k for k, name in enumerate(TEXT)})
@@ -128,13 +132,53 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "In Gen 2, moves with a 100% secondary effect chance will not trigger in 1/256 uses.",
          "In Gen 2, Toxic's counter is retained through Baton Pass/Heal Bell and applies to PSN/BRN.",
          "Gen 2 Present has a glitched damage calculation using the secondary types of the Pokemon for the Attacker's Level and Defender's Defense.",
-         "In Gen 2, a stat will roll over to a small number if it is larger than 1024.")
+         "In Gen 2, a stat will roll over to a small number if it is larger than 1024.",
+         "In Gen 1, if a Pok\u00e9mon is forced to use a move with 0 PP, the move will underflow to have 63 PP.",
+         "In Gen 1, if a Pok\u00e9mon spends a turn partially trapped and switches to a Pok\u00e9mon that is asleep, "
+         "the sleep counter will not decrease until you select a move with a different Pok\u00e9mon.",
+         "In Gen 1, when Haze cures the sleep/freeze status of a Pok\u00e9mon during a multi-turn move, that Pok\u00e9mon will become soft-locked.",
+         "In Gen 1, when Haze cures the sleep/freeze status of a Pok\u00e9mon during Bide, the move execution will never resolve.",
+         "Desync Clause Mod activated!",
+         "In Gen 1, if both players would see the same Pok\u00e9mon using different moves, "
+         "the Pokemon defaults to the move shown from the perspective of the player controlling that Pok\u00e9mon.",
+         "In Gen 1, if a Pok\u00e9mon is thawed from freeze and no move has been selected yet, "
+         "the Pok\u00e9mon will use a move with Fissure's animation, 102 base power, ??? type, Special category, and around 31.6% accuracy.",
+         "In Gen 1, using {what} causes the target to build Rage, even if it misses or fails",
+         "In Gen 1, moves with 100% accuracy can still miss 1/256 of the time.",
+         "In Gen 1, the user of {what} will not take damage if it breaks a Substitute.",
+         "In Gen 1, if a Pok\u00e9mon that has just used Hyper Beam and has yet to recharge is targeted with a sleep inducing move, "
+         "any other status it may already have will be ignored and sleep will be induced regardless.",
+         "In Gen 1, a stat will roll over to a small number if it is larger than 1024.",
+         "Pokemon Showdown avoids division by zero by rounding defense up to 1. In game, the battle would have crashed.",
+         "In Gen 1, boosting a stat at 999 will apply a -1 drop afterwards, and the stat remains at 999.",
+         "In Gen 1, dropping a stat at 1 will apply a +1 boost afterwards, and the stat remains at 1.",
+         "In Gen 1, Toxic's counter is retained after Rest and applies to PSN/BRN.",
+         "In Gen 1, when a Dig/Fly user is fully paralyzed while semi-invulnerable, "
+         "it will remain semi-invulnerable until it switches out or fully executes Dig/Fly",
+         "In Gen 1, partial trapping moves negate the recharge turn of Hyper Beam, even if they miss.",
+         "In Gen 1, if Counter is used against a target that switched in and spent the turn sleeping, from the Counter user's perspective, "
+         "it will fail if the move in the target's first slot is also Counter.",
+         "In Gen 1, from the Counter user's perspective, Counter uses the last announced move by the target's team to determine if it will succeed.",
+         "In Gen 1, Leech Seed's damage is affected by Toxic's counter.",
+         "In Gen 1, Leech Seed recovery is not limited by the remaining HP of the seeded Pokemon.",
+         "In Gen 1, if a Pok\u00e9mon at level 0, 1 or 171 uses Psywave, the game softlocks.",
+         "In Gen 1, recovery moves fail if (user's maximum HP - user's current HP + 1) is divisible by 256, "
+         "unless the current hp is also divisible by 256.",
+         "In Gen 1, moves that inflict confusion as a secondary effect can confuse targets with a Substitute, "
+         "as long as the move does not break the Substitute.",
+         "In Gen 1, if a Pokemon with a Substitute hurts itself due to confusion or Jump Kick/Hi Jump Kick recoil and the target"
+         " has a Substitute, the target's Substitute takes the damage.",
+         "In Gen 1, if a Pokemon with a Substitute hurts itself due to confusion or Jump Kick/Hi Jump Kick recoil and the target"
+         " does not have a Substitute there is no damage dealt.")
 HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow",
     "stockpile", "leaving", "wish", "darkvoid",
                                                                      "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled",
                                                                      "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry",
                                                                      "ogerpon", "roost", "bond", "doll", "drum",
-                                                                     "drain", "unlucky", "toxic", "present", "rollover"))})
+                                                                     "drain", "unlucky", "toxic", "present", "rollover",
+    "underflow", "sleep_waits", "soft_locked", "bide_locked", "desync", "desync_shown", "no_move", "raged", "unlucky_1", "doll_saved", "slept",
+    "rollover_1", "crash", "highest", "lowest", "toxic_1", "still_away", "no_recharge", "counter_first", "counter_view", "seed_toxic", "seed_full",
+    "psywave", "recovery", "doll_confused", "foe_doll", "own_doll"))})
 
 # How conditions begin and end, for those that say so
 _BEGINS = dict(whitemist="Mist", aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", dynamax="Dynamax|{gigantamax}", embargo="Embargo",
@@ -189,8 +233,14 @@ ENDS |= dict(gravity="|-fieldend|move: Gravity", mudsportfield="|-fieldend|move:
              electricterrain="|-fieldend|move: Electric Terrain", grassyterrain="|-fieldend|move: Grassy Terrain",
              mistyterrain="|-fieldend|Misty Terrain", psychicterrain="|-fieldend|move: Psychic Terrain")
 
+# Gen 1 has these on the Pokemon, or in other words
+STARTS_1 = {name: "|-start|{who}|" + text for name, text in dict(bide="Bide", reflect="Reflect", lightscreen="Light Screen").items()}
+ENDS_1 = dict(bide="|-end|{who}|Bide")
+HAZED = dict(disable="Disable", confusion="confusion", whitemist="Mist", focusenergy="move: Focus Energy", leechseed="move: Leech Seed",
+             lightscreen="Light Screen", reflect="Reflect", residualdmg="Toxic counter")
+
 # Why a Pokemon cannot move, by the effect that stops it, and whether the line names the move
-CANT = {V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.throatchop: ("move: Throat Chop", 0),
+CANT = {V.partiallytrapped: ("partiallytrapped", 0), V.par: ("par", 0), V.slp: ("slp", 0), V.frz: ("frz", 0), V.flinch: ("flinch", 0), V.throatchop: ("move: Throat Chop", 0),
     V.shelltrap: ("Shell Trap", 1), V.mustrecharge: ("recharge", 0), V.attract: ("Attract", 0),
         A.truant: ("ability: Truant", 0), V.disable: ("Disable", 1), V.gravity: ("move: Gravity", 1), V.healblock: ("move: Heal Block", 1),
         V.taunt: ("move: Taunt", 1), V.imprison: ("move: Imprison", 1), V.focuspunch: ("Focus Punch", 1), 0: ("nopp", 1)}
@@ -418,10 +468,13 @@ class _Fields(dict):
         return texts[next(name for name, number in CONDITION_IDS.items() if number == self.effect)].format_map(self)
 
     def get_start(self):
-        return self._condition(STARTS)
+        return self._condition(STARTS | STARTS_1 if self.tables.gen == 1 else STARTS)
+
+    def get_hazed(self):
+        return HAZED[CONDITIONS[self.effect - CONDITION_BASE]]
 
     def get_end(self):
-        return self._condition(ENDS) + ("|[silent]" if self.effect == V.taunt and self.tables.gen < 4 else "")
+        return self._condition(ENDS | ENDS_1 if self.tables.gen == 1 else ENDS) + ("|[silent]" if self.effect == V.taunt and self.tables.gen < 4 else "")
 
     def get_fatigue(self):
         if 0 < self.reason_ < ITEM_BASE:

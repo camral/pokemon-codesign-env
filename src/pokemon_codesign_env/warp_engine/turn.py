@@ -287,7 +287,7 @@ def loaf(b: Batch, i: int, s: int, loafs: bool):
 
 @wp.func
 def settle_in(b: Batch, i: int, s: int, dragged: bool):
-    """What a Pokemon of Gen 2 suffers as it comes in: a bad poisoning is now a plain one, and poison and burns hurt at once"""
+    """What a Pokemon of Gens 1 and 2 suffers as it comes in: a bad poisoning is now a plain one, and poison and burns hurt at once"""
     BRN; PSN; TOX; CB  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if status(b, i, s) == TOX:
         b[0].status[s, active(b, i, s), i] = PSN
@@ -295,7 +295,19 @@ def settle_in(b: Batch, i: int, s: int, dragged: bool):
     for side in range(2):
         b[0].last_move[side, i] = -1
     ill = status(b, i, s) + 0
+    foe = 1 - s
+    if b[0].gen == 1:
+        b[0].selected_slot[s, i] = 0
+        if has(b, i, foe, V.partialtrappinglock) and b[0].slot_move[foe, b[0].selected_slot[foe, i], i] == M.metronome:
+            b[0].selected[foe, i] = M.metronome
+            b[0].enemy_selected[foe, i] = M.metronome
+            change_action(b, i, foe, M.metronome)
     if (ill != BRN and ill != PSN) or dragged or b[0].fainted_now[s, i] != 0:
+        return
+    if b[0].gen == 1:
+        damage(b, i, s, wp.max(max_hp(b, i, s) // 16, 1), -1, CB + ill - 1, False)
+        if has(b, i, s, V.residualdmg):
+            set_data(b, i, s, V.residualdmg, data(b, i, s, V.residualdmg) + 1)
         return
     if has(b, i, s, V.residualdmg):
         times = data(b, i, s, V.residualdmg) + 0
@@ -598,6 +610,9 @@ def each_weather(b: Batch, i: int):
 @wp.func
 def expire(b: Batch, i: int, s: int, effect: int):
     """The End of a condition that has run out"""
+    if b[0].gen == 1:
+        drop(b, i, s, effect)
+        return
     if is_weather(effect):
         clear_weather(b, i)
         return
@@ -996,6 +1011,86 @@ def max_disabled(b: Batch, i: int, s: int, k: int) -> bool:
 
 
 @wp.func
+def may_be_locked(b: Batch, i: int, s: int, effect: int):
+    """``onDisableMove`` of Gen 1, where Disable takes away a move slot and the other effects settle whether the player knows that no move can be
+    chosen"""
+    c = effect - CB
+    if effect == V.disable:
+        b[0].slot_disabled[s, b[0].by[s, c, i], i] = 1
+    elif effect == V.fakepartiallytrapped or (effect == V.partiallytrapped and b[0].extra[s, c, i] != 0):
+        b[0].maybe_locked[s, i] = 1
+    elif effect == V.partialtrappinglock:
+        if b[0].lock_length[s, i] - b[0].turns[s, c, i] > 1:
+            b[0].maybe_locked[s, i] = 1
+    elif effect != V.partiallytrapped:  # sleep, a freeze and Bide
+        b[0].maybe_locked[s, i] = 0
+
+
+@wp.func
+def let_go_of_traps(b: Batch, i: int):
+    """In Gen 1 a trapping move ends once either Pokemon is gone"""
+    for s in range(2):
+        foe = 1 - s
+        for k in range(3):
+            mine = wp.where(k == 0, V.partialtrappinglock, wp.where(k == 1, V.partiallytrapped, V.fakepartiallytrapped))
+            theirs = wp.where(k == 0, V.partiallytrapped, wp.where(k == 1, V.partialtrappinglock, V.fakepartiallytrapped))
+            if has(b, i, s, mine):
+                other = b[0].by[s, mine - CB, i]
+                if b[0].hp[foe, other, i] <= 0 or other != active(b, i, foe) or not has(b, i, foe, theirs):
+                    drop(b, i, s, mine)
+
+
+@wp.func
+def move_at(b: Batch, i: int, s: int, slot: int, k: int) -> int:
+    if slot == active(b, i, s):
+        return b[0].slot_move[s, k, i]
+    return b[0].moves[s, slot, k, i]
+
+
+@wp.func
+def pp_at(b: Batch, i: int, s: int, slot: int, k: int) -> int:
+    if slot == active(b, i, s):
+        return b[0].slot_pp[s, k, i]
+    return b[0].pp[s, slot, k, i]
+
+
+@wp.func(inline=False)
+def endless(b: Batch, i: int) -> bool:
+    """Gen 1's Endless Battle Clause: nobody can ever do anything again"""
+    FRZ  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    ghosts = wp.vec2i(1, 1)  # whether all of a side's Pokemon are Ghosts, and know nothing but Transform
+    copies = wp.vec2i(1, 1)
+    for s in range(2):
+        for slot in range(b[0].size[s, i]):
+            if b[0].fainted[s, slot, i] != 0:
+                continue
+            species = b[0].species[s, slot, i]
+            ghost = b[0].species_table[species, 1] == b[0].ghost or b[0].species_table[species, 2] == b[0].ghost
+            if slot == active(b, i, s):
+                ghost = has_type(b, i, s, b[0].ghost)
+            if not ghost:
+                ghosts[s] = 0
+            for k in range(MOVES):
+                row = move_at(b, i, s, slot, k)
+                if row >= 0 and row != M.transform:
+                    copies[s] = 0
+    for s in range(2):
+        for slot in range(b[0].size[s, i]):
+            if b[0].fainted[s, slot, i] != 0 or b[0].status[s, slot, i] == FRZ:
+                continue
+            copier = bool(copies[1 - s] != 0)
+            spent = bool(ghosts[1 - s] != 0)
+            for k in range(MOVES):
+                row = move_at(b, i, s, slot, k)
+                if row >= 0:
+                    copier = copier and row == M.transform
+                    spent = spent and pp_at(b, i, s, slot, k) == 0
+            if not copier and not spent:
+                return False
+    return True
+
+
+@wp.func
 def disable_moves(b: Batch, i: int, s: int):
     """The ``DisableMove`` event"""
     for k in range(MOVES):
@@ -1006,7 +1101,9 @@ def disable_moves(b: Batch, i: int, s: int):
     for j in range(h.n):
         effect = effect_of(h, j)
         touch(b, i, effect)
-        if effect == V.choicelock:
+        if b[0].gen == 1:
+            may_be_locked(b, i, s, effect)
+        elif effect == V.choicelock:
             row = data(b, i, s, V.choicelock)
             if b[0].item_table[held(b, i, s), IC.choice] == 0 or not known(b, i, s, row):
                 if hp(b, i, s) > 0:
@@ -1114,7 +1211,10 @@ def end_turn(b: Batch, i: int):
         s = wp.where(turn == 0, lead, 1 - lead)
         if ending[s] != 0:
             end_dynamax(b, i, s)
+    if b[0].gen == 1:
+        let_go_of_traps(b, i)
     for s in range(2):
+        b[0].maybe_locked[s, i] = 0
         b[0].newly_switched[s, i] = 0
         b[0].last_result[s, i] = b[0].result[s, i]
         b[0].result[s, i] = 0
@@ -1170,6 +1270,13 @@ def end_turn(b: Batch, i: int):
         b[0].fainted_before[s, i] = b[0].fainted_now[s, i]
         b[0].fainted_now[s, i] = 0
     left = MAX_TURNS - b[0].turn[i]
+    if b[0].gen == 1:
+        if endless(b, i):
+            b[0].ended[i] = 1
+            write(b, i, T.endless, -1, 0, -1, 0, 0)
+            write(b, i, T.phase, -1, 0, -1, 0, 0)
+            write(b, i, T.tie, -1, 0, -1, 0, 0)
+            return
     if left < 0:
         b[0].ended[i] = 1
         write(b, i, T.limit, -1, 0, -1, 0, 0)
@@ -1181,7 +1288,7 @@ def end_turn(b: Batch, i: int):
     write(b, i, T.turn, -1, 0, -1, b[0].turn[i], 0)
     if b[0].gen == 3:
         b[0].claw[i] = int(roll(b, i, 5) == 0)
-    elif b[0].gen < 3:
+    elif b[0].gen == 2:
         b[0].claw[i] = int(roll(b, i, 256) < 60)
     for s in range(2):
         b[0].request[s, i] = MOVE
@@ -1569,6 +1676,36 @@ def mega_forme(b: Batch, i: int, s: int, slot: int) -> int:
     return 0
 
 
+@wp.func
+def must_fight(b: Batch, i: int, s: int) -> bool:
+    """Whether the player of Gen 1 is offered a single move: the one the Pokemon is locked into, or "Fight" if it cannot move"""
+    SLP; FRZ  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if locked_move(b, i, s) != -1 or status(b, i, s) == SLP or status(b, i, s) == FRZ:
+        return True
+    return b[0].maybe_locked[s, i] == 0 and (only_move(b, i, s) != -1 or has(b, i, s, V.partiallytrapped))
+
+
+@wp.func(inline=False)
+def commit_move(b: Batch, i: int, s: int, choice: int) -> int:
+    """``commitChoices`` of Gen 1, which keeps the move chosen last apart from the one that the foe takes it to be. A Pokemon always uses the
+    former."""
+    SLP; FRZ  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if only_move(b, i, s) == -1 and status(b, i, s) != SLP and status(b, i, s) != FRZ:
+        row = M.struggle + 0
+        if has(b, i, s, V.partiallytrapped):
+            row = CANNOT_MOVE
+        elif usable(b, i, s, choice):
+            row = b[0].slot_move[s, choice, i] + 0
+            b[0].selected_slot[s, i] = choice
+            kind = b[0].move[row, C.type]
+            b[0].counterable[s, i] = int((kind == b[0].normal or kind == b[0].fighting) and b[0].move[row, C.power] > 0)
+        b[0].selected[s, i] = row
+        b[0].enemy_selected[s, i] = row
+    else:
+        b[0].enemy_selected[s, i] = b[0].slot_move[s, b[0].selected_slot[s, i], i]
+    return b[0].selected[s, i] + 0
+
+
 @wp.func(inline=False)
 def legal(b: Batch, i: int, s: int, option: int) -> bool:
     """Whether a side may choose this action now. Action 0 is also the move a Pokemon is locked into, and Struggle when it has no other."""
@@ -1587,7 +1724,10 @@ def legal(b: Batch, i: int, s: int, option: int) -> bool:
     if action < MOVES:
         if request != MOVE:
             return False
-        if only_move(b, i, s) != -1:
+        if b[0].gen == 1:
+            if must_fight(b, i, s):
+                return action == 0
+        elif only_move(b, i, s) != -1:
             return action == 0
         none = not (usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3))
         return usable(b, i, s, action) or (action == 0 and none)
@@ -1635,6 +1775,13 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
         b[0].switch_flag[s, i] = 0
         target = b[0].order[s, choice - MOVES, i] + 8 * wp.max(flag - 1, 0)
         add_action(b, i, Action(wp.where(request == SWITCH, INSTASWITCH, SWITCH_OUT), 0, speed, s, slot, target))
+        return
+    if b[0].gen == 1:
+        row = commit_move(b, i, s, choice)
+        priority = 0
+        if row >= 0:
+            priority = 10 * b[0].move[row, C.priority]
+        add_action(b, i, Action(USE_MOVE, priority, action_speed(b, i, s), s, slot, row))
         return
     row = chosen_move(b, i, s, choice)
     if row == M.struggle and not (usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3)):
@@ -1808,6 +1955,15 @@ def start_battle(b: Batch, i: int):
         b[0].fainted_now[s, i] = 0
         b[0].fainted_before[s, i] = 0
         b[0].called_up[s, i] = 0
+        b[0].selected[s, i] = NO_MOVE
+        b[0].enemy_selected[s, i] = NO_MOVE
+        b[0].selected_slot[s, i] = 0
+        b[0].counterable[s, i] = 0
+        b[0].enemy_counterable[s, i] = 0
+        b[0].maybe_locked[s, i] = 0
+        for slot in range(TEAM):
+            b[0].doll_broke[s, slot, i] = 0
+    b[0].last_damage[i] = 0
     b[0].last_success[i] = -1
     b[0].claw[i] = 0
     b[0].weather[i] = 0
@@ -1842,7 +1998,7 @@ def start_battle(b: Batch, i: int):
                 b[0].carried[s, slot, i] = 1
                 write(b, i, T.status, 16 * s + slot, 0, -1, 0, 0)
                 if ill == SLP:
-                    b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen < 3, 6, wp.where(b[0].gen < 5, 4, 3)))
+                    b[0].status_time[s, slot, i] = sleep_turns(b, i)
                     b[0].sleep_time[s, slot, i] = wp.where(b[0].gen < 4, 0, b[0].status_time[s, slot, i])
                 if ill == FRZ and b[0].species[s, slot, i] == S.shayminsky:  # ``thaw_shaymin`` on the bench
                     b[0].species[s, slot, i] = S.shaymin

@@ -580,8 +580,8 @@ def _orders(v: Views, b: Batch, r: Rules, out: wp.array2d(dtype=int)):
 
 
 def rules_of(t: Tables, encoder, device) -> Rules:
-    dex, codes = GenData.from_gen(t.gen), [*MOVE_IDS, *(f"hiddenpower{name.lower()}" for name in t.type_id), "recharge"]
-    moves = [Move(name, gen=t.gen) if name == "recharge" or name in dex.moves else None for name in codes]
+    dex, codes = GenData.from_gen(t.gen), [*MOVE_IDS, *(f"hiddenpower{name.lower()}" for name in t.type_id), "recharge", "fight"]
+    moves = [Move(name, gen=t.gen) if name in ("recharge", "fight") or name in dex.moves else None for name in codes]
     hazards = {name: SIDE_CONDITIONS.index(name) for name in SimpleHeuristicsPlayer.ENTRY_HAZARDS if name in SIDE_CONDITIONS}
     assert all(SimpleHeuristicsPlayer.ENTRY_HAZARDS[name] is SideCondition.from_data(name) for name in hazards)
 

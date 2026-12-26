@@ -108,6 +108,17 @@ function randomTeams() {
 	return { mons, moves: used, noStab: teams.noStab, priorityPokemon: teams.priorityPokemon, statusMoves: teams.cachedStatusMoves,
 		hiddenIvs: Object.fromEntries(dex.types.all().map(type => [type.name, type.HPivs || {}])) };
 }
+/** The same for Gen 1, whose generator has lists of moves instead of roles */
+function firstRandomTeams() {
+	const teams = generator, mons = {}, played = new Set(), lists = ['moves', 'essentialMoves', 'exclusiveMoves', 'comboMoves'];
+	for (const name of Object.keys(teams.getPokemonPool('Normal', [], false, Object.keys(teams.randomData))[0])) {
+		const mon = dex.species.get(name), data = teams.randomData[mon.id];
+		mons[mon.id] = { level: teams.getLevel(mon), ...Object.fromEntries(lists.map(list => [list, data[list] || []])) };
+		for (const move of lists.flatMap(list => data[list] || [])) played.add(move);
+	}
+	const usesAttack = move => move.category === 'Physical' && !move.damageCallback && !move.damage;
+	return { mons, physical: [...played].filter(id => usesAttack(dex.moves.get(id))) };
+}
 /** The same for Gens 5 to 9 */
 function modernRandomTeams() {
 	const teams = generator, mons = {}, moves = {};
@@ -176,4 +187,4 @@ for (const id of named) {
 }
 const types = Object.fromEntries(dex.types.all().filter(real).map(type => [type.name, type.damageTaken]));
 const natures = Object.fromEntries(dex.natures.all().map(nature => [nature.id, [nature.plus || null, nature.minus || null]]));
-process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures, random: gen < 5 ? randomTeams() : modernRandomTeams() }) + '\n');
+process.stdout.write(JSON.stringify({ gen, species, moves, abilities, items, conditions, types, natures, random: gen === 1 ? firstRandomTeams() : gen < 5 ? randomTeams() : modernRandomTeams() }) + '\n');

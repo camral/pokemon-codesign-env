@@ -1320,7 +1320,7 @@ def copy_crit_volatiles(b: Batch, i: int, u: int, t: int, row: int):
 @wp.func
 def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
     """``transformInto``"""
-    if fainted(b, i, t) or b[0].transformed[t, i] != 0 or b[0].disguise[t, active(b, i, t), i] + b[0].disguise[u, active(b, i, u), i] != 0:
+    if fainted(b, i, t) or (b[0].transformed[t, i] != 0 and b[0].gen > 1) or b[0].disguise[t, active(b, i, t), i] + b[0].disguise[u, active(b, i, u), i] != 0:
         return FALSE
     if b[0].gen > 4 and (has(b, i, t, V.substitute) or b[0].transformed[u, i] != 0):
         return FALSE
@@ -1346,6 +1346,7 @@ def transform(b: Batch, i: int, u: int, t: int, cause: int) -> int:
     b[0].times_attacked[u, active(b, i, u), i] = b[0].times_attacked[t, active(b, i, t), i]
     for k in range(5):
         b[0].stat[u, k, i] = b[0].stat[t, k, i]
+        b[0].modified[u, k, i] = b[0].modified[t, k, i]
     if b[0].gen < 5:
         b[0].hidden_type_now[u, i] = b[0].hidden_type_now[t, i]
         b[0].hidden_power_now[u, i] = b[0].hidden_power_now[t, i]

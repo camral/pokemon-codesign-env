@@ -38,6 +38,8 @@ LOCKS = wp.types.vector(length=7, dtype=int)(V.lockedmove, V.twoturnmove, V.must
 
 IS_Z, STRONG, IS_MAX = 1, 2, 4  # bits of ``powered``: ``isZ``, ``isZOrMaxPowered``, ``isMax``
 
+CANNOT_MOVE, NO_MOVE = -3, -4  # in place of a move: what Gen 1 uses when it lets a Pokemon do nothing, and before it has chosen any
+
 # What a Showdown handler can return. Numbers from 0 are amounts of damage.
 UNDEF, NOT_FAIL, NULL, FALSE, TRUE = -5, -4, -3, -2, -1
 
@@ -86,6 +88,11 @@ STATE = dict(
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
     attack_move=(2, TEAM), attack_time=(2, TEAM), attack_now=(2, TEAM), damage_taken=(2, TEAM), damage_time=(2, TEAM), damaged_this_turn=(2,
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
+    # Gen 1. ``modified`` holds the stats after stages, paralysis and burns. Per side: the move chosen last, also as the foe sees it, and its slot;
+    # whether
+    # Counter answers the side's last move, in both views; how long its trapping move lasts and the accuracy of its Thrash or Rage in 256ths
+    modified=(2, 5), selected=(2,), enemy_selected=(2,), selected_slot=(2,), counterable=(2,), enemy_counterable=(2,), lock_length=(2,),
+    lock_accuracy=(2,), last_damage=(), doll_broke=(2, TEAM), maybe_locked=(2,),  # ``maybe_locked``: the player is not told that no move can be chosen
     # Conditions
     on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)), data=(2, len(CONDITIONS)), extra=(2, len(CONDITIONS)), by=(2,
             len(CONDITIONS)), weather=(), terrain=(), priority_now=(), boosted_now=(), external_now=(), last_item=(2,), used_item=(2,),
@@ -680,6 +687,16 @@ def full_hp(b: Batch, i: int, s: int, slot: int) -> int:
 
 
 @wp.func
+def weaken(b: Batch, i: int, s: int):
+    """What paralysis and burns take off a stat in Gen 1, again each time"""
+    PAR; BRN; SPE; ATK  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if status(b, i, s) == PAR:
+        b[0].modified[s, SPE, i] = wp.max(b[0].modified[s, SPE, i] // 4, 1)
+    elif status(b, i, s) == BRN:
+        b[0].modified[s, ATK, i] = wp.max(b[0].modified[s, ATK, i] // 2, 1)
+
+
+@wp.func
 def set_forme(b: Batch, i: int, s: int, forme: int):
     """``setSpecies``: the species' types and the stats from the Pokemon's own spread"""
     slot = active(b, i, s)
@@ -693,6 +710,11 @@ def set_forme(b: Batch, i: int, s: int, forme: int):
     for k in range(5):
         b[0].stat[s, k, i] = spread_stat(b, i, s, slot, forme, k)
     b[0].speed[s, i] = b[0].stat[s, SPE, i]
+    if b[0].gen == 1:
+        for k in range(5):
+            b[0].modified[s, k, i] = b[0].stat[s, k, i]
+        if b[0].carried[s, slot, i] == 0:  # a status from the battle before does not count until the Pokemon has left the field
+            weaken(b, i, s)
 
 
 # Moves
@@ -761,12 +783,16 @@ def locked_move(b: Batch, i: int, s: int) -> int:
                 row = M.rollout
             else:
                 row = M.iceball
+    if b[0].gen == 1 and row == -1 and has(b, i, s, V.rage):
+        row = M.rage
     return row
 
 
 @wp.func
 def only_move(b: Batch, i: int, s: int) -> int:
-    """The same, and Bide in Gen 2, with which the Pokemon may still switch"""
+    """The same, and Bide in Gen 2 and trapping moves in Gen 1, with which the Pokemon may still switch"""
+    if b[0].gen == 1 and has(b, i, s, V.partialtrappinglock):
+        return data(b, i, s, V.partialtrappinglock)
     if b[0].gen < 3 and has(b, i, s, V.bide):
         return M.bide
     return locked_move(b, i, s)

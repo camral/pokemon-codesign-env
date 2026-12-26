@@ -1689,7 +1689,7 @@ def must_fight(b: Batch, i: int, s: int) -> bool:
 def commit_move(b: Batch, i: int, s: int, choice: int) -> int:
     """``commitChoices`` of Gen 1, which keeps the move chosen last apart from the one that the foe takes it to be. A Pokemon always uses the
     former."""
-    SLP; FRZ  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    SLP; FRZ; NO_MOVE  # Warp must meet constants before an `if`: tests/test_warp_constants.py
     if only_move(b, i, s) == -1 and status(b, i, s) != SLP and status(b, i, s) != FRZ:
         row = M.struggle + 0
         if has(b, i, s, V.partiallytrapped):
@@ -1702,7 +1702,10 @@ def commit_move(b: Batch, i: int, s: int, choice: int) -> int:
         b[0].selected[s, i] = row
         b[0].enemy_selected[s, i] = row
     else:
-        b[0].enemy_selected[s, i] = b[0].slot_move[s, b[0].selected_slot[s, i], i]
+        row = b[0].slot_move[s, b[0].selected_slot[s, i], i] + 0
+        if row < 0:  # Transform copied a Pokemon with fewer moves: the game reads an empty slot here, where Showdown fails
+            row = NO_MOVE + 0
+        b[0].enemy_selected[s, i] = row
     return b[0].selected[s, i] + 0
 
 

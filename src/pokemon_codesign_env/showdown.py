@@ -1,13 +1,28 @@
 import json
+import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
 
 from poke_env.battle import Pokemon
 
+from pokemon_codesign_env import bundled
+
+
+def _asks_showdown(format_id: str, showdown_path: Path | str) -> bool:
+    """Whether to ask Showdown about a format: always if it is built, else the bundled answers serve the formats that have some."""
+    if shutil.which("node") is not None and (Path(showdown_path) / "dist" / "sim" / "dex.js").is_file():
+        return True
+    if format_id not in bundled.FORMATS:
+        raise RuntimeError(f"{format_id!r} needs Node.js and a built Pokemon Showdown at {showdown_path} (see pokemon-codesign-install-showdown); "
+                           "only the Custom Game and League formats do without")
+    return False
+
 
 def get_format_rules(format_id: str, showdown_path: Path) -> dict[str, object]:
     """Return the resolved rules for a Pokemon Showdown format."""
+    if not _asks_showdown(format_id, showdown_path):
+        return bundled.format_rules(format_id)
     script = """
         const { Dex } = require('./dist/sim/dex');
         const { TeamValidator } = require('./dist/sim/team-validator');
@@ -85,6 +100,8 @@ def _get_parameter_catalog(
     cached = _CATALOG_CACHE.get(key)
     if cached is not None:
         return cached
+    if not _asks_showdown(format_id, showdown_path):
+        return _CATALOG_CACHE.setdefault(key, bundled.parameter_catalog(format_id, generations_allowed, types_allowed))
     script = """
         const { Dex } = require('./dist/sim/dex');
         const { TeamValidator } = require('./dist/sim/team-validator');

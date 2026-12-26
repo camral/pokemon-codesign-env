@@ -16,7 +16,8 @@ from test_warp_engine import SHOWDOWN, choice_of, needs_showdown, packed, play_i
 
 from pokemon_codesign_env.configs import TeamSearchConfig  # noqa: E402
 from pokemon_codesign_env.envs.pokemon_league_env import get_pokemon_league  # noqa: E402
-from pokemon_codesign_env.gym_utils import make_vec  # noqa: E402
+from pokemon_codesign_env import bundled, showdown  # noqa: E402
+from pokemon_codesign_env.gym_utils import make, make_vec  # noqa: E402
 from pokemon_codesign_env.team_designer import TeamDesigner  # noqa: E402
 from pokemon_codesign_env.warp_engine.designs import TeamDesigns, bundled_format, design_space  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import Engine  # noqa: E402
@@ -190,7 +191,7 @@ def test_seeds_and_designs():
 def test_make_vec():
     """The Warp backend behind the package's own constructor and wrappers"""
     config = TeamSearchConfig(format=FORMAT, species="optimized")
-    env, bases = make_vec(num_envs=8, backend="warp", embodiment_config=config)
+    env, bases = make_vec(num_envs=8, embodiment_config=config)
     observation, infos, rejected = map(host, env.reset(seed=0, embodiment=bases))
     assert not rejected.any() and env.observation_space.contains(observation)
     total, length = np.zeros(8), np.zeros(8)
@@ -299,3 +300,75 @@ def sheet_of(at: dict, tables: Tables, names: dict) -> dict:
     if at["start_hp"] >= 0:
         mon |= dict(hp=int(at["start_hp"]), status=list(STATUS)[at["start_status"]], pp=at["start_pp"][:len(mon["moves"])].tolist())
     return mon
+
+
+@pytest.mark.parametrize("kind", [dict(opponent="random"), dict(opponent="league", generation=1, difficulty=1)])
+def test_make_plays_as_make_vec_does(kind):
+    """One environment without the batch axis, which waits for a reset where the vector environment starts the next episode"""
+    (env, base), (vec, _) = make(render_mode="html", **kind), make_vec(num_envs=1, **kind)
+    assert base == {} and env.render() is None
+    with pytest.raises(RuntimeError, match="reset"):
+        env.step(0)
+    (observation, info, rejected), (batch, *_) = env.reset(seed=7), vec.reset(seed=7)
+    assert rejected.tolist() == [False] and info["embodiment_rejected"] is False
+    for _ in range(2000):
+        assert env.observation_space.contains(host(observation)) and all((observation[name] == batch[name][0]).all() for name in batch)
+        action = int(observation["action_mask"].argmax())
+        observation, reward, terminated, truncated, info = env.step(action)
+        batch, rewards, *flags, infos = vec.step(torch.tensor([action]))
+        assert type(reward) is float and reward == rewards.item() and (terminated, truncated) == tuple(x.item() for x in flags)
+        assert info.get("trainer") == (infos["final_info"] if terminated or truncated else infos).get("trainer", [None])[0]
+        if terminated or truncated:
+            break
+    assert all((observation[name] == value[0]).all() for name, value in infos["final_obs"].items())
+    assert env.render().startswith("<!DOCTYPE html>") and "\n|win|" in env.render()
+    with pytest.raises(RuntimeError, match="reset"):
+        env.step(0)
+    env.reset()
+    env.step(int(env.reset()[0]["action_mask"].argmax()))
+    env.close()
+
+
+def test_make_with_designs():
+    env, base = make(embodiment_config=TeamSearchConfig(format=FORMAT, species="optimized"))
+    design = env.embodiment_space.sample()
+    env.reset(seed=0)
+    assert env.embodiment == base
+    env.reset(seed=0, embodiment=design)
+    assert env.embodiment == design and env.validate_embodiment(design) and not env.validate_embodiment({})
+    observation, info, rejected = env.reset(embodiment={"pokemon_0": {}})
+    assert rejected.tolist() == [True] and info["embodiment_rejected"] and info["embodiment_rejection_reason"]
+    with pytest.raises(RuntimeError, match="rejected"):
+        env.step(0)
+
+
+def test_options_of_the_other_backend():
+    for build in (make, make_vec):
+        with pytest.raises(TypeError, match="max_action_space_size.*backend='showdown'"):
+            build(max_action_space_size=26)
+        with pytest.raises(ValueError, match="backend"):
+            build(backend="jax")
+
+
+@needs_showdown
+@pytest.mark.parametrize("gen", GENERATIONS)
+def test_bundled_answers_are_showdowns(gen, monkeypatch):
+    """The files that stand in for Showdown where it is not built"""
+    for name in (f"gen{gen}customgame", f"gen{gen}pokemonleague"):
+        filters = [((), ()), ((1, gen), ()), ((), ("water", "Fire")), ((gen,), ("grass",))]
+        answers = []
+        for node in (True, False):
+            with monkeypatch.context() as patch:
+                patch.setattr(showdown, "_CATALOG_CACHE", {})
+                if not node:
+                    patch.setattr(showdown.shutil, "which", lambda name: None)
+                    patch.setattr(showdown.subprocess, "run", None)
+                answers.append([showdown.get_format_rules(name, SHOWDOWN), *[showdown.get_parameter_catalog(name, SHOWDOWN, *x)[1] for x in filters]])
+        for asked, kept in zip(*answers):
+            if "seen" in asked:  # numbered by the full list alone
+                asked, kept = ({key: value for key, value in x.items() if key != "seen"} for x in (asked, kept))
+            assert asked == kept
+        assert name in bundled.FORMATS
+    monkeypatch.setattr(showdown.shutil, "which", lambda name: None)
+    with pytest.raises(RuntimeError, match="needs Node.js"):
+        showdown.get_format_rules(f"gen{gen}ou", SHOWDOWN)

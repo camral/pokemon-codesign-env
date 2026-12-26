@@ -30,10 +30,10 @@ from pokemon_codesign_env.observations import HumanVisibleBattleEncoder  # noqa:
 from pokemon_codesign_env.protocol import Gen4ProtocolAdapter  # noqa: E402
 from pokemon_codesign_env.spaces import species_are_trackable  # noqa: E402
 from pokemon_codesign_env.warp_engine import league, play  # noqa: E402
-from pokemon_codesign_env.warp_engine.designs import designs_of  # noqa: E402
+from pokemon_codesign_env.bundled import designs_of  # noqa: E402
 from pokemon_codesign_env.warp_engine.random_teams import RandomTeams  # noqa: E402
 from pokemon_codesign_env.warp_engine.sheets import read_sheet  # noqa: E402
-from pokemon_codesign_env.warp_engine.state import TEAMS  # noqa: E402
+from pokemon_codesign_env.warp_engine.state import NO_MOVE, TEAMS  # noqa: E402
 from pokemon_codesign_env.warp_engine.turn import WAIT  # noqa: E402
 from pokemon_codesign_env.warp_engine.engine import MOVE, MOVES, NO_ACTION, SWITCH, TEAM, Engine  # noqa: E402
 from pokemon_codesign_env.warp_engine.tables import ABILITY_IDS, COLUMN, CONDITIONS, GENERATIONS, ITEM_IDS, MOVE_IDS  # noqa: E402
@@ -1005,3 +1005,25 @@ def test_a_battle_can_end_as_it_starts(gen, fainted):
     assert match.terminated.numpy().all() and not match.truncated.numpy().any() and (match.reward.numpy() < -10).all()
     match.restart()
     assert match.done.numpy().all()
+
+
+def test_transform_can_lose_the_slot_of_the_last_move():
+    """Showdown fails here ("moveSlot is null"), upstream too: a sleeping Pokemon of Gen 1 looks up the slot that it chose last, which Transform took
+    away by copying a Pokemon with fewer moves. The game reads the empty slot as no move, and so does Warp."""
+    lanes = 64
+    mon = dict(level=100, nature="serious", ivs=dict.fromkeys(STATS, 30), evs=dict.fromkeys(STATS, 0), item="", gender="N")
+    teams = [[mon | dict(species="mew", moves=["splash", "recover", "rest", "transform"])] * 2, [mon | dict(species="parasect", moves=["spore", "counter"])] * 2]
+    engine = Engine([teams] * lanes, np.random.default_rng(0).integers(0, 65536, (lanes, 4)), 1)
+    b, act = engine.battles, lambda mine, foes: engine.step(wp.array(np.array([mine, foes]), dtype=int, device=engine.device))
+    act([3] * lanes, [0] * lanes)
+    asleep = b.status.numpy()[0, 0] == STATUS["slp"]
+    assert asleep.sum() > lanes / 2 and (b.transformed.numpy()[0] == 1).all() and (b.slot_move.numpy()[0, 3] == -1).all()
+    act([0] * lanes, [1] * lanes)  # Counter reads the foe's last move
+    assert (b.enemy_selected.numpy()[0][asleep] == NO_MOVE).all()
+    rng = np.random.default_rng(1)
+    for _ in range(1500):
+        legal = engine.legal().numpy()
+        act(*np.where(legal.any(1), (rng.random(legal.shape) * legal).argmax(1), NO_ACTION))
+        if b.ended.numpy().all():
+            break
+    assert b.ended.numpy().all() and not b.problem.numpy().any()

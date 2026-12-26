@@ -1,13 +1,12 @@
 """``TeamDesigner`` as a kernel: turns designs into teams, drawing afresh at every episode what a ``TeamSearchConfig`` leaves random."""
 
-import json
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import warp as wp
 from poke_env.data import GenData, to_id_str
 
+from ..bundled import FORMATS, format_rules, parameter_catalog
 from ..configs import FormatConfig, TeamSearchConfig
 from ..showdown import seed_parameter_catalogs
 from ..spaces import TeamDesignSpace
@@ -22,12 +21,6 @@ RANDOM, DEFAULT = -1, -2  # in place of a designed value; the default ability is
 ATTEMPTS = 100  # to find a species that poke-env can tell from its teammates
 
 
-@lru_cache(maxsize=None)
-def designs_of(gen: int) -> dict:
-    """What Showdown says about a generation's teams (``tools/parity/export_designs.py``)"""
-    return json.loads((Path(__file__).parent / "data" / f"gen{gen}_designs.json").read_text())
-
-
 def design_space(config: TeamSearchConfig) -> TeamDesignSpace:
     use_bundled_values(config)
     return TeamDesignSpace(config)
@@ -35,28 +28,17 @@ def design_space(config: TeamSearchConfig) -> TeamDesignSpace:
 
 def bundled_format(format_id: str, showdown_path: Path) -> FormatConfig:
     """A format's rules without Node"""
-    gen = int(format_id[3])
-    formats = designs_of(gen)["formats"]
-    if format_id not in formats:
-        raise ValueError(f"the Warp engine does not play {format_id!r}, only {', '.join(formats)}; use backend='showdown'")
-    return FormatConfig(**formats[format_id], showdown_path=Path(showdown_path))
+    if format_id not in FORMATS:
+        raise ValueError(f"the Warp engine does not play {format_id!r}, only {', '.join(FORMATS)}; use backend='showdown'")
+    return FormatConfig(**format_rules(format_id), showdown_path=Path(showdown_path))
 
 
 def use_bundled_values(config: TeamSearchConfig) -> dict:
     """Hand the package the legal values of a config's format, so that it does not ask Node for them. Returns them."""
-    gen, tables = config.format.generation, Tables(config.format.generation)
-    data = designs_of(gen)
-    catalog, gens = data["catalog"], tuple(sorted(set(config.generations_allowed or ())))
-    key = config.format.format_id, str(Path(config.format.showdown_path).resolve())
-    seed_parameter_catalogs({(*key, (), ()): catalog})  # all of them, which the observation's numbers come from
-    types = tuple(sorted({kind.lower() for kind in config.types_allowed or ()}))
-    kept = [name for name in catalog["species"] if (not gens or data["since"][name] in gens)
-            and (not types or {kind.lower() for kind in tables.species[to_id_str(name)]["types"]} & set(types))]
-    allowed = set(kept)
-    catalog = dict(catalog, species=kept, aliases={alias: name for alias, name in catalog["aliases"].items() if name in allowed},
-                   **{key: {name: values for name, values in catalog[key].items() if name in allowed}
-                      for key in ("moves", "ability", "gender", "tera_type")})
-    seed_parameter_catalogs({(*key, gens, types): catalog})
+    name, path = config.format.format_id, str(Path(config.format.showdown_path).resolve())
+    gens, types = tuple(sorted(set(config.generations_allowed or ()))), tuple(sorted({kind.lower() for kind in config.types_allowed or ()}))
+    catalog = parameter_catalog(name, gens, types)
+    seed_parameter_catalogs({(name, path, (), ()): parameter_catalog(name), (name, path, gens, types): catalog})  # the observation numbers all of them
     return catalog
 
 

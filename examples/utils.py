@@ -844,6 +844,7 @@ def make_control_env(
 ):
     """Create one codesign environment, which launches and owns the Showdown server it needs."""
     env, base_embodiment = pce.make(
+        backend="showdown",  # for its accounts, replays and live games
         opponent=OPPONENT_NAMES[environment_class],
         format_config=learner_config.format,
         embodiment_config=learner_config,
@@ -873,6 +874,7 @@ def make_control_training_env(
     """
     num_envs = num_envs or args.num_envs
     vector_env, base_embodiments = pce.make_vec(
+        backend="showdown",
         opponent=OPPONENT_NAMES[environment_class],
         num_envs=num_envs,
         format_config=learner_config.format,

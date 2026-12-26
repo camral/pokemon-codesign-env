@@ -115,7 +115,7 @@ def benchmark(args: argparse.Namespace) -> dict:
 
     started = time.perf_counter()
     vector_env, _base_embodiments = pce.make_vec(
-        "random", num_envs=args.num_envs, format_config=format_config, embodiment_config=search_config,
+        "random", num_envs=args.num_envs, backend="showdown", format_config=format_config, embodiment_config=search_config,
         shards=shards, envs_per_worker=args.envs_per_worker, step_timeout=args.step_timeout,
         startup_timeout=args.startup_timeout, verbose=args.verbose, monitor=False,
     )

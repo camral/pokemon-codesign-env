@@ -7,20 +7,37 @@
 You design a Pokémon team (the **design**, or *embodiment*) and train a policy to battle with it (the **control policy**).
 Each battle returns one reward for the pair. Since the best team depends on how it is played, and the best policy on the team it is given, the two have to be optimized together.
 
-Battles run on an unmodified [Pokémon Showdown](https://github.com/smogon/pokemon-showdown) through [poke-env](https://github.com/hsahovic/poke-env), so team legality and turn resolution are the real game's.
+Battles run on one of two backends with the same spaces, observations and rewards:
+
+| `backend` | Runs | Needs |
+|---|---|---|
+| `"warp"` (default) | The battle engine written in [NVIDIA Warp](https://github.com/NVIDIA/warp): thousands of battles in one process, on the GPU or the CPU. | `pip install` only |
+| `"showdown"` | An unmodified [Pokémon Showdown](https://github.com/smogon/pokemon-showdown) through [poke-env](https://github.com/hsahovic/poke-env), on local servers. | Node.js |
+
+Showdown is the reference: the Warp engine is tested against it battle by battle, down to every random draw and log line.
 The bundled examples (Nevergrad NGOpt + SB3 MaskablePPO) are baselines to replace with your own methods.
 
 To use this environment through Codesign Gym, see the [Codesign Gym Pokémon README](https://github.com/camral/codesign-gym/blob/main/src/envs/pokenv/README.md).
 
 ## Install
 
-You need Python 3.11 or later and Node.js 22 or later (with `npm`).
+You need Python 3.11 or later.
+
+```bash
+pip install 'pokemon-codesign-env[warp] @ git+https://github.com/camral/pokemon-codesign-env'
+```
+
+The first battle compiles the engine, which takes about a minute; later runs load it from Warp's cache.
+
+### With Showdown
+
+The Showdown backend and the examples also need Node.js 22 or later (with `npm`):
 
 ```bash
 git clone --recurse-submodules https://github.com/camral/pokemon-codesign-env
 cd pokemon-codesign-env
 npm --prefix pokemon-showdown ci
-pip install -e '.[rl]'                                  # use '.' without the examples
+pip install -e '.[warp,rl]'                             # leave out rl without the examples
 pokemon-codesign-install-showdown pokemon-showdown      # adds the League formats and builds the server
 ```
 
@@ -29,24 +46,34 @@ The last command adds the League formats through Showdown's `config/custom-forma
 ## Quick start
 
 ```python
-import numpy as np
 import pokemon_codesign_env as pce
 from pokemon_codesign_env.configs import AttributeMode, FormatConfig, SelectionMode, TeamSearchConfig
 
-if __name__ == "__main__":          # required: the env starts worker processes
-    config = TeamSearchConfig(format=FormatConfig.from_showdown("gen4customgame"),
-                              species=SelectionMode.OPTIMIZED, natures=AttributeMode.OPTIMIZED)
-    env, base = pce.make("random", embodiment_config=config)
-    design = env.embodiment_space.sample()
-    obs, info, rejected = env.reset(seed=0, embodiment=design)
-    if not rejected.any():
-        action = np.flatnonzero(obs["action_mask"])[0]
-        obs, reward, terminated, truncated, info = env.step(action)
-    env.close()
+config = TeamSearchConfig(format=FormatConfig.from_showdown("gen4customgame"),
+                          species=SelectionMode.OPTIMIZED, natures=AttributeMode.OPTIMIZED)
+env, base = pce.make("random", embodiment_config=config)
+design = env.embodiment_space.sample()
+obs, info, rejected = env.reset(seed=0, embodiment=design)
+if not rejected.any():
+    action = obs["action_mask"].argmax()
+    obs, reward, terminated, truncated, info = env.step(action)
+env.close()
 ```
 
-- Keep the `if __name__ == "__main__":` guard; without it, `make` fails to start its workers.
-- The env starts its own Showdown servers and stops them on `close()`.
+Many battles at once, each with a random legal action:
+
+```python
+import torch
+
+envs, bases = pce.make_vec("random", num_envs=4096)
+obs, infos, rejected = envs.reset(seed=0)
+for _ in range(100):
+    actions = (torch.rand(obs["action_mask"].shape, device=obs["action_mask"].device) * obs["action_mask"]).argmax(1)
+    obs, rewards, terminated, truncated, infos = envs.step(actions)
+```
+
+- Observations are Torch tensors on `device` (CUDA if there is a GPU); pass `device="cpu"` to choose. `make_vec` returns rewards and flags as tensors too.
+- `backend="showdown"` returns NumPy arrays instead. It starts worker processes and Showdown servers, so scripts need an `if __name__ == "__main__":` guard, and `close()` stops them.
 - `reset` returns `(obs, info, rejected)` here, but `(obs, rejected, info)` through Codesign Gym.
 - Without `embodiment_config`, nothing is designed and the design is `{}`.
 - A team has 6 Pokémon unless you set `team_size` (fewer if the format allows fewer).
@@ -66,7 +93,7 @@ The first three opponents field a new random team every battle. League options (
 
 ## Examples
 
-The examples need the `rl` extra and default to the CPU with one environment.
+The examples need the `rl` extra, play on the Showdown backend, and default to the CPU with one environment.
 
 Train a team (NGOpt) and a policy (PPO) together:
 
@@ -120,7 +147,17 @@ The script prints a link to each battle and saves HTML replays in `runs/<experim
 
 ## Performance
 
-Simulation is CPU-only, so throughput scales with cores. Measured on 2 × AMD EPYC 9555 (64 cores each):
+**Warp.** Environment steps per second with random legal actions, episode resets included, on one RTX 5090 with 65,536 environments:
+
+| Task | Steps/s |
+|---|---|
+| `random` (Gen 4) | 2.4 M |
+| `league`, hard, Gen 4 | 2.7 M |
+| `league`, hard, Gen 1 | 4.2 M |
+
+Without a GPU, one environment runs at about 8,000 steps/s and 64 at about 54,000 (32-core machine).
+
+**Showdown.** Simulation is CPU-only, so throughput scales with cores. Measured on 2 × AMD EPYC 9555 (64 cores each):
 
 <p align="center">
   <img src="docs/figures/scaling_curve.png" alt="Effective FPS and environment FPS for random players, for different numbers of parallel environments and shards. Effective FPS includes the time to rebuild environments with new teams." width="100%">

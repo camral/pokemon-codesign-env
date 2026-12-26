@@ -115,6 +115,7 @@ def make_league_training_env(
     num_envs = num_envs or args.num_envs
     vector_env, base_embodiments = pce.make_vec(
         opponent="league",
+        backend="showdown",
         num_envs=num_envs,
         format_config=search_config.format,
         embodiment_config=search_config,

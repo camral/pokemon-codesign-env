@@ -238,7 +238,7 @@ def test_hard_mode_state_follows_the_team_sheet_and_reaches_showdown():
 @pytest.mark.parametrize("generation", [1, 2])
 def test_a_hard_league_battle_can_end_as_it_starts(generation, monkeypatch):
     """In Gens 1 and 2 a carried poison takes the last Pokemon as it enters: a loss, told by the next step. On a live server."""
-    env, _ = make("league", generation=generation, difficulty=1)
+    env, _ = make("league", generation=generation, difficulty=1, backend="showdown")
     try:
         env.reset(seed=0)
         league = env

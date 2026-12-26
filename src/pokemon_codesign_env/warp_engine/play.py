@@ -548,12 +548,14 @@ def _pay(v: Views, b: Batch, value: wp.array(dtype=wp.float64), reward: wp.array
     reward[i] = now - value[i]
     value[i] = now
     left = wp.vec2i(0, 0)
+    unheard = b[0].size[v[0].me, i] + 0  # of the player's own: some only if the battle was over before the first request
     for s in range(2):
         left[s] = b[0].size[s, i]
         for k in range(b[0].size[s, i]):
+            unheard = unheard - int(s == v[0].me and v[0].known[s, k, i] != 0)
             left[s] = left[s] - int(v[0].known[s, k, i] != 0 and v[0].status[s, k, i] == FAINTED)
     ended = b[0].ended[i] != 0
-    terminated[i] = ended and (left[0] == 0) != (left[1] == 0)
+    terminated[i] = ended and ((left[0] == 0) != (left[1] == 0) or (unheard > 0 and b[0].winner[i] == 1 - v[0].me))
     truncated[i] = ended and not terminated[i]
 
 

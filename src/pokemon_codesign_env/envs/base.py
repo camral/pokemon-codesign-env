@@ -159,6 +159,8 @@ class HumanVisibleSinglesEnv(SinglesEnv):
         if not battle.finished:
             return False, False
         own_size, opponent_size = HumanVisibleSinglesEnv._team_sizes(battle)
+        if battle.lost and len(battle.team) < own_size:
+            return True, False  # over before the first request, which names the whole team: those unheard of had fainted in earlier battles
         own_left = own_size - sum(mon.fainted for mon in battle.team.values())
         opponent_left = opponent_size - sum(mon.fainted for mon in battle.opponent_team.values())
         terminated = (own_left == 0) != (opponent_left == 0)
@@ -218,6 +220,7 @@ class BaselineOpponentEnv(SingleAgentWrapper):
     OPPONENT_TEAM_FORMAT: str
     OPPONENT_CLASS: type
     OBSERVATION_CONFIG = ObservationConfig()
+    _over_at_reset = False  # whether the battle ended before its first request
 
     def __init__(
         self, team=None, battle_format: str | None = None, opponent_team_format: str | None = None,
@@ -296,10 +299,20 @@ class BaselineOpponentEnv(SingleAgentWrapper):
 
     def reset(self, *, seed=None, options=None):
         observation, info = super().reset(seed=seed, options=options)
+        self._over_at_reset = self.env.battle1.finished
         return self._structured(observation), info
 
     def step(self, action):
-        observation, reward, terminated, truncated, info = super().step(action)
+        if self._over_at_reset:
+            # The battle ended before its first request (a carried poison can do that in Gens 1 and 2), so there is
+            # nobody to send an action to: this step only tells how it ended.
+            self._over_at_reset = False
+            battle = self.env.battle1
+            observation = {"observation": self.env.embed_battle(battle), "action_mask": self.env.get_action_mask(battle)}
+            reward, info = self.env.calc_reward(battle), {}
+            terminated, truncated = self.env.calc_term_trunc(battle)
+        else:
+            observation, reward, terminated, truncated, info = super().step(action)
         if self.capture_replay_html and (terminated or truncated):
             battle = self.env.battle1
             if battle is not None and battle.finished:

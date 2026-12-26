@@ -7,6 +7,7 @@ from gymnasium import spaces
 from poke_env.battle import Battle, Pokemon
 
 import pokemon_codesign_env.envs.pokemon_league_env as league_module
+from pokemon_codesign_env import make
 from pokemon_codesign_env.configs import FormatConfig, TeamSearchConfig
 from pokemon_codesign_env.envs import LeagueTeam, PokemonLeagueEnv, get_pokemon_league
 from pokemon_codesign_env.team_designer import TeamDesigner
@@ -232,3 +233,40 @@ def test_hard_mode_state_follows_the_team_sheet_and_reaches_showdown():
     magikarp._add_move("splash")
     battle.team["p1: Snorlax"].transform(magikarp)  # a battle can end while a Pokemon has the moves of another
     assert league_module._snapshot_team(battle, order)[0].move_pp == (56, 16)
+
+
+@pytest.mark.parametrize("generation", [1, 2])
+def test_a_hard_league_battle_can_end_as_it_starts(generation, monkeypatch):
+    """In Gens 1 and 2 a carried poison takes the last Pokemon as it enters: a loss, told by the next step. On a live server."""
+    env, _ = make("league", generation=generation, difficulty=1)
+    try:
+        env.reset(seed=0)
+        league = env
+        while not isinstance(league, PokemonLeagueEnv):
+            league = league.env
+        battle_env, snapshot = league._battle_env, league_module._snapshot_team
+
+        def last_one_standing(battle, order):
+            return tuple(league_module.LeaguePokemonState(int(k == 0), "psn" if k == 0 else None, state.move_pp, state.item)
+                         for k, state in enumerate(snapshot(battle, order)))
+
+        def win(action):
+            battle_env.env.battle1._won = True
+            return {}, 0.0, True, False, {}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(league_module, "_snapshot_team", last_one_standing)
+            patch.setattr(battle_env, "step", win)
+            observation, _, terminated, truncated, info = env.step(0)
+        assert battle_env.env.battle1.finished and not (terminated or truncated) and info["battle_won"]
+        assert observation["action_mask"].tolist() == [1] + [0] * (len(observation["action_mask"]) - 1)
+
+        _, reward, terminated, truncated, info = env.step(0)
+        assert terminated and not truncated and reward < -10
+        assert not info["battle_won"] and not info["league_complete"] and info["trainers_defeated"] == 1
+
+        observation = env.reset(seed=1)[0]
+        assert not battle_env.env.battle1.finished
+        env.step(int(observation["action_mask"].argmax()))
+    finally:
+        env.close()

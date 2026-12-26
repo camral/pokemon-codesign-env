@@ -415,8 +415,10 @@ class PokemonLeagueEnv(Env):
         )
 
     def _note_team_order(self) -> None:
+        """Note the order for the next battle. One that ended before its first request has none, and no next battle."""
         if self.difficulty is LeagueDifficulty.HARD:
-            self._sheet_order = _team_order(self._battle_env.env.battle1, self._current_team)
+            battle = self._battle_env.env.battle1
+            self._sheet_order = None if battle.finished else _team_order(battle, self._current_team)
 
     def _with_carried_pp(self, observation, states):
         """Tell poke-env the PP that the team starts with, which Showdown never sends, and encode the battle again."""
@@ -501,7 +503,7 @@ class PokemonLeagueEnv(Env):
         self._prepare_battle(next_team)
         observation, next_info = self._battle_env.reset()
         self._note_team_order()
-        if self.difficulty is LeagueDifficulty.HARD:
+        if self.difficulty is LeagueDifficulty.HARD and self._sheet_order is not None:
             observation = self._with_carried_pp(observation, states)
         return (
             self._league_observation(observation),

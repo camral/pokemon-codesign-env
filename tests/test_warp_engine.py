@@ -991,15 +991,17 @@ def test_episodes_replay_in_showdown(gen, opponent, hard):
     print(f"{opponent}, hard={hard}: {len(battles)} battles, {sum(x['done'] for x in battles)} episodes, trainers {np.bincount(reached)}")
 
 
+@pytest.mark.parametrize("fainted", [0, 5])
 @pytest.mark.parametrize("gen", [1, 2])
-def test_a_battle_can_end_as_it_starts(gen):
+def test_a_battle_can_end_as_it_starts(gen, fainted):
     """Poison hurts a Pokemon as it enters in these generations, so the last one of a hard League's team can faint before anybody is asked anything"""
     mon = dict(species="pidgey", level=50, nature="serious", moves=["tackle"], ivs=dict.fromkeys(STATS, 30), evs=dict.fromkeys(STATS, 0), item="", gender="M")
-    engine = Engine([[[mon | dict(hp=1, status="psn", pp=[35])], [mon]]] * 4, np.arange(16).reshape(4, 4), gen)
+    team = [mon | dict(hp=1, status="psn", pp=[35]), *[mon | dict(hp=0, status="", pp=[35])] * fainted]
+    engine = Engine([[team, [mon]]] * 4, np.arange(16).reshape(4, 4), gen)
     match = play.Match(engine, encoder_of(gen), "random", np.arange(4))
     assert engine.battles.ended.numpy().all() and (engine.battles.winner.numpy() == 1).all()
     assert (match.agent.encode()["action_mask"].numpy() == [1] + [0] * 9).all()  # there is nothing to choose, and the next step ends the episode
     match.play(wp.zeros(4, dtype=int, device=engine.device))
-    assert match.terminated.numpy().all() and (match.reward.numpy() < -10).all()
+    assert match.terminated.numpy().all() and not match.truncated.numpy().any() and (match.reward.numpy() < -10).all()
     match.restart()
     assert match.done.numpy().all()

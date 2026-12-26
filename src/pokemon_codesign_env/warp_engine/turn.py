@@ -286,7 +286,28 @@ def loaf(b: Batch, i: int, s: int, loafs: bool):
 
 
 @wp.func
-def run_switch(b: Batch, i: int, s: int):
+def settle_in(b: Batch, i: int, s: int, dragged: bool):
+    """What a Pokemon of Gen 2 suffers as it comes in: a bad poisoning is now a plain one, and poison and burns hurt at once"""
+    BRN; PSN; TOX; CB  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    if status(b, i, s) == TOX:
+        b[0].status[s, active(b, i, s), i] = PSN
+        say(b, i, T.status_silent, s)
+    for side in range(2):
+        b[0].last_move[side, i] = -1
+    ill = status(b, i, s) + 0
+    if (ill != BRN and ill != PSN) or dragged or b[0].fainted_now[s, i] != 0:
+        return
+    if has(b, i, s, V.residualdmg):
+        times = data(b, i, s, V.residualdmg) + 0
+        damage(b, i, s, wp.max(max_hp(b, i, s) // 16 * times, 1), -1, CB + ill - 1, False)
+        hint_once(b, i, 1, HINT.toxic)
+        set_data(b, i, s, V.residualdmg, times + 1)
+    else:
+        damage(b, i, s, wp.max(max_hp(b, i, s) // 8, 1), -1, CB + ill - 1, False)
+
+
+@wp.func
+def run_switch(b: Batch, i: int, s: int, dragged: bool):
     """``runSwitch``: hazards, the ``SwitchIn`` event, then the ability and the item start"""
     slot = active(b, i, s)
     arceus = b[0].species_table[b[0].species[s, slot, i], 0] == 493
@@ -296,6 +317,8 @@ def run_switch(b: Batch, i: int, s: int):
     lay_hazards(b, i, s)
     if status(b, i, s) == TOX:
         b[0].status_time[s, slot, i] = 0
+    if b[0].gen < 3:
+        settle_in(b, i, s, dragged)
     if b[0].gen == 3:
         if status(b, i, s) == SLP:
             b[0].status_time[s, slot, i] = b[0].status_time[s, slot, i] + b[0].sleep_time[s, slot, i]
@@ -335,6 +358,17 @@ def put_on_disguise(b: Batch, i: int, s: int) -> int:
     if b[0].disguise[s, slot, i] != 0:
         slot = b[0].disguise[s, slot, i] - 1
     return b[0].species[s, slot, i]
+
+
+@wp.func
+def count_of_old(b: Batch, i: int, s: int, passed: bool):
+    """In Gen 2 the count of a bad poisoning from the battle before began on the bench, and waits there even if the poison is healed"""
+    TOX  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    slot = active(b, i, s)
+    if b[0].gen < 3 and b[0].carried[s, slot, i] != 0:
+        if b[0].start_status[s, slot, i] == TOX and not passed:
+            put(b, i, s, V.residualdmg, 0)
+        b[0].carried[s, slot, i] = 0
 
 
 @wp.func(inline=False)
@@ -384,6 +418,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         b[0].last_item[s, i] = b[0].kept_item[s, slot, i]
         b[0].used_item[s, i] = 0
     clear_volatile(b, i, s, True, passes)
+    count_of_old(b, i, s, passes)
     if b[0].tera[s, i] == 1 + slot and b[0].tera_shown[s, i] != 0 and move != M.batonpass and move != M.shedtail:
         see_tera(b, i, s)
     if b[0].tera[s, i] == 1 + old or b[0].tera[s, i] == 1 + slot:
@@ -415,7 +450,7 @@ def bring_in(b: Batch, i: int, s: int, slot: int, move: int, drag: bool) -> bool
         return True
     b[0].speed[s, i] = action_speed(b, i, s)
     speed = action_speed(b, i, s)  # as in ``insertChoice``: worked out twice, and each time can draw
-    insert_action(b, i, Action(RUN_SWITCH, 0, speed, s, slot, 0))
+    insert_action(b, i, Action(RUN_SWITCH, 0, speed, s, slot, int(drag)))
     return True
 
 
@@ -532,7 +567,7 @@ def weather_event(b: Batch, i: int, s: int):
         if weather_suppressed(b, i) or skipped(b, i, effect, s):
             continue
         if effect == V.sandstorm or effect == V.hail:
-            damage(b, i, s, full // 16, -1, effect, False)
+            damage(b, i, s, full // wp.where(b[0].gen < 3, 8, 16), -1, effect, False)
         elif effect == A.hydration:
             if sky == V.raindance and status(b, i, s) != 0:
                 say(b, i, T.active, s, what=effect)
@@ -583,6 +618,9 @@ def expire(b: Batch, i: int, s: int, effect: int):
     source = b[0].by[s, effect - CB, i] + 0
     left = b[0].extra[s, effect - CB, i] + 0
     if effect == V.lockedmove:
+        if b[0].gen < 3:
+            drop(b, i, s, V.confusion)
+            left = wp.where(has(b, i, s, V.safeguard), 2, 0)
         if left <= 1:
             add_volatile(b, i, s, V.confusion, s, V.lockedmove)
     elif effect == V.perishsong:
@@ -608,7 +646,10 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
     full = base_max_hp(b, i, s)
     slot = active(b, i, s)
     foe = 1 - s
-    if effect == V.brn and b[0].gen > 6:
+    if effect == V.frz:
+        if roll(b, i, 256) < 25:
+            cure_status(b, i, s)
+    elif effect == V.brn and b[0].gen > 6:
         damage(b, i, s, full // 16, -1, effect, False)
     elif effect == V.brn or effect == V.psn:
         damage(b, i, s, full // 8, -1, effect, False)
@@ -665,7 +706,7 @@ def residual_condition(b: Batch, i: int, s: int, effect: int):
             say(b, i, T.uproar_goes_on, s)
     elif effect == V.lockedmove:
         b[0].extra[s, effect - CB, i] = b[0].extra[s, effect - CB, i] - 1
-        if status(b, i, s) == SLP:
+        if status(b, i, s) == SLP or (b[0].gen < 3 and b[0].last_move[s, i] == M.struggle):
             drop(b, i, s, effect)
     elif is_weather(effect):
         write(b, i, T.weather_goes_on, -1, effect, -1, 0, 0)
@@ -785,10 +826,14 @@ def residual_holder(b: Batch, i: int, s: int, effect: int):
     elif effect == A.raindish:
         if sky_for(b, i, s) == V.raindance:
             heal_plain(b, i, s, full // 16, effect)
-    elif b[0].gen == 3 and effect < CB and b[0].item_table[effect, IC.heals] != 0:
+    elif effect == I.berryjuice:  # up to Gen 3
+        if 2 * hp(b, i, s) <= max_hp(b, i, s):
+            if use_item(b, i, s):
+                heal_plain(b, i, s, 20, effect)
+    elif b[0].gen < 4 and effect < CB and b[0].item_table[effect, IC.heals] != 0:
         if 2 * hp(b, i, s) <= max_hp(b, i, s):
             eat_item(b, i, s)
-    elif b[0].gen == 3 and effect < CB and (b[0].item_table[effect, IC.pinch] != 0 or effect == I.lansatberry or effect == I.starfberry):
+    elif b[0].gen < 4 and effect < CB and (b[0].item_table[effect, IC.pinch] != 0 or effect == I.lansatberry or effect == I.starfberry):
         if 4 * hp(b, i, s) <= max_hp(b, i, s):
             eat_item(b, i, s)
     elif effect == I.leftovers:
@@ -1113,6 +1158,7 @@ def end_turn(b: Batch, i: int):
         foe = 1 - s
         for slot in range(TEAM):
             b[0].damaged_this_turn[s, slot, i] = 0
+            b[0].attack_now[s, slot, i] = 0
             if slot != active(b, i, foe) or b[0].in_play[foe, i] == 0:
                 b[0].attack_time[s, slot, i] = 0
                 b[0].damage_time[s, slot, i] = 0
@@ -1135,6 +1181,8 @@ def end_turn(b: Batch, i: int):
     write(b, i, T.turn, -1, 0, -1, b[0].turn[i], 0)
     if b[0].gen == 3:
         b[0].claw[i] = int(roll(b, i, 5) == 0)
+    elif b[0].gen < 3:
+        b[0].claw[i] = int(roll(b, i, 256) < 60)
     for s in range(2):
         b[0].request[s, i] = MOVE
         if locked_move(b, i, s) != -1:
@@ -1217,6 +1265,8 @@ def finish_action(b: Batch, i: int, kind: int, side: int):
                 set_mv(b, i, C.ignore_ability, 0)
             if hp(b, i, s) > 0:
                 drag_in(b, i, s)
+            if b[0].gen < 3 and hp(b, i, s) > 0:
+                after_move_self(b, i, 1 - s, wp.where(b[0].aimed_at[i] < 0, -1, b[0].aimed_at[i] - 8))  # who has left
     clear_active_move(b, i, False)
     faint_messages(b, i, False, True)
     if b[0].ended[i] != 0:
@@ -1226,7 +1276,7 @@ def finish_action(b: Batch, i: int, kind: int, side: int):
         requeue_evolved(b, i, side)
         return
     settle = b[0].queue_length[i] == 0
-    if b[0].gen == 3 and not settle:  # after every move
+    if b[0].gen < 4 and not settle:  # after every move
         settle = b[0].queue[0, 0, i] == USE_MOVE or b[0].queue[0, 0, i] == RESIDUAL
     if settle:
         for s in range(2):
@@ -1389,7 +1439,7 @@ def run_action(b: Batch, i: int, a: Action):
         run_switch_modern(b, i, s)
     elif kind == RUN_SWITCH:
         sort_entry(b, i, s)
-        run_switch(b, i, s)
+        run_switch(b, i, s, a[5] != 0)
     elif kind == BEFORE_TURN:
         before_turn(b, i)
     else:
@@ -1537,7 +1587,7 @@ def legal(b: Batch, i: int, s: int, option: int) -> bool:
     if action < MOVES:
         if request != MOVE:
             return False
-        if locked_move(b, i, s) != -1:
+        if only_move(b, i, s) != -1:
             return action == 0
         none = not (usable(b, i, s, 0) or usable(b, i, s, 1) or usable(b, i, s, 2) or usable(b, i, s, 3))
         return usable(b, i, s, action) or (action == 0 and none)
@@ -1551,7 +1601,7 @@ def legal(b: Batch, i: int, s: int, option: int) -> bool:
 
 @wp.func
 def chosen_move(b: Batch, i: int, s: int, action: int) -> int:
-    locked = locked_move(b, i, s)
+    locked = only_move(b, i, s)
     if locked != -1:
         return locked
     if usable(b, i, s, action):
@@ -1597,7 +1647,7 @@ def resolve(b: Batch, i: int, s: int, request: int, option: int):
         ordered = z_move(b, i, s, row)
     if way == DYNAMAX_WAY:
         row = b[0].slot_move[s, choice, i] + 0
-    before = (row == M.focuspunch and b[0].gen < 5) or row == M.pursuit or row == M.counter or row == M.mirrorcoat
+    before = (row == M.focuspunch and b[0].gen < 5) or row == M.pursuit or ((row == M.counter or row == M.mirrorcoat) and b[0].gen > 2)
     if row == M.struggle:
         way = 0
     grows = way == DYNAMAX_WAY
@@ -1792,8 +1842,8 @@ def start_battle(b: Batch, i: int):
                 b[0].carried[s, slot, i] = 1
                 write(b, i, T.status, 16 * s + slot, 0, -1, 0, 0)
                 if ill == SLP:
-                    b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen < 5, 4, 3))
-                    b[0].sleep_time[s, slot, i] = wp.where(b[0].gen == 3, 0, b[0].status_time[s, slot, i])
+                    b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen < 3, 6, wp.where(b[0].gen < 5, 4, 3)))
+                    b[0].sleep_time[s, slot, i] = wp.where(b[0].gen < 4, 0, b[0].status_time[s, slot, i])
                 if ill == FRZ and b[0].species[s, slot, i] == S.shayminsky:  # ``thaw_shaymin`` on the bench
                     b[0].species[s, slot, i] = S.shaymin
                     b[0].base_ability[s, slot, i] = A.naturalcure
@@ -1801,6 +1851,7 @@ def start_battle(b: Batch, i: int):
                     write(b, i, T.forme, 16 * s + slot, 0, -1, S.shaymin, 0)
     for s in range(2):
         clear_volatile(b, i, s, True, False)
+        count_of_old(b, i, s, False)
         b[0].in_play[s, i] = 1
         b[0].active_turns[s, i] = 0
         b[0].move_actions[s, i] = 0

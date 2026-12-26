@@ -92,11 +92,11 @@ for (const mon of [...every, ...every.flatMap(entry => (entry.cosmeticFormes || 
 /** The data of the random team generator. What its MoveCounter counts for each move is asked of the generator itself. */
 function randomTeams() {
 	const teams = generator, mons = {}, used = {};
-	for (const [id, { level, sets }] of Object.entries(teams.randomSets)) {
+	for (const [id, { sets }] of Object.entries(teams.randomSets)) {
 		const mon = dex.species.get(id), items = mon.requiredItems || [];
 		if (items.length > 1 || mon.requiredMove || mon.battleOnly) throw new Error(`The random team generator is not ready for ${id}`);
-		mons[id] = { level, item: items.length ? dex.items.get(items[0]).id : '', cosmetic: (mon.cosmeticFormes || []).map(name => dex.toID(name)),
-			sets: sets.map(set => ({ ...set, abilities: set.abilities.map(name => dex.toID(name)) })) };
+		mons[id] = { level: teams.getLevel(mon), item: items.length ? dex.items.get(items[0]).id : '', cosmetic: (mon.cosmeticFormes || []).map(name => dex.toID(name)),
+			sets: sets.map(set => ({ ...set, abilities: (set.abilities || []).map(name => dex.toID(name)) })) };
 		for (const move of sets.flatMap(set => set.movepool)) used[move] = true;
 	}
 	for (const id of Object.keys(used)) {

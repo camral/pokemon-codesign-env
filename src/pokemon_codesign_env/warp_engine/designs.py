@@ -12,7 +12,7 @@ from ..configs import FormatConfig, TeamSearchConfig
 from ..showdown import seed_parameter_catalogs
 from ..spaces import TeamDesignSpace
 from .rng import Seed, below, draw, next_seed
-from .state import MOVES, TEAM, Batch
+from .state import MOVES, TEAM, Batch, old_hidden_power, old_hidden_type
 from .tables import ABILITY_IDS, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, SPECIES, STATS, Tables
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
@@ -222,6 +222,9 @@ def build(d: Given, b: Batch, i: int, s: int, slot: int):
         evs = allocation(d, i, d[0].ev_cap, d[0].ev_budget)
     if ivs[0] == RANDOM:
         ivs = allocation(d, i, d[0].iv_cap, d[0].iv_budget)
+    if b[0].gen < 3:  # a DV is half an IV
+        for k in range(6):
+            ivs[k] = ivs[k] & 30
     if evs[0] + evs[1] + evs[2] + evs[3] + evs[4] + evs[5] == 0:
         evs = Six(252, 252, 252, 252, 252, 252)  # Showdown's validator takes a team without EVs for one that did not give them
     kind = int(0)
@@ -234,6 +237,9 @@ def build(d: Given, b: Batch, i: int, s: int, slot: int):
             b[0].spread[s, slot, k - 1, i] = ivs[k] + evs[k] // 4
     b[0].hidden_type[s, slot, i] = d[0].hidden_types[kind * 15 // 63]
     b[0].hidden_power[s, slot, i] = power * 40 // 63 + 30
+    if b[0].gen < 3:
+        b[0].hidden_type[s, slot, i] = d[0].hidden_types[old_hidden_type(ivs[1], ivs[2])]
+        b[0].hidden_power[s, slot, i] = old_hidden_power(ivs[1], ivs[2], ivs[5], ivs[3])
     b[0].hp_spread[s, slot, i] = ivs[0] + evs[0] // 4
     b[0].start_hp[s, slot, i] = -1
     b[0].start_status[s, slot, i] = 0
@@ -266,14 +272,14 @@ class TeamDesigns:
         d.all_species = number([row(name) for name in catalog["species"] if catalog["moves"][name]])  # Pokestar Studios props have none
         d.items = number([ITEM_IDS[to_id_str(item)] if item else 0 for item in catalog["item"]])
         places = {stat: k + 1 for k, stat in enumerate(STATS)}
-        pairs = [t.natures[name.lower()] for name in catalog["nature"]]
+        pairs = [t.natures[(name or "serious").lower()] for name in catalog["nature"]]  # Gens 1 and 2 have none
         d.natures = number([(places[up], places[down]) if up != down else (0, 0) for up, down in pairs])
         d.hidden_types = number([t.type_id[name] for name in HIDDEN_TYPES])
         mon, learned, known, tera_types = np.zeros((len(SPECIES), 11), np.int32), [], [], []
         bases, parts = {}, {}
         for name in catalog["species"]:
             moves, kinds = catalog["moves"][name], [t.type_id[kind] for kind in catalog["tera_type"][name] if kind]
-            abilities, genders = [ABILITY_IDS[to_id_str(x)] for x in catalog["ability"][name]], [GENDERS[x] for x in catalog["gender"][name]]
+            abilities, genders = [ABILITY_IDS[to_id_str(x or "noability")] for x in catalog["ability"][name]], [GENDERS[x] for x in catalog["gender"][name]]
             genders += [0] * (2 - len(genders))
             mon[row(name)] = [len(learned), len(moves), len(known), len(abilities), len(tera_types), len(kinds), len(catalog["gender"][name]),
                 *genders,
@@ -290,7 +296,7 @@ class TeamDesigns:
         d.mon, d.learned, d.abilities, d.tera_types = number(mon), number(learned), number(known), number(tera_types or [0])
         d.confused = wp.array(confused | confused.T, dtype=wp.uint8, device=device)
 
-        default = dict(species=RANDOM, item=0, nature=self.natures["Serious"], ability=DEFAULT, gender=RANDOM, happiness=255, tera_type=DEFAULT,
+        default = dict(species=RANDOM, item=0, nature=self.natures["Serious" if t.gen > 2 else None], ability=DEFAULT, gender=RANDOM, happiness=255, tera_type=DEFAULT,
             moves=RANDOM,
                        evs=RANDOM, ivs=config.format.iv_max)
         modes = dict(species=config.species, item=config.items, nature=config.natures, ability=config.abilities, gender=config.gender,
@@ -328,7 +334,7 @@ class TeamDesigns:
         if name == "item":
             return ITEM_IDS[to_id_str(value)] if value else 0
         if name in ("species", "ability"):
-            return (ABILITY_IDS if name == "ability" else self.engine.tables.species_id)[to_id_str(value)]
+            return (ABILITY_IDS if name == "ability" else self.engine.tables.species_id)[to_id_str(value or "noability")]
         if name == "tera_type":
             return self.engine.tables.type_id[value]
         return value if name == "happiness" else {"nature": self.natures, "gender": GENDERS}[name][value]

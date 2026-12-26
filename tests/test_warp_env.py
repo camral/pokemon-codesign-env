@@ -89,7 +89,7 @@ def test_random_attributes_follow_the_designer(gen):
         ours, theirs = (x[name].astype(float) if isinstance(name, str) else x[name[0]][:, name[1]].astype(float) for x in
                         (got, {key: value[0] for key, value in want.items()}))
         error = np.hypot(ours.std() / ours.size ** 0.5, theirs.std() / theirs.size ** 0.5)
-        assert abs(ours.mean() - theirs.mean()) < 5 * error, name
+        assert abs(ours.mean() - theirs.mean()) <= 5 * error, name
         assert ours.std() == pytest.approx(theirs.std(), rel=0.1), name
     counts = np.bincount(got["start_species"].ravel(), minlength=len(names))[list(rows)]
     mean = counts.sum() / len(drawn) * np.array([1 + (f"{name}-Gmax" in drawn) for name in rows.values()])
@@ -123,7 +123,7 @@ def test_environment_steps(kind):
     env = WarpVecEnv(lanes, render_mode="html", **kind)
     assert env.observation_space == batch_space(env.single_observation_space, lanes)
     seen, drawn, ended = collections.Counter(), set(), 0
-    for k, (observation, reward, terminated, truncated, infos) in enumerate(play(env, 400 if "difficulty" in kind else 150)):
+    for k, (observation, reward, terminated, truncated, infos) in enumerate(play(env, (400 if kind.get("generation", 9) > 2 else 600) if "difficulty" in kind else 150)):
         assert env.observation_space.contains(observation) and observation["action_mask"].any(1).all()
         for name in infos:
             assert name.startswith("_") or infos[f"_{name}"].dtype == bool
@@ -232,7 +232,7 @@ def test_tensors_are_kept_and_moved_safely():
 
 
 def test_what_the_engine_does_not_play():
-    for kind in (dict(opponent="league", generation=2), dict(opponent="league", generation=1)):
+    for kind in (dict(opponent="league", generation=1),):
         with pytest.raises(NotImplementedError, match="backend='showdown'"):
             WarpVecEnv(2, **kind)
     with pytest.raises(ValueError, match="at most 6"):
@@ -240,7 +240,7 @@ def test_what_the_engine_does_not_play():
 
 
 @needs_showdown
-@pytest.mark.parametrize("gen, difficulty", [(3, 1), (4, None), (4, 1), (5, 1), (6, None), (6, 1), (7, 1), (8, 1), (9, None), (9, 1)])
+@pytest.mark.parametrize("gen, difficulty", [(2, 1), (3, 1), (4, None), (4, 1), (5, 1), (6, None), (6, 1), (7, 1), (8, 1), (9, None), (9, 1)])
 def test_replays_are_showdowns_logs(gen, difficulty):
     kind = dict(opponent={4: "random", 6: "max_base_power", 9: "simple_heuristics"}[gen]) if difficulty is None else dict(opponent="league", generation=gen, difficulty=difficulty)
     env, battles = WarpVecEnv(24, render_mode="html", **kind), []
@@ -281,12 +281,16 @@ def sheet_of(at: dict, tables: Tables, names: dict) -> dict:
                ability=next(name for name, k in ABILITY_IDS.items() if k == at["start_ability"]),
                moves=[names["move"][x] for x in at["start_moves"] if x >= 0], **(dict(teraType=list(tables.type_id)[at["tera_type"]]) if tables.gen == 9 else {}), gender={0: "N", 1: "M", 2: "F", -1: ""}[int(at["start_gender"])],
                happiness=int(at["happiness"]), shiny=bool(at["shiny"]), gigantamax=bool(at["gigantamax"]))
-    for low in itertools.product(range(4), repeat=6):  # Hidden Power reads the two lowest bits
-        ivs = {stat: low[k] + (28 if k and at["spread"][k - 1] >= 28 + low[k] else 0) for k, stat in enumerate(("hp", *STATS))}
+    if tables.gen < 3:  # it reads the two lowest bits of a DV, half an IV, and the highest one
+        ways = itertools.product((0, 2), *(list({(dv // 8, dv % 4): 2 * dv for dv in range(16) if 0 <= total - 2 * dv < 64}.values()) for total in at["spread"]))
+    else:  # it reads the two lowest bits
+        ways = ([bits + (28 if k and at["spread"][k - 1] >= 28 + bits else 0) for k, bits in enumerate(low)] for low in itertools.product(range(4), repeat=6))
+    for way in ways:
+        ivs = dict(zip(("hp", *STATS), way))
         kind, power = tables.hidden_power(ivs)
         evs = {stat: 4 * int(at["spread"][k] - ivs[stat]) for k, stat in enumerate(STATS)}
         if (tables.type_id[kind], power) == (at["hidden_type"], at["hidden_power"]) and all(0 <= ev <= 252 for ev in evs.values()):
-            tries = (dict(ivs=ivs | dict(hp=low[0] + 4 * k), evs=evs | dict(hp=ev)) for k in range(8) for ev in range(0, 256, 4))
+            tries = (dict(ivs=ivs | dict(hp=way[0] + 4 * k), evs=evs | dict(hp=ev)) for k in range(8) for ev in range(0, 256, 4))
             if both := next((both for both in tries if both["ivs"]["hp"] + both["evs"]["hp"] // 4 == at["hp_spread"]), None):
                 break
     else:

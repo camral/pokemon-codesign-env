@@ -15,7 +15,7 @@ from poke_env.player import SimpleHeuristicsPlayer
 from .engine import SKIP
 from .league import _copy_team, _deal, _next_battle, blank
 from .random_teams import RandomTeams
-from .state import MOVES, TEAM, Batch, locked_move
+from .state import MOVES, TEAM, Batch, only_move
 from .tables import BOOSTS, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS, STATS, Tables, rows
 from .turn import DYNAMAX_WAY, NO_ACTION, WAIT, Z_WAY, legal, usable
 from .view import FAINTED, N_SIDES, Observer, Views, as_max, code_of, fits_crystal, key_of, request, shown, type_id_of
@@ -209,7 +209,7 @@ def choice_of(v: Views, b: Batch, i: int, order: int) -> int:
             if b[0].order[me, position, i] == order:
                 return MOVES + position
         return NO_ACTION
-    if locked_move(b, i, me) != -1:
+    if only_move(b, i, me) != -1:
         return 0
     if not (usable(b, i, me, 0) or usable(b, i, me, 1) or usable(b, i, me, 2) or usable(b, i, me, 3)):
         return 0

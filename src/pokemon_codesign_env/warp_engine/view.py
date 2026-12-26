@@ -25,7 +25,7 @@ from poke_env.data import GenData, to_id_str
 from poke_env.environment import SinglesEnv
 
 from .messages import BY_CATEGORY, BY_TYPE, BY_Z, ENDS, FULL_POWER, MISSED, NO_TARGET, STARTS, STILL, TEXT, T
-from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, spread_stat
+from .state import CB, MOVES, SLP, TEAM, TOX, Batch, active, bench_left, has, is_terrain, locked_move, only_move, spread_stat
 from .tables import (ABILITY_IDS, BOOSTS, CONDITIONS, FIELD_CONDITIONS, ITEM_BASE, ITEM_IDS, MOVE_EFFECT, MOVE_IDS, SIDE_CONDITIONS, SPECIES_IDS,
     STATUS, TERRAINS, WEATHERS,
                      A, I, M, Tables, V, rows)
@@ -737,7 +737,7 @@ def read_move(v: Views, i: int, s: int, k: int, row: int, other: int, notes: int
             reveal = False
         elif cause >= MOVE_EFFECT and cause != MOVE_EFFECT + M.pursuit:
             caller = cause - MOVE_EFFECT
-            if v[0].gen == 3 and caller != M.sleeptalk:  # named without "move:", which poke-env knows of three moves only
+            if v[0].gen < 4 and caller != M.sleeptalk:  # named without "move:", which poke-env knows of three moves only
                 use = caller != M.mirrormove and caller != M.magiccoat
                 reveal = use
                 caller = -1
@@ -986,7 +986,7 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
                 v[0].item[s, k, i] = what
     elif kind == T.struggled or kind == T.wished or kind == T.replaced or kind == T.wish or kind == T.split_silent or kind == T.split or kind == T.revived:
         read_hp(v, i, s, k, hp, most, ill)
-    elif kind == T.boost:
+    elif kind == T.boost or kind == T.boost_silent:
         v[0].boosts[s, k, what, i] = wp.min(v[0].boosts[s, k, what, i] + value, 6)
     elif kind == T.unboost:
         v[0].boosts[s, k, what, i] = wp.max(v[0].boosts[s, k, what, i] - value, -6)
@@ -1021,7 +1021,7 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
     elif kind == T.swapboost:
         meet(v, i, t, n)
         swap_stages(v, i, s, k, t, n, cause)
-    elif kind == T.status:
+    elif kind == T.status or kind == T.status_silent:
         v[0].status[s, k, i] = ill
     elif kind == T.cured or kind == T.cured_silent or kind == T.cured_natural or kind == T.cured_move:
         cure(v, i, s, k, ill)
@@ -1121,6 +1121,8 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
             meet(v, i, t, n)
             start_effect(v, i, t, n, v[0].skydrop)
         v[0].preparing[s, k, i] = 1
+    elif kind == T.leppa and v[0].gen < 3:  # a Mystery Berry
+        start_effect(v, i, s, k, v[0].r_named[I.mysteryberry])
     elif kind == T.leppa:
         ref = find(v, i, s, k, wp.where(other >= 0, v[0].typed + other, value))
         if ref < 0:
@@ -1130,7 +1132,7 @@ def read_other(v: Views, b: Batch, i: int, kind: int, s: int, k: int, what: int,
         start_effect(v, i, s, k, v[0].r_named[what])
     elif kind == T.protected:
         start_effect(v, i, s, k, v[0].protect)
-    elif kind == T.sub_hit:
+    elif kind == T.sub_hit or kind == T.sub_block:
         start_effect(v, i, s, k, v[0].substitute)
     elif kind == T.beat_up:
         start_effect(v, i, s, k, v[0].beatup)
@@ -1341,7 +1343,7 @@ def request(v: Views, b: Batch, i: int):
     for slot in range(MOVES):
         v[0].available[slot, i] = -1
     if asked == MOVE:
-        locked = locked_move(b, i, me)
+        locked = only_move(b, i, me)
         count = int(0)
         if locked == -2:
             v[0].available[0, i] = OTHER + v[0].recharge
@@ -1359,7 +1361,7 @@ def request(v: Views, b: Batch, i: int):
                 v[0].available[0, i] = OTHER + M.struggle
             if count > 0 or v[0].told_disabled[i] != 0:
                 v[0].way[i] = way_on_offer(b, i, me)
-        if locked != -1 or ((b[0].trapped[me, i] == 1 or v[0].told_trapped[i] != 0) and bench_left(b, i, me) > 0):
+        if locked_move(b, i, me) != -1 or ((b[0].trapped[me, i] == 1 or v[0].told_trapped[i] != 0) and bench_left(b, i, me) > 0):
             v[0].trapped[i] = 1
     bench = int(0)
     reviving = asked == SWITCH and has(b, i, me, V.revivalblessing)
@@ -1666,7 +1668,7 @@ class Observer:
             else:
                 setattr(v, f"r_{name}", wp.array(np.ascontiguousarray(value), dtype=wp.float32 if name == "move_values" else int, device=device))
         for name, shape in _STATE.items():
-            shape = tuple(KNOWN // 2 if size == KNOWN and engine.tables.gen != 3 else size for size in shape)
+            shape = tuple(KNOWN // 2 if size == KNOWN and engine.tables.gen > 3 else size for size in shape)
             setattr(v, name, wp.zeros((*shape, lanes), dtype=int, device=device))
         v.effects = wp.zeros((2, TEAM, lanes), dtype=Bits, device=device)
         self.view, self._views = v, wp.array([v], dtype=View, device=device)
@@ -1790,7 +1792,7 @@ class Observer:
             0) for name in species})[:, 0],
             species_types=each({name: [*(enum(PokemonType.from_name(kind), encoder.type_ids) for kind in mon["types"]), 0, 0][:3]
                                 for name, mon in species.items()}),
-            one_ability=each({name: ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if len(mon["abilities"]) == 1 else 0
+            one_ability=each({name: ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if len(mon["abilities"]) == 1 and t.gen > 2 else 0
                               for name, mon in species.items()})[:, 0],
             base_species=each({name: first[to_id_str(mon["baseSpecies"])] for name, mon in t.species.items()})[:, 0],
             forme_ability=each({name: ABILITY_IDS[to_id_str(mon["abilities"]["0"])] if self._keeps_ability(mon.get("forme", "")) else 0

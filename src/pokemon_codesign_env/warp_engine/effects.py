@@ -353,7 +353,9 @@ def weather_refused(b: Batch, i: int, sky: int, source: int, by_ability: bool) -
 def set_weather(b: Batch, i: int, sky: int, source: int, by_ability: bool) -> int:
     """``setWeather``. Up to Gen 5, weather from an ability has no end."""
     if b[0].weather[i] == sky:
-        if not by_ability or b[0].turns[0, sky - CB, i] == 0 or b[0].gen > 5:
+        if by_ability and (b[0].turns[0, sky - CB, i] == 0 or b[0].gen > 5):
+            return FALSE
+        if not by_ability and (b[0].gen > 2 or sky == V.sandstorm):
             return FALSE
     if b[0].gen > 5:
         if weather_refused(b, i, sky, source, by_ability):
@@ -543,6 +545,8 @@ def most_pp(b: Batch, i: int, s: int, k: int) -> int:
         return b[0].move[row, C.pp]
     if first < 0 or first == M.sketch or first == M.trumpcard or row == M.sketch:
         return b[0].move[row, C.base_pp]
+    if b[0].gen < 3 and b[0].move[row, C.base_pp] == 40:
+        return 61
     return b[0].move[row, C.base_pp] * 8 // 5
 
 
@@ -580,6 +584,7 @@ def clear_volatile(b: Batch, i: int, s: int, flags: bool, passed: bool):
     b[0].hidden_type_now[s, i] = b[0].hidden_type[s, slot, i]
     b[0].hidden_power_now[s, i] = b[0].hidden_power[s, slot, i]
     b[0].last_move[s, i] = -1
+    b[0].last_encore[s, i] = -1
     b[0].last_used[s, i] = -1
     b[0].result[s, i] = 0
     b[0].last_result[s, i] = 0
@@ -711,9 +716,13 @@ def faint_messages(b: Batch, i: int, last_first: bool, check: bool):
             b[0].marks[s, slot, i] = b[0].marks[s, slot, i] - REGRESSES
         if b[0].faints[i] > left:
             must_check = 1
-    if b[0].gen == 3:  # a Pokemon that faints ends everybody's turn
+    if b[0].gen < 4:  # a Pokemon that faints ends everybody's turn, in Gen 2 only their moves
         for s in range(2):
-            if not fainted(b, i, s):
+            if fainted(b, i, s):
+                continue
+            if b[0].gen < 3:
+                cancel_move(b, i, s)
+            else:
                 cancel_actions(b, i, s, active(b, i, s))
     if must_check != 0:
         check_win(b, i, last)
@@ -922,7 +931,8 @@ def damage_event(b: Batch, i: int, s: int, source: int, effect: int, amount: int
                 say(b, i, T.active, s, what=FX.move + M.endure)
                 value = hp(b, i, s) - 1
         elif handler == I.focusband:
-            lucky = roll(b, i, 10) == 0
+            odds = wp.where(b[0].gen < 3, 256, 10)
+            lucky = roll(b, i, odds) < wp.where(b[0].gen < 3, 30, 1)
             if lucky and fatal and by_move:
                 say(b, i, T.active, s, what=I.focusband)
                 value = hp(b, i, s) - 1
@@ -1030,7 +1040,7 @@ def keeps_stages(b: Batch, i: int, s: int, falls: int, effect: int, tell: bool) 
             say(b, i, T.block, s, what=ability, by=s)
         elif tell and effect != FX.move + M.octolock:
             say(b, i, T.fail_drop, s, value=value, cause=ability)
-    if kept != falls and has(b, i, s, V.mist) and not (b[0].gen > 4 and b[0].moving[i] != 0 and effect == FX.move + mv(b, i, C.row)
+    if kept != falls and (has(b, i, s, V.mist) or has(b, i, s, V.whitemist)) and not (b[0].gen > 4 and b[0].moving[i] != 0 and effect == FX.move + mv(b, i, C.row)
             and effect != FX.move + M.stickyweb and infiltrates(b, i)):
         kept = falls
         if tell:
@@ -1218,6 +1228,9 @@ def change_stages(b: Batch, i: int, s: int, asked: Stages, source: int, effect: 
         if change[stat] == 0 or ((keeps >> stat) & 1) != 0:
             continue
         new = wp.clamp(b[0].boosts[s, stat, i] + capped[stat], -6, 6)
+        if b[0].gen < 3 and stat < 5 and change[stat] > 0:
+            if old_stat(b, i, s, stat, False, True, False) == 999:
+                new = b[0].boosts[s, stat, i] + 0
         by = new - b[0].boosts[s, stat, i]
         b[0].boosts[s, stat, i] = new
         raised += int(by > 0)
@@ -1316,7 +1329,7 @@ def use_item(b: Batch, i: int, s: int, source: int = -1) -> bool:
     if hp(b, i, s) == 0 or item == 0 or b[0].in_play[s, i] == 0:
         return False
     say(b, i, wp.where(item == I.redcard, T.carded, T.used), s, what=item, by=1 - s)
-    if b[0].gen > 4:
+    if b[0].gen > 4 or item == I.berserkgene:
         change = Stages()
         some = bool(item == I.mirrorherb)
         for stat in range(5):
@@ -1603,13 +1616,18 @@ def smacks_down(b: Batch, i: int, s: int) -> bool:
 def restart_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: int) -> int:
     """Adding a volatile that is there already"""
     c = volatile - CB
+    if volatile == V.lockedmove and b[0].gen < 3:
+        return FALSE
     if volatile == V.lockedmove:
         if b[0].extra[s, c, i] >= 2:
             b[0].turns[s, c, i] = 2
         return TRUE
     if volatile == V.stall:
-        b[0].data[s, c, i] = wp.where(b[0].gen < 6, wp.min(b[0].data[s, c, i] * 2, wp.where(b[0].gen < 5, 8, 256)),
-            wp.min(b[0].data[s, c, i] * 3, 729))
+        if b[0].gen < 3:
+            b[0].data[s, c, i] = b[0].data[s, c, i] // 2
+        else:
+            b[0].data[s, c, i] = wp.where(b[0].gen < 6, wp.min(b[0].data[s, c, i] * 2, wp.where(b[0].gen < 5, 8, 256)),
+                wp.min(b[0].data[s, c, i] * 3, 729))
         b[0].turns[s, c, i] = 2
         return TRUE
     if volatile == V.furycutter:
@@ -1768,12 +1786,16 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
             if not has_item(b, i, source, I.gripclaw):
                 turns = 5 + roll(b, i, 2)
         elif not has_item(b, i, source, I.gripclaw):
-            turns = 3 + roll(b, i, 4)
+            turns = 3 + roll(b, i, wp.where(b[0].gen < 3, 3, 4))
+    elif volatile == V.bide and b[0].gen < 3:
+        turns = 3 + roll(b, i, 2)
+    elif volatile == V.lockedmove and b[0].gen < 3:
+        turns = 2 + roll(b, i, 2)
     elif volatile == V.disable:
         if b[0].gen > 4:
             turns = 5 - int(will_move(b, i, s) >= 0 or (b[0].moving[i] != 0 and b[0].user[i] == s and b[0].external_now[i] == 0))
         else:
-            turns = wp.where(b[0].gen == 3, 2, 4) + roll(b, i, 4)
+            turns = wp.where(b[0].gen < 4, 2, 4) + roll(b, i, 4)
             if will_move(b, i, s) < 0:
                 turns += 1
         k = find_move(b, i, s, b[0].last_move[s, i])
@@ -1784,11 +1806,11 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
                 return FALSE
     elif volatile == V.encore:
         if b[0].gen < 5:
-            turns = wp.where(b[0].gen == 3, 3, 4)
-            turns += roll(b, i, wp.where(b[0].gen == 3, 4, 5))
+            turns = wp.where(b[0].gen < 4, 3, 4)
+            turns += roll(b, i, wp.where(b[0].gen < 4, 4, 5))
         elif will_move(b, i, s) < 0:
             turns += 1
-        row = b[0].last_move[s, i]
+        row = wp.where(b[0].gen < 3, b[0].last_encore[s, i], b[0].last_move[s, i])
         k = find_move(b, i, s, row)
         if row < 0 or k < 0 or (b[0].last_powered[s, i] & IS_Z) != 0 or has(b, i, s, V.dynamax):
             return FALSE
@@ -1852,6 +1874,8 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
             lighten(b, i, s)
     elif volatile == V.disable or volatile == V.encore or volatile == V.choicelock:
         b[0].data[s, c, i] = b[0].last_move[s, i]
+        if volatile == V.encore and b[0].gen < 3:
+            b[0].data[s, c, i] = b[0].last_encore[s, i]
         if volatile == V.choicelock and b[0].gen > 4:
             b[0].data[s, c, i] = b[0].mv[C.row, i]
     if volatile == V.charge and (effect == A.electromorphosis or effect == A.windpower):
@@ -1863,16 +1887,20 @@ def add_volatile(b: Batch, i: int, s: int, volatile: int, source: int, effect: i
               wp.where(volatile == V.disable, slot_type(b, i, s, b[0].last_move[s, i]), ref(b, i, wp.max(source, 0))), b[0].data[s, c, i], effect)
     if volatile == V.confusion:
         least = wp.where(effect == FX.move + M.axekick, 3, 2)
-        b[0].data[s, c, i] = least + roll(b, i, 6 - least)
+        if effect == I.berserkgene:
+            b[0].data[s, c, i] = 256
+        else:
+            b[0].data[s, c, i] = least + roll(b, i, 6 - least)
     elif volatile == V.encore:
-        if b[0].gen < 5 and b[0].last_move[s, i] == M.pursuit and not has(b, i, s, V.pursuit):
+        if b[0].gen < 5 and b[0].data[s, c, i] == M.pursuit and not has(b, i, s, V.pursuit):
             condition_immune(b, i, s, V.pursuit)
             put(b, i, s, V.pursuit, 1)
     elif volatile == V.lockedmove:
-        b[0].extra[s, c, i] = 2 + roll(b, i, 2)
+        if b[0].gen > 2:
+            b[0].extra[s, c, i] = 2 + roll(b, i, 2)
         b[0].data[s, c, i] = effect - FX.move
     elif volatile == V.stall:
-        b[0].data[s, c, i] = wp.where(b[0].gen < 6, 2, 3)
+        b[0].data[s, c, i] = wp.where(b[0].gen < 3, 127, wp.where(b[0].gen < 6, 2, 3))
     elif volatile == V.furycutter:
         b[0].data[s, c, i] = 1
     elif volatile == V.substitute:
@@ -1968,6 +1996,17 @@ def restore_pp(b: Batch, i: int, s: int):
         set_pp(b, i, s, chosen, wp.min(b[0].slot_pp[s, chosen, i] + wp.where(has_ability(b, i, s, A.ripen), 20, 10), most_pp(b, i, s, chosen)))
 
 
+@wp.func
+def spent_slot(b: Batch, i: int, s: int) -> int:
+    """The slot that Mystery Berry fills up: that of the last move, if it has no PP left"""
+    k = find_move(b, i, s, b[0].last_move[s, i])
+    if b[0].last_move[s, i] < 0 or k < 0:
+        return -1
+    if b[0].slot_pp[s, k, i] != 0:
+        return -1
+    return k
+
+
 @wp.func(inline=False)
 def eat_effect(b: Batch, i: int, s: int, item: int, source: int):
     """The item's ``Eat`` on side ``s``, who need not be its holder"""
@@ -1989,10 +2028,15 @@ def eat_effect(b: Batch, i: int, s: int, item: int, source: int):
     elif cures != 0:
         if ((cures >> status(b, i, s)) & 1) != 0:
             cure_status(b, i, s)
-    elif item == I.lumberry:
+    elif item == I.lumberry or item == I.miracleberry:
         cure_status(b, i, s)
         remove(b, i, s, V.confusion)
-    elif item == I.persimberry:
+    elif item == I.mysteryberry:
+        slot = spent_slot(b, i, s)
+        if slot >= 0:
+            set_pp(b, i, s, slot, wp.min(5, most_pp(b, i, s, slot)))
+            write(b, i, T.leppa, ref(b, i, s), 0, slot_type(b, i, s, b[0].slot_move[s, slot, i]), b[0].slot_move[s, slot, i], 0)
+    elif item == I.persimberry or item == I.bitterberry:
         remove(b, i, s, V.confusion)
     elif item == I.leppaberry:
         restore_pp(b, i, s)
@@ -2203,11 +2247,13 @@ def begin_status(b: Batch, i: int, s: int, new: int, source: int, effect: int) -
     b[0].status_time[s, slot, i] = 0
     say(b, i, T.status, s, by=source, cause=wp.where(effect == FX.move + M.direclaw or effect == FX.move + M.gmaxbefuddle, 0, effect))
     if new == SLP:
-        b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen < 5, 4, 3))
-        b[0].sleep_time[s, slot, i] = wp.where(b[0].gen == 3, 0, b[0].status_time[s, slot, i])
+        b[0].status_time[s, slot, i] = 2 + roll(b, i, wp.where(b[0].gen < 3, 6, wp.where(b[0].gen < 5, 4, 3)))
+        b[0].sleep_time[s, slot, i] = wp.where(b[0].gen < 4, 0, b[0].status_time[s, slot, i])
         if has(b, i, s, V.nightmare):
             drop(b, i, s, V.nightmare)
             say(b, i, T.nightmare_end, s)
+    if new == TOX and b[0].gen < 3:
+        put(b, i, s, V.residualdmg, 0)
     if new == FRZ and b[0].forme[s, i] == S.shayminsky and b[0].species[s, slot, i] == S.shayminsky:
         thaw_shaymin(b, i, s)
     return TRUE
@@ -2644,6 +2690,10 @@ def update_item(b: Batch, i: int, s: int, item: int):
             if use_item(b, i, s):
                 heal_plain(b, i, s, 20, item)
         return
+    if item == I.berserkgene:
+        if use_item(b, i, s):
+            add_volatile(b, i, s, V.confusion, s, item)
+        return
     eats = bool(False)
     if b[0].item_table[item, IC.dislikes] != 0 and b[0].gen > 6:
         eats = hungry(b, i, s)
@@ -2653,9 +2703,11 @@ def update_item(b: Batch, i: int, s: int, item: int):
         eats = hungry(b, i, s)
     elif b[0].item_table[item, IC.cures] != 0:
         eats = status(b, i, s) != 0 and ((b[0].item_table[item, IC.cures] >> status(b, i, s)) & 1) != 0
-    elif item == I.lumberry:
+    elif item == I.mysteryberry:
+        eats = hp(b, i, s) > 0 and spent_slot(b, i, s) >= 0
+    elif item == I.lumberry or item == I.miracleberry:
         eats = status(b, i, s) != 0 or has(b, i, s, V.confusion)
-    elif item == I.persimberry:
+    elif item == I.persimberry or item == I.bitterberry:
         eats = has(b, i, s, V.confusion)
     elif item == I.leppaberry:
         for k in range(MOVES):

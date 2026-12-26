@@ -86,11 +86,31 @@ def no_guard(b: Batch, i: int, u: int, t: int) -> bool:
     return b[0].absent[i] == 0 and hp(b, i, u) > 0 and has_ability(b, i, u, A.noguard)
 
 
+@wp.func
+def old_out_of_reach(b: Batch, i: int, u: int, t: int) -> bool:
+    """The same for Gen 2, where Lock-On does not help every move"""
+    row = mv(b, i, C.row)
+    quakes = row == M.earthquake or row == M.magnitude or row == M.fissure
+    if has(b, i, t, V.dig):
+        if quakes:
+            return False
+    elif row == M.gust or row == M.twister or row == M.thunder or row == M.whirlwind:
+        return False
+    elif quakes:
+        return True
+    if row == M.attract or row == M.curse or row == M.foresight or row == M.meanlook or row == M.mimic or row == M.nightmare or (
+            row == M.spiderweb or row == M.transform):
+        return True
+    return not locked_on(b, i, u, t)
+
+
 @wp.func(inline=False)
 def out_of_reach(b: Batch, i: int, u: int, t: int) -> bool:
     """The ``Invulnerability`` event"""
     if not semi_invulnerable(b, i, t):
         return False
+    if b[0].gen < 3:
+        return old_out_of_reach(b, i, u, t)
     if no_guard(b, i, u, t) or locked_on(b, i, u, t):
         return False
     row = mv(b, i, C.row)
@@ -230,6 +250,8 @@ def modify_accuracy(b: Batch, i: int, u: int, t: int, accuracy: wp.float64, sure
                 modifier = chain(modifier, 2048)
         elif effect == I.laxincense and b[0].gen == 3:
             value = value * wp.float64(0.95)
+        elif effect == I.brightpowder and b[0].gen < 3:
+            value = value - wp.float64(20.0)
         elif effect == I.brightpowder or effect == I.laxincense:
             value = tenths(value, 9)
         elif effect == I.widelens:
@@ -345,9 +367,41 @@ def hits_again(b: Batch, i: int, u: int, t: int) -> bool:
     return wp.float64(roll(b, i, 100)) < accuracy
 
 
+@wp.func
+def old_share(stage: int) -> wp.float64:
+    """What a stage of accuracy, or one of the target's evasion with its sign turned, multiplies the accuracy with in Gen 2"""
+    k = wp.abs(stage)
+    up = wp.where(k == 0, 100, wp.where(k == 1, 133, wp.where(k == 2, 166, wp.where(k == 3, 200, wp.where(k == 4, 233, wp.where(k == 5, 266, 300))))))
+    down = wp.where(k == 1, 75, wp.where(k == 2, 60, wp.where(k == 3, 50, wp.where(k == 4, 43, wp.where(k == 5, 36, 33)))))
+    return wp.float64(wp.where(stage >= 0, up, down)) / wp.float64(100.0)
+
+
+@wp.func
+def old_hits(b: Batch, i: int, u: int, t: int) -> bool:
+    """The accuracy part of Gen 2's ``tryMoveHit``"""
+    if mv(b, i, C.accuracy) == 0 or locked_on(b, i, u, t):
+        return True
+    odds = mv(b, i, C.accuracy) * 255 // 100
+    if mv(b, i, C.ohko) != 0:
+        odds = wp.min(odds + 2 * (b[0].level[u, user_slot(b, i, u), i] - b[0].level[t, active(b, i, t), i]), 255)
+    exact = wp.float64(odds)
+    if b[0].absent[i] == 0:
+        exact = exact * old_share(wp.clamp(b[0].boosts[u, ACCURACY, i], -6, 6))
+    if mv(b, i, C.ignore_evasion) == 0:
+        exact = exact * old_share(-wp.clamp(b[0].boosts[t, EVASION, i], -6, 6))
+    odds = wp.clamp(int(wp.floor(exact)), 1, 255)
+    if has_item(b, i, t, I.brightpowder):
+        odds = wp.max(odds - 20, 0)
+    if odds == 255:
+        return True
+    return roll(b, i, 256) < odds
+
+
 @wp.func(inline=False)
 def hits(b: Batch, i: int, u: int, t: int) -> bool:
     """``hitStepAccuracy`` and the check that Triple Kick repeats"""
+    if b[0].gen < 3 and mv(b, i, C.futuremove) == 0:
+        return old_hits(b, i, u, t)
     sure = mv(b, i, C.accuracy) == 0
     accuracy = wp.float64(mv(b, i, C.accuracy))
     if mv(b, i, C.ohko) != 0:
@@ -573,11 +627,15 @@ def move_power(b: Batch, i: int, u: int, t: int) -> int:
         return wp.where(status(b, i, t) == PAR, 2 * power, power)
     if row == M.wakeupslap:
         return wp.where(status(b, i, t) == SLP or has_ability(b, i, t, A.comatose), 2 * power, power)
+    if (row == M.frustration or row == M.return_) and b[0].gen < 3:
+        fond = b[0].happiness[u, active(b, i, u), i] + 0
+        amount = wp.where(row == M.return_, fond, 255 - fond) * 10 // 25
+        return wp.where(amount == 0, NULL, amount)
     if row == M.frustration:
         return wp.max((255 - b[0].happiness[u, active(b, i, u), i]) * 10 // 25, 1)
     if row == M.return_:
         return wp.max(b[0].happiness[u, active(b, i, u), i] * 10 // 25, 1)
-    if row == M.grassknot or row == M.lowkick:
+    if (row == M.grassknot or row == M.lowkick) and b[0].gen > 2:
         return weight_power(b, i, t)
     if row == M.iceball:
         return rolling_power(b, i, u, V.iceball, power)
@@ -617,6 +675,25 @@ def last_damager(b: Batch, i: int, s: int) -> int:
 
 
 @wp.func
+def old_counter(b: Batch, i: int, u: int, t: int, special: bool) -> int:
+    """Counter and Mirror Coat of Gen 2: twice the damage of the last attack, if it came this turn from the foe's last move"""
+    slot = active(b, i, t)
+    latest = int(0)
+    for k in range(TEAM):
+        latest = wp.max(latest, b[0].attack_time[u, k, i])
+    if latest == 0 or b[0].attack_time[u, slot, i] != latest or b[0].attack_now[u, slot, i] == 0:
+        return FALSE
+    row = b[0].attack_move[u, slot, i] + 0
+    if b[0].last_move[t, i] < 0 or b[0].last_move[t, i] != row:
+        return FALSE
+    if b[0].move[row, C.category] != wp.where(special, 1, 0):  # Hidden Power counts as physical
+        return FALSE
+    if b[0].damage_time[u, slot, i] != latest:
+        return 0
+    return 2 * b[0].damage_taken[u, slot, i]
+
+
+@wp.func
 def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
     """``damageCallback``, UNDEF without one. ``cents`` takes the hundredths that only a Substitute notices."""
     row = mv(b, i, C.row)
@@ -625,6 +702,11 @@ def callback_damage(b: Batch, i: int, u: int, t: int) -> int:
         return wp.where(gap < 0, 1, gap)
     if row == M.superfang:
         return wp.max(plain_hp(b, i, t, hp(b, i, t)) // 2, 1)
+    if (row == M.counter or row == M.mirrorcoat) and b[0].gen < 3:
+        return old_counter(b, i, u, t, row == M.mirrorcoat)
+    if row == M.psywave and b[0].gen < 3:
+        level = b[0].level[u, active(b, i, u), i] + 0
+        return 1 + roll(b, i, level + level // 2 - 1)
     if row == M.counter or row == M.mirrorcoat:
         volatile = wp.where(row == M.counter, V.counter, V.mirrorcoat)
         if not has(b, i, u, volatile):
@@ -712,6 +794,135 @@ def crit(b: Batch, i: int, u: int, t: int) -> bool:
     if ability == A.disguise or ability == A.iceface:
         return not spares_face(b, i, t)
     return True
+
+
+@wp.func
+def old_crit(b: Batch, i: int, u: int) -> bool:
+    """Whether a move of Gen 2 lands a critical hit"""
+    if mv(b, i, C.will_crit) != 0:
+        return mv(b, i, C.will_crit) > 0
+    ratio = mv(b, i, C.crit_ratio) + int(has(b, i, u, V.focusenergy)) + int(has_item(b, i, u, I.scopelens))
+    if (has_item(b, i, u, I.luckypunch) and b[0].forme[u, i] == S.chansey) or (has_item(b, i, u, I.stick) and b[0].forme[u, i] == S.farfetchd):
+        ratio = 3
+    if ratio <= 0:
+        return False
+    odds = wp.where(ratio == 1, 17, wp.where(ratio == 2, 32, wp.where(ratio == 3, 64, wp.where(ratio == 4, 85, 128))))
+    return roll(b, i, 256) < odds
+
+
+@wp.func
+def glitched(b: Batch, i: int, s: int) -> int:
+    """The number of a Pokemon's last type, which Gen 2's Present takes for a stat"""
+    kind = type_of(b, i, s, 1)
+    if kind == b[0].no_type:
+        kind = type_of(b, i, s, 0)
+    if kind == b[0].flying:
+        return 2
+    if kind == b[0].poison:
+        return 3
+    if kind == b[0].ground:
+        return 4
+    if kind == b[0].rock:
+        return 5
+    if kind == b[0].bug:
+        return 7
+    if kind == b[0].ghost:
+        return 8
+    if kind == b[0].steel:
+        return 9
+    if kind == b[0].fire:
+        return 20
+    if kind == b[0].water:
+        return 21
+    if kind == b[0].grass:
+        return 22
+    if kind == b[0].electric:
+        return 23
+    if kind == b[0].psychic:
+        return 24
+    if kind == b[0].ice:
+        return 25
+    if kind == b[0].dragon:
+        return 26
+    if kind == b[0].dark:
+        return 27
+    return 1
+
+
+@wp.func
+def hint_once(b: Batch, i: int, bit: int, number: int):
+    if (b[0].hinted[i] & bit) == 0:
+        b[0].hinted[i] = b[0].hinted[i] | bit
+        hint(b, i, number, 0)
+
+
+@wp.func(inline=False)
+def old_formula(b: Batch, i: int, u: int, t: int, power: int, confused: bool, critical: bool) -> int:
+    """The end of Gen 2's ``getDamage``. A ``confused`` Pokemon hits itself with a move that has no type."""
+    ATK; DEF; SPA; SPD  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    row = wp.where(confused, -1, mv(b, i, C.row))
+    kind = wp.where(confused, b[0].no_type, mv(b, i, C.type))
+    physical = confused or mv(b, i, C.category) == 0
+    level = b[0].level[u, active(b, i, u), i] + 0
+    member = -1
+    if row == M.beatup:
+        member = beat_up_member(b, i, u)
+        write(b, i, T.beat_up, ref(b, i, u), 0, 16 * u + member, 0, 0)
+        level = b[0].level[u, member, i] + 0
+    quiet = mv(b, i, C.crashing) != 0
+    if critical and not quiet:
+        say(b, i, T.crit, t)
+    attack_stat = wp.where(physical, ATK, SPA)
+    defense_stat = wp.where(physical, DEF, SPD)
+    plain = critical and b[0].boosts[u, attack_stat, i] <= b[0].boosts[t, defense_stat, i]
+    attack = old_stat(b, i, u, attack_stat, plain, plain, False)
+    defense = old_stat(b, i, t, defense_stat, plain, False, False)
+    if member >= 0:
+        shape = wp.where(member == active(b, i, u), b[0].forme[u, i], b[0].start_species[u, member, i])  # Transform counts
+        attack = b[0].species_table[shape, 4] + 0
+        defense = b[0].species_table[b[0].forme[t, i], 5] + 0
+    if row == M.present:
+        attack = 10
+        defense = glitched(b, i, u)
+        level = glitched(b, i, t)
+        hint_once(b, i, 2, HINT.present)
+    if attack >= 256 or defense >= 256:
+        if attack >= 1024 or defense >= 1024:
+            hint(b, i, HINT.rollover, 0)
+        attack = wp.max(attack // 4, 1)  # which stay whole: the formats behind the environments do not cut numbers to 8 bits
+        defense = wp.max(defense // 4, 1)
+    if mv(b, i, C.selfdestruct) != 0 and physical:
+        defense = wp.max(defense // 2, 1)
+    value = (level * 2 // 5 + 2) * power * attack // defense // 50
+    if critical:
+        value *= 2
+    whole = True
+    if not confused and held(b, i, u) != 0:
+        item = held(b, i, u)
+        if b[0].item_table[item, IC.boosts_type] == kind and kind != b[0].no_type and b[0].hook[EV.ModifyDamage * PREFIXES + ON, item] != 0:
+            exact = tenths(wp.float64(value), 11)
+            value = int(wp.floor(exact))
+            whole = exact == wp.floor(exact)
+    if not confused and whole and mv(b, i, C.minimize) != 0 and has(b, i, t, V.minimize):
+        value *= 2
+    value = wp.clamp(value, 1, 997) + 2
+    sky = weather(b, i)
+    if (kind == b[0].water and sky == V.raindance) or (kind == b[0].fire and sky == V.sunnyday):
+        value = value * 3 // 2
+    elif ((kind == b[0].fire or row == M.solarbeam) and sky == V.raindance) or (kind == b[0].water and sky == V.sunnyday):
+        value = value // 2
+    if kind != b[0].no_type and has_type(b, i, u, kind):
+        value += value // 2
+    strong = effectiveness(b, i, t, kind)
+    if strong != 0 and not quiet:
+        say(b, i, wp.where(strong > 0, T.supereffective, T.resisted), t)
+    if strong > 0:
+        value = value * wp.where(strong > 1, 4, 2)
+    elif strong < 0:
+        value = value // wp.where(strong < -1, 4, 2)
+    if value > 1 and not confused and mv(b, i, C.steady) == 0:
+        value = value * (217 + roll(b, i, 39)) // 255
+    return wp.max(value, 1)
 
 
 @wp.func
@@ -986,6 +1197,14 @@ def formula_modern(b: Batch, i: int, u: int, t: int, power: int) -> int:
 @wp.func(inline=False)
 def confusion_damage(b: Batch, i: int, s: int) -> int:
     """``getConfusionDamage`` with 40 power: no events but those of the stages"""
+    if b[0].gen < 3:
+        power = int(40)
+        if has(b, i, s, V.rolloutstorage):
+            power = 40 << data(b, i, s, V.rolloutstorage)
+            if has(b, i, s, V.defensecurl):
+                power *= 2
+            drop(b, i, s, V.rolloutstorage)
+        return old_formula(b, i, s, s, power, True, False)
     slot = active(b, i, s)
     attack = staged(b[0].stat[s, ATK, i], boost_event(b, i, s, ATK, b[0].boosts[s, ATK, i]))
     defense = staged(room_stat(b, i, s, DEF), boost_event(b, i, s, DEF, b[0].boosts[s, DEF, i]))
@@ -998,9 +1217,11 @@ def get_damage(b: Batch, i: int, u: int, t: int, may_crit: bool) -> int:
     """``getDamage``: an amount, UNDEF for a move that does none, or FALSE or NULL if it cannot"""
     set_mv(b, i, C.cents, 0)
     if move_immune(b, i, t, mv(b, i, C.type), mv(b, i, C.ignores_immunity)):
+        if b[0].gen < 3:
+            say(b, i, T.immune, t)
         return FALSE
     if mv(b, i, C.ohko) != 0:
-        return wp.where(b[0].gen > 3, max_hp(b, i, t), hp(b, i, t))
+        return wp.where(b[0].gen != 3, max_hp(b, i, t), hp(b, i, t))
     fixed = mv(b, i, C.fixed_damage)
     if fixed == 0:
         amount = callback_damage(b, i, u, t)
@@ -1016,11 +1237,15 @@ def get_damage(b: Batch, i: int, u: int, t: int, may_crit: bool) -> int:
     if power < 0:
         return power
     set_mv(b, i, C.crit, 0)
-    if may_crit:
+    if may_crit and b[0].gen < 3:
+        set_mv(b, i, C.crit, int(old_crit(b, i, u)))
+    elif may_crit:
         set_mv(b, i, C.crit, int(crit(b, i, u, t)))
     power = power_event(b, i, EV.BasePower, u, t, power)
     if power == 0:
         return 0
     if b[0].gen > 4:
         return formula_modern(b, i, u, t, tera_power(b, i, u, power))
+    if b[0].gen < 3:
+        return old_formula(b, i, u, t, power, False, mv(b, i, C.crit) != 0)
     return formula(b, i, u, t, power)

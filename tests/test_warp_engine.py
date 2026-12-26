@@ -62,9 +62,9 @@ def random_team(rng: random.Random, tables: Tables, pools: dict) -> list[dict]:
                 item, moves[0] = own[name][0], own[name][1] if own[name][1] not in moves else moves[0]
             else:
                 item = by_type.get(list(tables.type_id)[tables.moves[MOVE_IDS[rng.choice(moves)], COLUMN["type"]]], item)
-        return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)),
+        return dict(species=name, level=rng.choice([100, 100, 50, 5]), nature=rng.choice(sorted(tables.natures)) if tables.gen > 2 else "serious",
                     moves=moves,
-                    ability=rng.choice(pools["ability"] if not pools.get("own") or rng.random() < 0.1 else tables.species[name]["abilities"]),
+                    ability="noability" if tables.gen < 3 else rng.choice(pools["ability"] if not pools.get("own") or rng.random() < 0.1 else tables.species[name]["abilities"]),
                     item=item, happiness=rng.choice([255, 255, 0, 100]), shiny=rng.random() < 0.1,
                     gender=tables.species[name]["gender"] or rng.choice(["M", "F", ""]),
                     ivs={stat: rng.choice([0, 31, rng.randrange(32)]) for stat in STATS}, evs={stat: rng.choice([0, 0, 85, 252]) for stat in STATS},
@@ -89,7 +89,8 @@ def carry_over(rng: random.Random, team: list[dict], tables: Tables) -> list[dic
 def packed(team: list[dict], tables: Tables) -> str:
     def one(mon):
         spread = [",".join(str(mon[key][stat]) for stat in STATS) for key in ("evs", "ivs")]
-        return "|".join([mon["species"], "", mon["item"], mon["ability"], ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"],
+        ability = mon["ability"] or "noability" * (tables.gen < 3)  # as the validator does: an empty one would become the species' first
+        return "|".join([mon["species"], "", mon["item"], ability, ",".join(mon["moves"]), mon["nature"], spread[0], mon["gender"],
                          spread[1], "S" if mon.get("shiny") else "", str(mon["level"]),
                          f"{mon['happiness']},{mon.get('hpType') or ''},{state(mon) if 'hp' in mon else ''},{'G' if mon.get('gigantamax') else ''},,{mon.get('teraType') or ''}"])
 
@@ -132,7 +133,7 @@ SHAPES = dict(hp=(2, 6), max_hp=(2, 6), status=(2, 6), status_time=(2, 6), item=
               data=(2, len(CONDITIONS)), ability=(2,), forme=(2,), types=(2, 2), extra_type=(2,), stat=(2, 5), speed=(2,), slot_move=(2,
                       4), last_move=(2,), last_item=(2,), legal=(2, 26))
 KEPT = {"confusion", "stall", "substitute", "stockpile", "furycutter", "rollout", "iceball", "metronome", "bide", "spikes", "toxicspikes", "encore",
-        "disable", "choicelock", "twoturnmove", "lockedmove", "gmaxchistrike"}
+        "disable", "choicelock", "twoturnmove", "lockedmove", "gmaxchistrike", "residualdmg"}
 UNKEPT = [k for k, name in enumerate(CONDITIONS) if name not in KEPT]
 UNTIMED = [CONDITIONS.index("futuremove"), CONDITIONS.index("wish")]
 IGNORED = {"rolloutstorage", "trapper", "trapped"}  # links and leftovers of Showdown that nothing reads
@@ -220,7 +221,7 @@ def compare(engine: Engine, results: list[dict], decision: int) -> list[str]:
     mine["status_time"] = np.where(np.isin(mine["status"], [STATUS["slp"], STATUS["tox"]]), mine["status_time"], 0)
     mine["on"] = (mine["on"] != 0).astype(int)
     mine["on"][:, :, [CONDITIONS.index(name) for name in IGNORED]] = 0
-    mine["data"][:, :, CONDITIONS.index("lockedmove")] = np.moveaxis(b.extra.numpy(), -1, 0)[:, :, CONDITIONS.index("lockedmove")]
+    mine["data"][:, :, CONDITIONS.index("lockedmove")] = np.moveaxis(b.extra.numpy(), -1, 0)[:, :, CONDITIONS.index("lockedmove")] if engine.tables.gen > 2 else 0
     for name in ("turns", "data"):
         mine[name] = np.where(mine["on"] != 0, mine[name], 0)
     mine["data"][:, :, UNKEPT] = 0
@@ -764,8 +765,8 @@ def test_random_teams_match_showdown(gen):
         assert (getattr(engine.battles, name).numpy()[1] == expected[name][1]).all(), name
 
 
-GENS = [3, 4, 5, 6, 7, 8, 9]
-SEEN = (3, 4, 5, 6, 7, 8, 9)  # the generations whose observations the engine makes
+GENS = [2, 3, 4, 5, 6, 7, 8, 9]
+SEEN = (2, 3, 4, 5, 6, 7, 8, 9)  # the generations whose observations the engine makes
 
 
 @needs_showdown
@@ -774,7 +775,7 @@ def test_battles_match_showdown(gen, pool):
     rng, tables, seen = random.Random(f"{pool} {os.environ.get('WARP_PARITY_SEED', 0)}"), Tables(gen), gen in SEEN
     encoder = encoder_of(gen) if seen else None
     pools = pools_of(tables, POOLS[pool])
-    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals")) or (gen < 5 and ("newer" in pool or pool.startswith("previewed"))) or (gen != 9 and pool == "older trainers"):
+    if not all(names for kind, names in pools.items() if kind not in ("own", "tera", "crystals", *["ability"] * (gen < 3))) or (gen < 5 and ("newer" in pool or pool.startswith("previewed"))) or (gen != 9 and pool == "older trainers"):
         pytest.skip(f"Gen {gen} has nothing of this pool")
     seed = lambda: ",".join(str(rng.randrange(65536)) for _ in range(4))  # noqa: E731
     teams = [[random_team(rng, tables, pools) for _ in range(2)] for _ in range(BATTLES)]

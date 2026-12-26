@@ -1,5 +1,5 @@
 """Showdown's generators of random teams as kernels: the same seed gives the same team. This file has ``RandomTeams`` for every generation, and the
-Gen 4 generator (data/random-battles/gen4/teams.ts); that of Gen 3 is in ``random_teams_3``, those of Gens 5 to 9 are in ``random_teams_5`` to
+Gen 4 generator (data/random-battles/gen4/teams.ts); those of Gens 2 and 3 are in ``random_teams_2`` and ``random_teams_3``, those of Gens 5 to 9 are in ``random_teams_5`` to
 ``random_teams_9``.
 
 Its data is the ``random`` part of the generation's JSON. The code keeps the names and the order of the original, because every draw and the order
@@ -12,13 +12,14 @@ import numpy as np
 import warp as wp
 
 from .rng import Seed, below, draw, next_seed
-from .state import MOVES, TEAM, Batch
+from .state import MOVES, TEAM, Batch, old_hidden_power, old_hidden_type
 from .tables import ABILITY_IDS, CATEGORIES, GENDERS, HIDDEN_TYPES, ITEM_IDS, MOVE_IDS, STATS, Tables
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1, "optimization_level": 2})
 
-ROLES = ("Fast Attacker", "Setup Sweeper", "Wallbreaker", "Bulky Attacker", "Bulky Setup", "Bulky Support", "Fast Support", "Staller", "Berry Sweeper", "Generalist")
-FAST_ATTACKER, SETUP_SWEEPER, WALLBREAKER, BULKY_ATTACKER, BULKY_SETUP, BULKY_SUPPORT, FAST_SUPPORT, STALLER, BERRY_SWEEPER, GENERALIST = range(len(ROLES))
+ROLES = ("Fast Attacker", "Setup Sweeper", "Wallbreaker", "Bulky Attacker", "Bulky Setup", "Bulky Support", "Fast Support", "Staller", "Berry Sweeper", "Generalist",
+         "Thief user")
+FAST_ATTACKER, SETUP_SWEEPER, WALLBREAKER, BULKY_ATTACKER, BULKY_SETUP, BULKY_SUPPORT, FAST_SUPPORT, STALLER, BERRY_SWEEPER, GENERALIST, THIEF_USER = range(len(ROLES))
 POOL, ABILITIES = 16, 3  # the most moves in a pool and abilities in a set
 
 # The lists of the original
@@ -40,11 +41,11 @@ INCOMPATIBLE = (  # "status" stands for every status move
 NAMED = ("aromatherapy bellydrum calmmind counter explosion facade fakeout focuspunch gyroball hail healbell healingwish judgment "
          "leafstorm lightscreen megahorn metalburst outrage protect pursuit raindance rapidspin reflect rest seismictoss selfdestruct "
          "sleeptalk solarbeam spikes spore stealthrock substitute suckerpunch sunnyday switcheroo toxic toxicspikes transform trick "
-         "trickroom uturn volttackle waterspout wish batonpass bulkup dragondance endure flail hypnosis reversal swordsdance").split()
+         "trickroom uturn volttackle waterspout wish batonpass bulkup dragondance endure flail hypnosis reversal swordsdance agility destinybond present thief").split()
 MONS = ("aerodactyl cloyster delibird dewgong ditto farfetchd giratinaorigin groudon honchkrow jirachi latias latios marowak metagross "
          "palkia parasect pikachu rampardos shedinja shuckle smeargle toxicroak tyranitar hippowdon abomasnow wobbuffet yanmega "
         "armaldo blaziken crobat deoxys deoxysattack dodrio forretress furret heracross hitmonlee linoone medicham primeape raticate unown "
-        "yanma").split()
+        "yanma gligar magcargo murkrow qwilfish starmie xatu").split()
 FACTS = ("row", "hidden", "type", "category", "power", "priority", "no_stab", "damaging", "in_recovery", "in_setup",
          "skilllink", "recoil", "setup", "hazards", "recovery")  # the last five as ``MoveCounter`` counts them
 MON = ("species", "base", "level", "first_set", "sets", "item", "cosmetic", "cosmetics", "type_1", "type_2", "hp", "atk", "def_", "spa",
@@ -84,6 +85,7 @@ class Generator:
     pairs: wp.array2d(dtype=int)
     rules: wp.array2d(dtype=int)  # incompatible lists: length and moves of the first, then of the second, a row each
     listed: wp.array2d(dtype=int)  # [2 * rule + side, move]
+    spared: int  # bits of the roles that the last of these rules does not count for
     types: wp.array(dtype=int)  # the engine's id of each type above
     hidden_ivs: wp.array2d(dtype=int)  # [type, (HP, *STATS)]
     # Work, per lane
@@ -110,6 +112,7 @@ class Team:
     toxic_spikes: int
     rapid_spin: int
     screens: int
+    one_spikes: int  # the same in Gen 2, where nobody else needs Spikes then
 
 
 @wp.struct
@@ -294,6 +297,10 @@ def cull(g: Gen, i: int, team: Team, role: int):
         pop(g, i, R.lightscreen)
         if full(g, i):
             return
+    if team.one_spikes != 0:
+        pop(g, i, R.spikes)
+        if full(g, i):
+            return
     if team.rapid_spin != 0:
         pop(g, i, R.rapidspin)
         if full(g, i):
@@ -312,7 +319,7 @@ def cull(g: Gen, i: int, team: Team, role: int):
         if full(g, i):
             return
     last = g[0].rules.shape[0] // 2 - 1
-    for rule in range(last + int(role != STALLER)):
+    for rule in range(last + 1 - ((g[0].spared >> role) & 1)):
         incompatible(g, i, rule)
 
 
@@ -668,14 +675,15 @@ def write_set(g: Gen, b: Batch, i: int, s: int, slot: int, mon: int, species: in
     level = g[0].mon[mon, N.level]
     kind_bits = int(0)
     power_bits = int(0)
+    old = b[0].gen < 3
     for stat in range(6):  # HP, then STATS
-        iv = int(31)
-        ev = int(85)
+        iv = wp.where(old, 30, 31)
+        ev = wp.where(old, 255, 85)
         if hidden >= 0:
             iv = g[0].hidden_ivs[hidden, stat]
         weakest = (stat == 1 and c.physical == 0 and not knows(g, i, R.transform)) or (
             stat == 5 and (knows(g, i, R.gyroball) or knows(g, i, R.metalburst) or knows(g, i, R.trickroom)))
-        if weakest:
+        if weakest and not old:
             ev = 0
             iv = wp.where(hidden >= 0, wp.where(iv == 0, 31, iv) - 28, 0)
         place = wp.where(stat == 5, 3, wp.where(stat >= 3, stat + 1, stat))  # Hidden Power reads Speed before the special stats
@@ -687,13 +695,20 @@ def write_set(g: Gen, b: Batch, i: int, s: int, slot: int, mon: int, species: in
             b[0].spread[s, slot, stat - 1, i] = iv + ev // 4
     b[0].hidden_type[s, slot, i] = g[0].types[1 + kind_bits * 15 // 63]
     b[0].hidden_power[s, slot, i] = power_bits * 40 // 63 + 30
+    if old:
+        attack = b[0].spread[s, slot, 0, i] - 255 // 4
+        defense = b[0].spread[s, slot, 1, i] - 255 // 4
+        b[0].hidden_type[s, slot, i] = g[0].types[1 + old_hidden_type(attack, defense)]
+        b[0].hidden_power[s, slot, i] = old_hidden_power(attack, defense, 30, 30)
 
     for k in range(size - 1):
         other = k + random(g, i, size - k)
         move = g[0].moves[k, i] + 0
         g[0].moves[k, i] = g[0].moves[other, i] + 0
         g[0].moves[other, i] = move
-    b[0].shiny[s, slot, i] = int(random(g, i, 1024) == 0)
+    b[0].shiny[s, slot, i] = 0
+    if not old:
+        b[0].shiny[s, slot, i] = int(random(g, i, 1024) == 0)
     for k in range(MOVES):
         b[0].start_moves[s, slot, k, i] = -1
         if k < size:
@@ -800,6 +815,7 @@ def build(engine, seeds: np.ndarray, recovery: str = RECOVERY, setup: str = SETU
     """The data of the Gen 4 generator, or of an older one with its own lists"""
     t, lanes, device = engine.tables, engine.lanes, engine.device
     g, data = Generator(), t.random
+    g.spared = 1 << STALLER
     moves = [*NAMED, *(name for name in data["moves"] if name not in NAMED)]
     at, mons = {name: k for k, name in enumerate(moves)}, data["mons"]
     number = lambda values, dtype=int: wp.array(np.array(values), dtype=dtype, device=device)  # noqa: E731

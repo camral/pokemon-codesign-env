@@ -125,6 +125,8 @@ class Engine:
                     at = lane, s, slot
                     species = t.species[mon["species"]]
                     plus, minus = t.natures[mon["nature"]]
+                    if t.gen < 3:  # a DV is half an IV
+                        mon = dict(mon, ivs={stat: iv & 30 for stat, iv in mon["ivs"].items()})
                     kind, power = t.hidden_power(mon["ivs"])
                     row = dict(level=mon["level"], hp_spread=mon["ivs"]["hp"] + mon["evs"]["hp"] // 4,
                                start_gender=GENDERS.get(mon.get("gender") or species["gender"], -1),

@@ -17,7 +17,7 @@ def read_sheet(packed: str, tables: Tables) -> list[dict]:
         moves = [to_id_str(move) for move in moves.split(",")]
         rest = rest.split(",") + [""] * 5  # happiness, Hidden Power type, ball, Gigantamax, Dynamax level, Tera type
         form = to_id_str(species or name)  # Showdown's validator takes this forme for the Gigantamax factor
-        team.append(dict(species=form.removesuffix("gmax"), item=to_id_str(item), ability=to_id_str(ability), nature=nature.lower() or "serious",
+        team.append(dict(species=form.removesuffix("gmax"), item=to_id_str(item), ability=to_id_str(ability), nature=nature.lower() if nature and tables.gen > 2 else "serious",
                          moves=["hiddenpower" if move.startswith("hiddenpower") else move for move in moves], gender=gender, shiny=shiny == "S",
                          evs=dict(zip(ORDER, evs if any(evs) else [252] * 6)), ivs=dict(zip(ORDER, ivs)), level=int(level or 100),
                          happiness=int(rest[0] or 255), gigantamax=rest[3] == "G" or form.endswith("gmax"), teraType=rest[5]))

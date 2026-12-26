@@ -63,7 +63,7 @@ STATE = dict(
     ability=(2,), ability_data=(2,), item_order=(2,), stat=(2, 5), types=(2, 2), seen_types=(2, 2), forme=(2,), slot_move=(2, MOVES), slot_pp=(2,
             MOVES), slot_virtual=(2, MOVES), slot_used=(2, MOVES),
     slot_disabled=(2, MOVES), hidden_type_now=(2,), hidden_power_now=(2,), boosts=(2,
-            7), speed=(2,), active_turns=(2,), move_actions=(2,), last_move=(2,), last_at_self=(2,), last_used=(2,), last_used_type=(2,),
+            7), speed=(2,), active_turns=(2,), move_actions=(2,), last_move=(2,), last_at_self=(2,), last_encore=(2,), aimed_at=(), last_used=(2,), last_used_type=(2,),
     result=(2,), last_result=(2,), hurt_this_turn=(2,), newly_switched=(2,), called_back=(2,), switch_flag=(2,), force_switch=(2,),
     skip_switch_out=(2,), trapped=(2,), maybe_trapped=(2,),
     # What newer moves ask about: times hit and Berries eaten (they stay with the Pokemon), stages raised or lowered this turn, a third type (0 or
@@ -84,7 +84,7 @@ STATE = dict(
     total_fainted=(2,), fainted_now=(2,), fainted_before=(2,), last_success=(),
     transformed=(2,), in_play=(2,), own_forme=(2,),  # ``own_forme`` is the last one that was not copied by Transform
     # Attacks taken, by the attacker's slot: move, damage and when (see ``got_attacked``)
-    attack_move=(2, TEAM), attack_time=(2, TEAM), damage_taken=(2, TEAM), damage_time=(2, TEAM), damaged_this_turn=(2,
+    attack_move=(2, TEAM), attack_time=(2, TEAM), attack_now=(2, TEAM), damage_taken=(2, TEAM), damage_time=(2, TEAM), damaged_this_turn=(2,
             TEAM),  # 1 if a hit did damage this turn, 2 if above 0
     # Conditions
     on=(2, len(CONDITIONS)), turns=(2, len(CONDITIONS)), data=(2, len(CONDITIONS)), extra=(2, len(CONDITIONS)), by=(2,
@@ -649,6 +649,17 @@ def room_stat(b: Batch, i: int, s: int, k: int) -> int:
 
 
 @wp.func
+def old_hidden_type(attack: int, defense: int) -> int:
+    """Hidden Power's type in Gen 2, a place in HIDDEN_TYPES, from two IVs"""
+    return 4 * (attack // 2 % 4) + defense // 2 % 4
+
+
+@wp.func
+def old_hidden_power(attack: int, defense: int, speed: int, special: int) -> int:
+    return (5 * (special // 16 + 2 * (speed // 16) + 4 * (defense // 16) + 8 * (attack // 16)) + special // 2 % 4) // 2 + 31
+
+
+@wp.func
 def spread_stat(b: Batch, i: int, s: int, slot: int, species: int, k: int) -> int:
     """``statModify`` for atk to spe: the stat this Pokemon's own spread gives a species. ``raised`` and ``lowered`` are 0 without a nature effect."""
     value = (2 * b[0].species_stats[species, k] + b[0].spread[s, slot, k, i]) * b[0].level[s, slot, i] // 100 + 5
@@ -732,6 +743,8 @@ def locked_move(b: Batch, i: int, s: int) -> int:
     for k in range(7):
         condition = LOCKS[k]
         since = b[0].on[s, condition - CB, i]
+        if condition == V.bide and b[0].gen < 3:  # the Pokemon may still switch: ``getSemiLockedMove``
+            continue
         if since != 0 and since < first:
             first = since
             if condition == V.lockedmove and b[0].on[s, V.dynamax - CB, i] != 0:
@@ -749,4 +762,12 @@ def locked_move(b: Batch, i: int, s: int) -> int:
             else:
                 row = M.iceball
     return row
+
+
+@wp.func
+def only_move(b: Batch, i: int, s: int) -> int:
+    """The same, and Bide in Gen 2, with which the Pokemon may still switch"""
+    if b[0].gen < 3 and has(b, i, s, V.bide):
+        return M.bide
+    return locked_move(b, i, s)
 

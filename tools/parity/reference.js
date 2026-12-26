@@ -57,15 +57,15 @@ const VOLATILE_BOOSTS = ['atk', 'def', 'spa', 'spd', 'spe', 'accuracy', 'evasion
 // The number that each condition keeps besides its duration
 const VALUES = {
 	confusion: state => state.time, stall: state => state.counter, substitute: state => Math.round(state.hp * 100),
- lockedmove: state => state.trueDuration, stockpile: state => state.layers, gmaxchistrike: state => state.layers,
+ lockedmove: state => state.trueDuration || 0, stockpile: state => state.layers, gmaxchistrike: state => state.layers,
 	furycutter: state => state.multiplier, rollout: state => state.hitCount, iceball: state => state.hitCount, metronome: state => state.numConsecutive,
- bide: state => state.totalDamage,
+ bide: state => state.totalDamage, residualdmg: state => state.counter,
 	spikes: state => state.layers, toxicspikes: state => state.layers, encore: state => state.move, disable: state => state.move,
  choicelock: state => state.move, twoturnmove: state => state.move,
 };
 
 function conditions(states) {
-	return Object.fromEntries(Object.entries(states).map(([id, state]) => [id, [state.duration || 0, VALUES[id] ? VALUES[id](state) : 0]]));
+	return Object.fromEntries(Object.entries(states).filter(([, state]) => state).map(([id, state]) => [id, [state.duration || 0, VALUES[id] ? VALUES[id](state) : 0]]));
 }
 
 /** The options the simulator accepts, hidden ones refused: move slots 0-3, party positions 4-9, moves with Mega Evolution 10-13, as Z-Moves 14-17, with Dynamax 18-21 or Terastallization 22-25. A locked or Struggling Pokemon has option 0. */
@@ -75,7 +75,7 @@ function legal(side) {
 	if (request.forceSwitch && side.slotConditions[0].revivalblessing) return side.pokemon.map((mon, i) => [mon, i + 4]).filter(([mon]) => mon.fainted).map(([, i]) => i);
 	const bench = side.pokemon.map((mon, i) => [mon, i + 4]).filter(([mon, i]) => i > 4 && !mon.fainted && mon.hp).map(([, i]) => i);
 	if (request.forceSwitch) return bench;
-	const moves = active.getLockedMove() ? [] : active.getMoves().map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i);
+	const moves = active.getLockedMove() || active.getSemiLockedMove() ? [] : active.getMoves().map((move, i) => [move, i]).filter(([move]) => !move.disabled).map(([, i]) => i);
 	const usable = moves.length ? moves : [0];
 	const way = active.getLockedMove() || !moves.length ? 0 : active.canMegaEvo ? 10 : active.canTerastallize ? 22 : 0;
 	const crystals = side.battle.gen !== 7 || way || active.getLockedMove() || !moves.length ? null : side.battle.actions.canZMove(active);
@@ -96,12 +96,12 @@ function snapshot(battle, rosters) {
 				active: rosters[s].indexOf(active),
 				order: side.pokemon.map(mon => rosters[s].indexOf(mon)),
 				boosts: VOLATILE_BOOSTS.map(stat => active.boosts[stat]),
-				conditions: { ...conditions(active.volatiles), ...conditions(side.sideConditions), ...conditions(side.slotConditions[0]) },
+				conditions: { ...conditions(battle.gen > 2 || !active.volatiles.mist ? active.volatiles : { ...active.volatiles, mist: undefined, whitemist: active.volatiles.mist }), ...conditions(side.sideConditions), ...conditions(side.slotConditions[0]) },
 				ability: active.ability, species: active.species.id, types: active.types, added: active.addedType || '', stats: Object.values(active.storedStats), speed: active.speed,
 				moves: active.moveSlots.map(slot => slot.id), lastMove: active.lastMove ? active.lastMove.isMax && active.lastMove.baseMove || active.lastMove.id : '', lastItem: active.lastItem, legal: legal(side),
 				mons: rosters[s].map(mon => ({
 					hp: mon.hp, maxhp: mon.maxhp, item: mon.item, status: mon.fainted ? '' : mon.status,
-					statusTime: mon.status === 'slp' ? mon.statusState.time : mon.status === 'tox' ? mon.statusState.stage : 0,
+					statusTime: mon.status === 'slp' ? mon.statusState.time : mon.status === 'tox' ? mon.statusState.stage || 0 : 0,
 					pp: mon.moveSlots.map(slot => slot.pp),
 				})),
 			};

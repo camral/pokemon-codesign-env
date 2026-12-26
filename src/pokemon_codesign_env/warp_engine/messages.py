@@ -28,11 +28,11 @@ TEXT = dict(
     wished="|-heal|{who}|{hp}|[from] move: {what}", wish="|-heal|{who}|{hp}|[from] move: Wish|[wisher] {name}",
     revived="|-heal|{who}|{hp}|[from] move: Revival Blessing", split_silent="|-sethp|{who}|{hp}|[from] move: Pain Split|[silent]",
     split="|-sethp|{who}|{hp}|[from] move: Pain Split",
-    boost="|-boost|{who}|{stat}|{value}{from_}", unboost="|-unboost|{who}|{stat}|{value}{from_}", setboost="|-setboost|{who}|atk|{value}{from_}",
+    boost="|-boost|{who}|{stat}|{value}{from_}", boost_silent="|-boost|{who}|{stat}|{value}|[silent]", unboost="|-unboost|{who}|{stat}|{value}{from_}", setboost="|-setboost|{who}|atk|{value}{from_}",
     ability_boost="|-ability|{who}|{what}|boost", restored="|-clearnegativeboost|{who}|[silent]", clear="|-clearboost|{who}",
     taken="|-clearpositiveboost|{who}|{other}|{full}", clear_all="|-clearallboost",
     invert="|-invertboost|{who}{from_}", copyboost="|-copyboost|{who}|{other}{from_}", swapboost="|-swapboost|{who}|{other}{swapped}{from_}",
-    status="|-status|{who}|{status}{given}", cured="|-curestatus|{who}|{status}|[msg]", cured_silent="|-curestatus|{who}|{status}|[silent]",
+    status="|-status|{who}|{status}{given}", status_silent="|-status|{who}|{status}|[silent]", cured="|-curestatus|{who}|{status}|[msg]", cured_silent="|-curestatus|{who}|{status}|[silent]",
     cured_natural="|-curestatus|{who}|{status}|[from] ability: Natural Cure|[silent]", cured_move="|-curestatus|{who}|{status}{from_}",
     cureteam="|-cureteam|{who}{from_}", nightmare_end="|-end|{who}|Nightmare|[silent]",
     start="{start}", start_disable="|-start|{who}|Disable|{slot}", end="{end}", perish="|-start|{who}|perish{value}",
@@ -63,7 +63,7 @@ TEXT = dict(
     fail_heal_block="|-fail|{who}|move: Heal Block",
     fail_drop="|-fail|{who}|unboost{kept}{from_}|[of] {who}", fail_uproar="|-fail|{who}|slp|[from] Uproar",
     fail_own_uproar="|-fail|{who}|slp|[from] Uproar|[msg]",
-    notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", immune="|-immune|{who}{from_}",
+    notarget="|-notarget|{who}", nothing="|-nothing", miss="|-miss|{who}|{other}", miss_plain="|-miss|{who}", sub_block="|-activate|{who}|Substitute|[block] {what}", immune="|-immune|{who}{from_}",
     immune_ohko="|-immune|{who}|[ohko]", immune_confusion="|-immune|{who}|confusion{from_}", immune_oblivious="|-immune|{who}|[from] Oblivious",
     supereffective="|-supereffective|{who}", resisted="|-resisted|{who}", crit="|-crit|{who}", ohko="|-ohko", hitcount="|-hitcount|{who}|{value}",
     cant="|cant|{who}|{reason}{using}", damp="|cant|{who}{because}|{what}|[of] {other}", prepare="|-prepare|{who}|{what}",
@@ -123,15 +123,21 @@ HINTS = ("Previously chosen switches continue in Gen 2-4 after a Pursuit target 
          "Transform Mimicry changes you to your original un-transformed types.",
          "If Ogerpon Terastallizes into a type other than Fire, Grass, Rock, or Water, the game crashes.",
          "If a Terastallized Pokemon uses Roost, it remains Flying-type.", "Dynamaxed Pok\u00e9mon are immune to Destiny Bond.",
-         "In Gen 3, Intimidate does not activate if every target has a Substitute.")
+         "In Gen 3, Intimidate does not activate if every target has a Substitute.",
+         "In Gen 2, Belly Drum boosts by 2 when it fails.", "In Gen 2, draining moves always miss against Substitute.",
+         "In Gen 2, moves with a 100% secondary effect chance will not trigger in 1/256 uses.",
+         "In Gen 2, Toxic's counter is retained through Baton Pass/Heal Bell and applies to PSN/BRN.",
+         "Gen 2 Present has a glitched damage calculation using the secondary types of the Pokemon for the Attacker's Level and Defender's Defense.",
+         "In Gen 2, a stat will roll over to a small number if it is larger than 1024.")
 HINT = type("HINT", (), {name: k for k, name in enumerate(("pursuit", "fakeout", "firefang", "intimidate", "knockoff", "future", "overflow",
     "stockpile", "leaving", "wish", "darkvoid",
                                                                      "impression", "morpeko", "hoopa", "again", "physical", "special", "doubled",
                                                                      "room", "deluge", "matblock", "airborne", "prankster", "webbed", "mimicry",
-                                                                     "ogerpon", "roost", "bond", "doll"))})
+                                                                     "ogerpon", "roost", "bond", "doll", "drum",
+                                                                     "drain", "unlucky", "toxic", "present", "rollover"))})
 
 # How conditions begin and end, for those that say so
-_BEGINS = dict(aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", dynamax="Dynamax|{gigantamax}", embargo="Embargo",
+_BEGINS = dict(whitemist="Mist", aquaring="Aqua Ring", bide="move: Bide", charge="Charge", disable="Disable", dynamax="Dynamax|{gigantamax}", embargo="Embargo",
     encore="Encore", gmaxchistrike="move: G-Max Chi Strike",
                flashfire="ability: Flash Fire", focusenergy="move: Focus Energy{hushed}", foresight="Foresight", healblock="move: Heal Block",
                imprison="move: Imprison", ingrain="move: Ingrain", leechseed="move: Leech Seed", magnetrise="Magnet Rise", miracleeye="Miracle Eye",
@@ -226,12 +232,14 @@ class Script:
     def __init__(self, tables: Tables, facts, players=("Player 1", "Player 2")):
         self.tables, self.facts, self.players = tables, facts, players
         self.text = TEXT if tables.gen < 5 else TEXT | MODERN
-        if tables.gen == 3:
+        if tables.gen < 4:
             self.text = self.text | dict(spite="|-activate|{who}|{full}|{move_id}|{number}")
+        if tables.gen < 3:
+            self.text = self.text | dict(leppa="|-activate|{who}|item: Mystery Berry|{slot}")
         if tables.gen == 5:
             self.text = self.text | dict(sub_hit="|-activate|{who}|Substitute|[damage]")
         self.types, self.species = list(tables.type_id), [tables.species.get(name) for name in SPECIES]
-        self.names = [[self.species[mon[0]]["baseSpecies"] for mon in team] for team in facts]
+        self.names = [[(self.species[mon[0]] or {}).get("baseSpecies") for mon in team] for team in facts]
 
     def lines(self, log) -> list[str]:
         """``log[message]`` holds the FIELDS of each message."""
@@ -318,7 +326,7 @@ class _Fields(dict):
         return f"|[from] {self._full(self.reason_)}" if self.reason_ else ""
 
     def get_called_by(self):
-        return self.get_by() if self.tables.gen == 3 and self.reason_ >= MOVE_EFFECT else self.get_from()
+        return self.get_by() if self.tables.gen < 4 and self.reason_ >= MOVE_EFFECT else self.get_from()
 
     def get_because(self):
         return f"|{self._full(self.reason_)}"
@@ -413,11 +421,13 @@ class _Fields(dict):
         return self._condition(STARTS)
 
     def get_end(self):
-        return self._condition(ENDS) + ("|[silent]" if self.effect == V.taunt and self.tables.gen == 3 else "")
+        return self._condition(ENDS) + ("|[silent]" if self.effect == V.taunt and self.tables.gen < 4 else "")
 
     def get_fatigue(self):
         if 0 < self.reason_ < ITEM_BASE:
             return f"{self.get_from()}|[of] {self.get_other()}"
+        if self.tables.gen < 3:
+            return "|[silent]" if self.reason_ == V.lockedmove else ""
         return "|[fatigue]" if self.reason_ == V.lockedmove else ""
 
     def get_type(self):

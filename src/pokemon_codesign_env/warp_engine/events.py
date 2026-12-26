@@ -304,6 +304,36 @@ def staged(stat: int, stage: int) -> int:
 
 
 @wp.func
+def old_stat(b: Batch, i: int, s: int, k: int, plain: bool, healthy: bool, bare: bool) -> int:
+    """``getStat`` of Gen 2: without stages if ``plain``, without the loss from a burn if ``healthy``, and without screens and items if ``bare``"""
+    PAR; BRN; SPE; ATK; DEF; SPD; SPA  # Warp must meet constants before an `if`: tests/test_warp_constants.py
+    value = b[0].stat[s, k, i] + 0
+    if not plain:
+        stage = wp.clamp(b[0].boosts[s, k, i], -6, 6)
+        if stage >= 0:
+            value = value * (2 + stage) // 2
+        else:
+            value = value * wp.where(stage == -1, 66, wp.where(stage == -2, 50, wp.where(stage == -3, 40, wp.where(stage == -4, 33,
+                wp.where(stage == -5, 28, 25))))) // 100
+    if status(b, i, s) == PAR and k == SPE:
+        value = value // 4
+    if status(b, i, s) == BRN and k == ATK and not healthy:
+        value = value // 2
+    value = wp.clamp(value, 1, 999)
+    if bare:
+        return value
+    if not plain and ((k == DEF and has(b, i, s, V.reflect)) or (k == SPD and has(b, i, s, V.lightscreen))):
+        value *= 2
+    number = b[0].species_table[b[0].species[s, active(b, i, s), i], 0]
+    item = held(b, i, s)
+    if ((number == 104 or number == 105) and item == I.thickclub and k == ATK) or (number == 25 and item == I.lightball and k == SPA):
+        value *= 2
+    elif number == 132 and item == I.metalpowder and (k == DEF or k == SPD):
+        value = value * 3 // 2
+    return value
+
+
+@wp.func
 def seen_stat(b: Batch, i: int, s: int, k: int) -> int:
     """``getStat`` unmodified: Wonder Room swaps only the stages of Def and Sp. Def"""
     stage = int(k)
@@ -744,7 +774,9 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
                     factor = wp.where(kind == b[0].fire, 1352, 0)
                 elif effect == V.watersport:
                     factor = wp.where(kind == b[0].fire, wp.where(b[0].gen < 5, 2048, 1352), 0)
-                elif effect == V.bounce:
+                elif effect == V.dig:
+                    factor = wp.where(own == M.earthquake or own == M.magnitude, 8192, 0)
+                elif effect == V.bounce or effect == V.fly:
                     factor = wp.where(own == M.gust or own == M.twister, 8192, 0)
                 elif effect == V.rolloutstorage:
                     now = wp.max(mv(b, i, C.power), 1) << data(b, i, s, V.rolloutstorage)
@@ -814,21 +846,31 @@ def power_event(b: Batch, i: int, event: int, target: int, source: int, value: i
 @wp.func
 def beat_up_attack(b: Batch, i: int, s: int) -> int:
     """The base Attack of the party member whose turn it is: the k-th that was healthy when Beat Up began"""
+    slot = beat_up_member(b, i, s)
+    if slot < 0:
+        return 0
+    if b[0].gen < 5:
+        write(b, i, T.beat_up, ref(b, i, s), 0, 16 * s + slot, 0, 0)
+    return b[0].species_table[b[0].start_species[s, slot, i], 4]
+
+
+@wp.func
+def beat_up_member(b: Batch, i: int, s: int) -> int:
     left = int(mv(b, i, C.hit))
     for position in range(b[0].size[s, i]):
         slot = b[0].order[s, position, i]
         if (mv(b, i, C.allies) >> slot) & 1:
             left -= 1
             if left == 0:
-                if b[0].gen < 5:
-                    write(b, i, T.beat_up, ref(b, i, s), 0, 16 * s + slot, 0, 0)
-                return b[0].species_table[b[0].start_species[s, slot, i], 4]
-    return 0
+                return slot
+    return -1
 
 
 @wp.func(inline=False)
 def speed_stat(b: Batch, i: int, s: int) -> int:
     """``getStat('spe')``"""
+    if b[0].gen < 3:
+        return old_stat(b, i, s, SPE, False, False, False)
     speed = staged(b[0].stat[s, SPE, i], boost_event(b, i, s, SPE, b[0].boosts[s, SPE, i]))
     return power_event(b, i, EV.ModifySpe, s, -1, speed)
 
